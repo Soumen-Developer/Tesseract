@@ -26,7 +26,7 @@ public struct LidOutput: Equatable {
 @MainActor
 public final class LidController {
     /// Emitted on every animation tick, once when the animation settles, and once (progress 0,
-    /// inactive) when lid effects are switched off while something was shown.
+    /// inactive) on disable or `stop()` if the last output emitted was active.
     public var onOutput: ((LidOutput) -> Void)?
 
     /// The last sensor reading (nil before the first one, after a dropout, or while stopped).
@@ -55,6 +55,7 @@ public final class LidController {
     private var sensor: LidSensor?
     private var sensorRunning = false
 
+    private var lastEmitted: LidOutput?
     private var animationTimer: DispatchSourceTimer?
     private var lastTick: TimeInterval = 0
 
@@ -67,8 +68,9 @@ public final class LidController {
     // MARK: - Public API
 
     /// Applies new settings. Enabled starts the sensor at 4 Hz (if present); disabled stops the
-    /// sensor and every timer and emits one final zero output if something was shown. During a
-    /// demo the settings are stored and take effect when the demo ends.
+    /// sensor and every timer and, if the last emitted output was active, emits one final
+    /// `LidOutput(progress: 0, active: false)`. During a demo the settings are stored and take
+    /// effect when the demo ends.
     public func apply(_ settings: LidSettings, screenCaptureAllowed: Bool) {
         let oldMode = mode
         self.settings = settings
@@ -86,7 +88,7 @@ public final class LidController {
     }
 
     /// Stops the sensor, the demo and every timer; resets the pipeline. Emits one final zero
-    /// output if something was shown. A later `apply` starts it again.
+    /// output if the last emitted output was active. A later `apply` starts it again.
     public func stop() {
         cancelDemoTimer()
         shutDown()
@@ -94,7 +96,8 @@ public final class LidController {
 
     /// Plays a simulated sweep 120° → 20° (first 40 %), holds (20 %), then 20° → 120° (last 40 %).
     /// Ignores the sensor and the enabled flag; uses the current threshold, with a clear time of
-    /// 5 s so the hold doesn't clear. Afterwards the controller returns to its previous state.
+    /// 5 s so the hold doesn't clear. `duration` is clamped to 1...20 s. Afterwards the controller
+    /// returns to its previous state.
     public func runDemo(duration: TimeInterval = 3) {
         cancelDemoTimer()
         stopSensor()
@@ -102,7 +105,7 @@ public final class LidController {
         engine = LidEngine()
         lastAngle = nil
         demoStart = Self.now()
-        demoDuration = max(0.1, duration)
+        demoDuration = min(max(duration, 1), 20)
 
         let source = DispatchSource.makeTimerSource(queue: .main)
         source.setEventHandler { [weak self] in
@@ -138,7 +141,9 @@ public final class LidController {
         guard sensorRunning, demoTimer == nil else { return }
         let now = Self.now()
         lastAngle = angle
-        let rate = policy.rate(angle: angle, at: now, enabled: settings.enabled)
+        // A nil reading means the sensor stopped answering (it is backing off), so drop to 4 Hz.
+        let policyRate = policy.rate(angle: angle, at: now, enabled: settings.enabled)
+        let rate = angle == nil ? 4 : policyRate
         if rate != currentRate {
             currentRate = rate
             sensor?.setRate(rate)
@@ -147,7 +152,8 @@ public final class LidController {
         updateAnimation()
     }
 
-    /// Stops the sensor and all timers, resets the pipeline, and emits one zero output if needed.
+    /// Stops the sensor and all timers, resets the pipeline, and emits one zero output if the last
+    /// emitted output was active.
     private func shutDown() {
         stopSensor()
         stopAnimationTimer()
@@ -155,10 +161,8 @@ public final class LidController {
         engine = LidEngine()
         frame = Self.idleFrame
         lastAngle = nil
-        if progress != 0 {
-            progress = 0
-            emit()
-        }
+        progress = 0
+        if lastEmitted?.active == true { emit() }
     }
 
     // MARK: - Animation
@@ -210,7 +214,9 @@ public final class LidController {
     }
 
     private func emit() {
-        onOutput?(currentOutput)
+        let output = currentOutput
+        lastEmitted = output
+        onOutput?(output)
     }
 
     // MARK: - Demo

@@ -13,15 +13,21 @@ import TesseractCore
 ///
 /// Call `start(hz:)`, `setRate(_:)` and `stop()` from the main thread. `onReading` is delivered on
 /// the main thread with the angle in degrees, or with `nil` once after 15 consecutive failed reads.
+/// After those 15 failures the sensor backs off to a slow retry (1 s, 2 s, 4 s, then every 5 s);
+/// `setRate` only records the requested rate meanwhile, and the first good read restores it.
 /// `stop()` cancels the timer and closes the device and the HID manager.
 public final class LidSensor {
     /// Delivered on the main thread. Never called after `stop()`.
     public var onReading: ((Double?) -> Void)?
 
-    private static let failureLimit = 15
+    static let failureLimit = 15
     private static let availability: Bool = probe()
 
-    private let queue = DispatchQueue(label: "io.github.soumen-developer.tesseract.lid-sensor", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "io.github.soumen-developer.tesseract.lid-sensor", qos: .utility)
+    /// Test seam: returns a raw feature report. Nil means the real HID device.
+    private let reportReader: (() -> [UInt8]?)?
+    /// Test seam: multiplies the backoff delays.
+    private let backoffScale: Double
 
     // Main-thread state.
     private var generation = 0
@@ -31,8 +37,19 @@ public final class LidSensor {
     private var connection: Connection?
     private var timer: DispatchSourceTimer?
     private var failures = 0
+    private var requestedHz = 0
+    private var backoffStep = 0
+    private var intervalSeconds: TimeInterval = 0
 
-    public init() {}
+    public convenience init() {
+        self.init(reader: nil)
+    }
+
+    /// `reader` replaces the HID read (tests); `backoffScale` shortens the backoff delays (tests).
+    init(reader: (() -> [UInt8]?)?, backoffScale: Double = 1) {
+        reportReader = reader
+        self.backoffScale = backoffScale
+    }
 
     deinit {
         // No other reference exists here (queued work holds `self` strongly), so touching the
@@ -54,21 +71,24 @@ public final class LidSensor {
         let gen = generation
         queue.async { [self] in
             failures = 0
-            if connection == nil { connection = Connection.open() }
+            backoffStep = 0
+            requestedHz = hz
             let source = DispatchSource.makeTimerSource(queue: queue)
             source.setEventHandler { [weak self] in self?.read(generation: gen) }
-            source.schedule(deadline: .now(), repeating: Self.interval(hz), leeway: .milliseconds(2))
             timer = source
+            reschedule(Self.seconds(hz), immediately: true)
             source.resume()
         }
     }
 
-    /// Changes the polling rate of a running sensor. A rate of 0 or less stops it.
+    /// Changes the polling rate of a running sensor. A rate of 0 or less stops it. While backing
+    /// off after failures, the rate is remembered and applied after the next good read.
     public func setRate(_ hz: Int) {
         guard hz > 0 else { stop(); return }
         guard running else { return }
         queue.async { [self] in
-            timer?.schedule(deadline: .now() + Self.interval(hz), repeating: Self.interval(hz), leeway: .milliseconds(2))
+            requestedHz = hz
+            if backoffStep == 0 { reschedule(Self.seconds(hz)) }
         }
     }
 
@@ -80,33 +100,58 @@ public final class LidSensor {
         queue.async { [self] in
             timer?.cancel()
             timer = nil
-            connection?.close()
-            connection = nil
+            closeConnection()
             failures = 0
+            backoffStep = 0
+            intervalSeconds = 0
         }
+    }
+
+    /// The timer's current repeat interval in seconds (0 when stopped). For tests.
+    func effectiveInterval() -> TimeInterval {
+        queue.sync { intervalSeconds }
     }
 
     // MARK: - Queue
 
-    private static func interval(_ hz: Int) -> DispatchTimeInterval {
-        .nanoseconds(1_000_000_000 / max(1, hz))
+    private static func seconds(_ hz: Int) -> TimeInterval {
+        1 / Double(max(1, hz))
+    }
+
+    private func reschedule(_ seconds: TimeInterval, immediately: Bool = false) {
+        intervalSeconds = seconds
+        let interval = DispatchTimeInterval.nanoseconds(Int(seconds * 1_000_000_000))
+        timer?.schedule(deadline: immediately ? .now() : .now() + interval, repeating: interval, leeway: .milliseconds(2))
+    }
+
+    private func readReport() -> [UInt8]? {
+        if let reportReader { return reportReader() }
+        if connection == nil { connection = Connection.open() }
+        return connection?.readReport()
+    }
+
+    private func closeConnection() {
+        connection?.close()
+        connection = nil
     }
 
     private func read(generation gen: Int) {
-        if connection == nil { connection = Connection.open() }
-        let angle = connection?.readAngle()
-        if let angle {
+        if let report = readReport(), let angle = LidMath.decodeReport(report) {
+            if backoffStep > 0 {
+                backoffStep = 0
+                reschedule(Self.seconds(requestedHz))
+            }
             failures = 0
             deliver(angle, generation: gen)
             return
         }
         failures += 1
-        if failures == Self.failureLimit {
-            // Close so the next tick reopens the device, then report the dropout once.
-            connection?.close()
-            connection = nil
-            deliver(nil, generation: gen)
-        }
+        guard failures >= Self.failureLimit else { return }
+        // Reopen from scratch on the next try, and retry slowly: 1 s, 2 s, 4 s, then 5 s.
+        closeConnection()
+        if failures == Self.failureLimit { deliver(nil, generation: gen) }
+        backoffStep += 1
+        reschedule(min(5, pow(2, Double(backoffStep - 1))) * backoffScale)
     }
 
     private func deliver(_ angle: Double?, generation gen: Int) {
@@ -147,19 +192,20 @@ public final class LidSensor {
             ]
             IOHIDManagerSetDeviceMatching(manager, matching as CFDictionary)
             guard IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
+                IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
                 return nil
             }
             let devices = (IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>) ?? []
-            for device in devices where readAngle(from: device) != nil {
+            for device in devices where readReport(from: device).flatMap(LidMath.decodeReport) != nil {
                 return Connection(manager: manager, device: device)
             }
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             return nil
         }
 
-        func readAngle() -> Double? {
+        func readReport() -> [UInt8]? {
             guard isOpen else { return nil }
-            return Self.readAngle(from: device)
+            return Self.readReport(from: device)
         }
 
         func close() {
@@ -168,12 +214,12 @@ public final class LidSensor {
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         }
 
-        private static func readAngle(from device: IOHIDDevice) -> Double? {
+        private static func readReport(from device: IOHIDDevice) -> [UInt8]? {
             var buf = [UInt8](repeating: 0, count: 8)
             var len = CFIndex(buf.count)
             let result = IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, 1, &buf, &len)
             guard result == kIOReturnSuccess, len > 0 else { return nil }
-            return LidMath.decodeReport(Array(buf.prefix(min(len, buf.count))))
+            return Array(buf.prefix(min(len, buf.count)))
         }
     }
 }

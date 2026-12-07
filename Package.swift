@@ -34,5 +34,11 @@ let package = Package(
             path: "Tests/TesseractCoreTests",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(
+            name: "LidTests",
+            dependencies: ["Lid", "TesseractCore"],
+            path: "Tests/LidTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )
