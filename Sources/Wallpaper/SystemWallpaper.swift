@@ -51,12 +51,14 @@ public enum SystemWallpaper {
     /// A connected screen with no saved entry (or whose saved file is gone) whose current desktop image is
     /// owned by Tesseract (or the old LiveWallpaper prototype), per `WallpaperOwnership.isOwnedImage(_:libraryRoot:)`, falls back to
     /// the macOS default desktop picture, if that file exists, so a stale still frame is never left behind.
-    /// `libraryRoot` is the video library's folder (`VideoLibrary.root`).
-    public static func restore(saved: [String: URL], libraryRoot: URL) {
+    /// `libraryRoot` is the video library's folder (`VideoLibrary.root`). `onlyKeys` limits the restore
+    /// to those screen keys (nil = every connected screen); the caller then removes just those keys.
+    public static func restore(saved: [String: URL], libraryRoot: URL, onlyKeys: Set<String>? = nil) {
         var logged = false
         let fm = FileManager.default
         for screen in NSScreen.screens {
             let key = WallpaperController.screenKey(screen)
+            if let onlyKeys, !onlyKeys.contains(key) { continue }
             let target: URL
             if let url = saved[key], fm.fileExists(atPath: url.path) {
                 target = url

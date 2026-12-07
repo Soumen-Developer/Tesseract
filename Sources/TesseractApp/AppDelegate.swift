@@ -7,7 +7,7 @@ import Wallpaper
 ///
 /// Launch arguments:
 /// - `--restore-wallpaper-and-quit`: puts the original system wallpaper back, saves, quits (used by uninstall).
-/// - `--start-paused`: starts with `userPaused = true` (used for resource checks).
+/// - `--start-paused`: starts paused for this session only, without saving it (used for resource checks).
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var state: AppState?
@@ -27,8 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let state = AppState()
         self.state = state
         installStatusItem()
-        state.$settings
-            .map(\.userPaused)
+        state.$settings.map(\.userPaused)
+            .combineLatest(state.$pauseOverride) { $0 || $1 }
             .removeDuplicates()
             .sink { [weak self] paused in self?.statusItem?.button?.appearsDisabled = paused }
             .store(in: &subscriptions)
@@ -98,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateMenu() {
         guard let state else { return }
-        pauseItem?.title = state.settings.userPaused ? "Play Wallpaper" : "Pause Wallpaper"
+        pauseItem?.title = state.isUserPaused ? "Play Wallpaper" : "Pause Wallpaper"
         pauseItem?.isEnabled = state.settings.wallpaperEnabled
         nextItem?.isEnabled = state.settings.wallpaperEnabled && state.library.items.count > 1
     }

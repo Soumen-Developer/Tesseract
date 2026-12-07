@@ -4,7 +4,8 @@ import TesseractCore
 import Wallpaper
 
 /// The app's single source of truth: settings (persisted on every change), the video library and the
-/// wallpaper engine. Every change that affects what is shown ends in `wallpaper.apply(settings)`.
+/// wallpaper engine. Every change that affects what is shown ends in `wallpaper.apply(...)` with the
+/// effective settings (the stored settings plus the non-persisted launch pause override).
 @MainActor
 final class AppState: ObservableObject {
     @Published var settings: TesseractSettings {
@@ -17,6 +18,11 @@ final class AppState: ObservableObject {
     /// Overall progress (0...1) of the running `addVideos` batch; nil when idle.
     @Published var importProgress: Double?
     @Published var lastError: String?
+    /// `--start-paused`: pauses this session only; never written to the stored settings.
+    @Published private(set) var pauseOverride = false
+
+    /// What the user sees as paused: the stored choice or the launch override.
+    var isUserPaused: Bool { settings.userPaused || pauseOverride }
 
     private let store: SettingsStore
     private var importQueue: [URL] = []
@@ -29,6 +35,7 @@ final class AppState: ObservableObject {
     /// Bumped per enqueued lock-screen operation; a queued operation that is no longer the latest is
     /// skipped, because the latest one reads the current settings and supersedes it.
     private var lockScreenGeneration = 0
+    private var screenObserver: NSObjectProtocol?
 
     static let legacyVideo = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("LiveWallpaper/wallpaper.mov")
@@ -40,14 +47,28 @@ final class AppState: ObservableObject {
         wallpaper = WallpaperController(library: library)
     }
 
-    /// Starts showing the wallpaper. `startPaused` (the `--start-paused` launch argument) sets `userPaused`.
+    deinit {
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+    }
+
+    /// Starts showing the wallpaper. `startPaused` (the `--start-paused` launch argument) pauses this
+    /// session without changing the stored settings.
     func start(startPaused: Bool) {
         guard !started else { return }
         wallpaper.onStateChange = { [weak self] playing in self?.isPlaying = playing }
         wallpaper.onRotateRequest = { [weak self] in self?.nextWallpaper() }
-        if startPaused { settings.userPaused = true }
+        pauseOverride = startPaused
         started = true
-        wallpaper.apply(settings)
+        applyWallpaper()
+        // Screens plugged in or rearranged: re-match the lock screen (the controller rebuilds its own windows).
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.lockScreenActive(self.settings) else { return }
+                self.enqueueLockScreenSync()
+            }
+        }
         if lockScreenActive(settings) {
             enqueueLockScreenSync()
         } else if !settings.savedSystemWallpapers.isEmpty {
@@ -64,6 +85,7 @@ final class AppState: ObservableObject {
         importQueue.append(contentsOf: urls)
         guard !isImporting, !importQueue.isEmpty else { return }
         isImporting = true
+        lastError = nil
         defer { isImporting = false; importProgress = nil }
 
         let maxSide = Self.maxLongSide()
@@ -126,13 +148,21 @@ final class AppState: ObservableObject {
 
     func rename(_ id: UUID, to name: String) {
         library.rename(id, to: name)
-        wallpaper.apply(settings)
+        applyWallpaper()
     }
 
     // MARK: - Playback actions
 
+    /// Pauses, or resumes (which also clears the `--start-paused` override).
     func togglePause() {
-        settings.userPaused.toggle()
+        if isUserPaused {
+            pauseOverride = false
+            var s = settings
+            s.userPaused = false
+            commit(s)
+        } else {
+            settings.userPaused = true
+        }
     }
 
     /// Advances the all-screens video (and each per-screen video) to the next one in the library.
@@ -158,8 +188,16 @@ final class AppState: ObservableObject {
         if s != settings {
             settings = s
         } else {
-            wallpaper.apply(settings)
+            applyWallpaper()
         }
+    }
+
+    /// Applies the stored settings, with the launch pause override on top (never persisted).
+    private func applyWallpaper() {
+        guard started else { return }
+        var effective = settings
+        if pauseOverride { effective.userPaused = true }
+        wallpaper.apply(effective)
     }
 
     private func settingsDidChange(from old: TesseractSettings) {
@@ -170,7 +208,7 @@ final class AppState: ObservableObject {
         var withoutSaved = settings
         withoutSaved.savedSystemWallpapers = old.savedSystemWallpapers
         if withoutSaved != old {   // more than the bookkeeping map changed
-            wallpaper.apply(settings)
+            applyWallpaper()
         }
 
         let active = lockScreenActive(settings)
@@ -188,18 +226,23 @@ final class AppState: ObservableObject {
 
     // MARK: - Lock screen (serialized)
 
-    /// Matches the system wallpaper to what is shown, or restores the original when nothing is shown.
+    /// Matches the system wallpaper to what is shown. Screens left with no video get their original
+    /// back; when nothing is shown anywhere, everything is restored.
     private func enqueueLockScreenSync() {
         enqueueLockScreen { state in
             let s = state.settings
             guard state.lockScreenActive(s) else { return }
-            if state.isAnythingShown(s) {
-                let updated = await SystemWallpaper.match(s.assignment, library: state.library,
-                                                          saved: s.savedSystemWallpapers)
-                // match only adds entries; merge so nothing recorded meanwhile is lost.
-                state.settings.savedSystemWallpapers.merge(updated) { current, _ in current }
-            } else {
+            let empty = state.screenKeysShowingNothing(s)
+            if empty.count == NSScreen.screens.count {
                 state.restoreSystemWallpaperNow()
+                return
+            }
+            let updated = await SystemWallpaper.match(s.assignment, library: state.library,
+                                                      saved: s.savedSystemWallpapers)
+            // match only adds entries; merge so nothing recorded meanwhile is lost.
+            state.settings.savedSystemWallpapers.merge(updated) { current, _ in current }
+            if !empty.isEmpty {
+                state.restoreSystemWallpaperNow(onlyKeys: empty)
             }
         }
     }
@@ -221,17 +264,26 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func restoreSystemWallpaperNow() {
-        SystemWallpaper.restore(saved: settings.savedSystemWallpapers, libraryRoot: library.root)
-        settings.savedSystemWallpapers = [:]
+    /// Restores the originals (all screens, or just `onlyKeys`) and forgets the restored entries.
+    private func restoreSystemWallpaperNow(onlyKeys: Set<String>? = nil) {
+        SystemWallpaper.restore(saved: settings.savedSystemWallpapers, libraryRoot: library.root, onlyKeys: onlyKeys)
+        if let onlyKeys {
+            settings.savedSystemWallpapers = settings.savedSystemWallpapers.filter { !onlyKeys.contains($0.key) }
+        } else {
+            settings.savedSystemWallpapers = [:]
+        }
     }
 
-    private func isAnythingShown(_ s: TesseractSettings) -> Bool {
+    /// Keys of connected screens whose assignment resolves to no video in the library.
+    private func screenKeysShowingNothing(_ s: TesseractSettings) -> Set<String> {
         let ids = Set(library.items.map(\.id))
-        return NSScreen.screens.contains { screen in
-            guard let id = s.assignment.resolve(screenKey: WallpaperController.screenKey(screen)) else { return false }
-            return ids.contains(id)
+        var keys: Set<String> = []
+        for screen in NSScreen.screens {
+            let key = WallpaperController.screenKey(screen)
+            if let id = s.assignment.resolve(screenKey: key), ids.contains(id) { continue }
+            keys.insert(key)
         }
+        return keys
     }
 
     // MARK: - Helpers
@@ -252,7 +304,10 @@ final class AppState: ObservableObject {
             let item = try await library.importVideo(from: Self.legacyVideo, optimize: false,
                                                      maxLongSide: Self.maxLongSide()) { _ in }
             var s = settings
-            s.assignment.allScreensVideoID = item.id
+            // Only take over the selection if nothing valid was chosen while the import ran.
+            if s.assignment.allScreensVideoID.map({ id in !library.items.contains { $0.id == id } }) ?? true {
+                s.assignment.allScreensVideoID = item.id
+            }
             commit(s)
         } catch {
             NSLog("Tesseract: could not migrate LiveWallpaper video: \(error)")
