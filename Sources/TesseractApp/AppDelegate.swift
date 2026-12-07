@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Lid
 import ServiceManagement
 import TesseractCore
 import Wallpaper
@@ -14,6 +15,9 @@ import Wallpaper
 ///   `<dir>/<page>.png` with demo data, then quits. Never plays or touches the system wallpaper.
 /// - `--background`: starts without opening Settings (used by the installer, so updates don't pop up
 ///   a window).
+/// - `--lid-diagnostics`: reads the lid-angle sensor for 10 s with lid effects on, printing the
+///   angle, polling rate, target and progress about 4 times a second, then quits. Prints
+///   `lid sensor: not available` and exits 0 on Macs without the sensor. Never starts AppState.
 ///
 /// A launch the user started (Finder, Spotlight, `open`) opens Settings, or the guide if it isn't
 /// finished, because the menu-bar icon can be hidden behind the notch. A login launch stays in the
@@ -31,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var onboardingWindow: OnboardingWindowController?
     /// Set in `applicationWillFinishLaunching`, while the open-application event is still current.
     private var launchedInBackground = false
+    /// Only set while `--lid-diagnostics` runs.
+    private var lidDiagnostics: LidController?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         launchedInBackground = CommandLine.arguments.contains("--background")
@@ -49,6 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let arguments = CommandLine.arguments
         if arguments.contains("--restore-wallpaper-and-quit") {
             restoreWallpaperAndQuit()
+            return
+        }
+        if arguments.contains("--lid-diagnostics") {
+            // Before AppState: no wallpaper windows, no status item.
+            runLidDiagnostics()
             return
         }
         if let index = arguments.firstIndex(of: "--render-screenshots") {
@@ -185,5 +196,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // The uninstaller runs this; an SMAppService login item would otherwise outlive the app.
         try? SMAppService.mainApp.unregister()
         NSApp.terminate(nil)
+    }
+
+    private func runLidDiagnostics() {
+        guard LidSensor.isAvailable() else {
+            print("lid sensor: not available")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+        let controller = LidController()
+        lidDiagnostics = controller
+        var settings = LidSettings()
+        settings.enabled = true
+        controller.apply(settings, screenCaptureAllowed: false)
+        Task { @MainActor in
+            for _ in 0..<40 {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                let angle = controller.lastAngle.map { String(format: "%.0f", $0) } ?? "--"
+                print(String(format: "angle=%@° rate=%dHz target=%.3f progress=%.3f",
+                             angle, Int32(controller.currentRate), controller.target, controller.progress))
+                fflush(stdout)
+            }
+            controller.stop()
+            self.lidDiagnostics = nil
+            NSApp.terminate(nil)
+        }
     }
 }

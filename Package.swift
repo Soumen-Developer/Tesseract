@@ -17,9 +17,14 @@ let package = Package(
             dependencies: ["TesseractCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .target(
+            name: "Lid",
+            dependencies: ["TesseractCore"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .executableTarget(
             name: "TesseractApp",
-            dependencies: ["TesseractCore", "Wallpaper"],
+            dependencies: ["TesseractCore", "Wallpaper", "Lid"],
             path: "Sources/TesseractApp",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
