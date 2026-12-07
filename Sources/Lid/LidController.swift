@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import os
 import TesseractCore
 
 /// What the lid effect should show right now.
@@ -23,11 +25,32 @@ public struct LidOutput: Equatable {
 /// and emits `onOutput`, but only while progress differs from the target or the lid is moving
 /// below the threshold. When the timer stops it emits one final output, then nothing until the
 /// state changes. Disabled means no sensor, no timers.
+///
+/// In full-desktop mode the controller also drives the desktop fold overlay: `begin` when the
+/// output turns active, `update` on every output after that, `end` when it turns inactive. The
+/// overlay (stream and window) exists only during that span. If `begin` fails, the rest of that
+/// lid session is emitted as wallpaper-only and `onCaptureFailure` explains why.
 @MainActor
 public final class LidController {
     /// Emitted on every animation tick, once when the animation settles, and once (progress 0,
-    /// inactive) on disable or `stop()` if the last output emitted was active.
+    /// inactive) on disable or `stop()` if the last output emitted was active. Full-desktop
+    /// outputs are emitted too; the overlay is already driven by then, so they need no wallpaper
+    /// effect (route by `output.mode`).
     public var onOutput: ((LidOutput) -> Void)?
+
+    /// Called when the full-desktop effect could not start (or its stream stopped), with a short
+    /// plain message for the user. The rest of that lid session falls back to wallpaper-only.
+    public var onCaptureFailure: ((String) -> Void)?
+
+    /// The `onCaptureFailure` message when Screen Recording is not granted.
+    public static let screenRecordingMessage =
+        "Whole-desktop effects need Screen Recording permission. Using wallpaper effects instead."
+    /// The `onCaptureFailure` message for any other failure.
+    public static let captureErrorMessage =
+        "Whole-desktop effects couldn't start. Using wallpaper effects instead."
+
+    /// The full-desktop overlay's state (idle if it was never used).
+    public var desktopOverlayStatus: DesktopOverlayStatus { overlay?.status ?? .idle }
 
     /// The last sensor reading (nil before the first one, after a dropout, or while stopped).
     public private(set) var lastAngle: Double?
@@ -62,6 +85,21 @@ public final class LidController {
     private var demoTimer: DispatchSourceTimer?
     private var demoStart: TimeInterval = 0
     private var demoDuration: TimeInterval = 3
+    /// `runDemo(mode:desktopPreset:)` overrides, kept until the demo's effect has settled.
+    private var demoMode: LidMode?
+    private var demoDesktopPreset: DesktopLidPreset?
+
+    private static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
+    /// Creates the full-desktop overlay on first use (tests inject a fake).
+    var makeOverlay: () -> DesktopFoldOverlayDriving = { DesktopFoldOverlay() }
+    private var overlay: DesktopFoldOverlayDriving?
+    /// True from the first active full-desktop output until the output turns inactive (or leaves
+    /// full-desktop mode).
+    private var overlayWanted = false
+    /// True while `begin` runs; duplicate begins are ignored and `end` waits for it.
+    private var overlayStarting = false
+    /// `begin` failed during this lid session: emit wallpaper-only until the output turns inactive.
+    private var captureFailedThisSession = false
 
     public init() {}
 
@@ -92,14 +130,22 @@ public final class LidController {
     public func stop() {
         cancelDemoTimer()
         shutDown()
+        clearDemoOverrides()
+        endOverlay()
     }
 
     /// Plays a simulated sweep 120° → 20° (first 40 %), holds (20 %), then 20° → 120° (last 40 %).
     /// Ignores the sensor and the enabled flag; uses the current threshold, with a clear time of
     /// 5 s so the hold doesn't clear. `duration` is clamped to 1...20 s. Afterwards the controller
     /// returns to its previous state.
-    public func runDemo(duration: TimeInterval = 3) {
+    ///
+    /// `mode` overrides the effective mode for the demo (the caller must have checked Screen
+    /// Recording before passing `.fullDesktop`); `desktopPreset` overrides the full-desktop preset.
+    /// Both last until the demo's effect has settled. Nil keeps the applied settings.
+    public func runDemo(duration: TimeInterval = 3, mode: LidMode? = nil, desktopPreset: DesktopLidPreset? = nil) {
         cancelDemoTimer()
+        demoMode = mode
+        demoDesktopPreset = desktopPreset
         stopSensor()
         policy = LidPollingPolicy()
         engine = LidEngine()
@@ -163,6 +209,7 @@ public final class LidController {
         lastAngle = nil
         progress = 0
         if lastEmitted?.active == true { emit() }
+        endOverlay()
     }
 
     // MARK: - Animation
@@ -171,10 +218,19 @@ public final class LidController {
         abs(progress - frame.target) > 0.0001 || (frame.isMoving && frame.target > 0)
     }
 
+    /// The mode outputs carry: the demo override or the applied mode, with full desktop falling
+    /// back to wallpaper-only for the rest of a lid session whose capture failed.
+    private var outputMode: LidMode {
+        let requested = demoMode ?? mode
+        return requested == .fullDesktop && captureFailedThisSession ? .wallpaperOnly : requested
+    }
+
+    private var desktopPreset: DesktopLidPreset { demoDesktopPreset ?? settings.desktopPreset }
+
     private var currentOutput: LidOutput {
         LidOutput(
             progress: progress,
-            mode: mode,
+            mode: outputMode,
             active: progress > 0.0005 || (frame.isMoving && frame.target > 0)
         )
     }
@@ -216,7 +272,87 @@ public final class LidController {
     private func emit() {
         let output = currentOutput
         lastEmitted = output
+        driveOverlay(with: output)
         onOutput?(output)
+        if !output.active {
+            // The lid session is over: the next one tries full desktop again.
+            captureFailedThisSession = false
+            if demoTimer == nil { clearDemoOverrides() }
+        }
+    }
+
+    // MARK: - Full-desktop overlay
+
+    private func driveOverlay(with output: LidOutput) {
+        if output.mode == .fullDesktop && output.active {
+            if overlayWanted {
+                overlay?.update(progress: output.progress)
+            } else {
+                overlayWanted = true
+                beginOverlay()
+            }
+        } else {
+            endOverlay()
+        }
+    }
+
+    private func beginOverlay() {
+        guard !overlayStarting else { return }
+        let overlay: DesktopFoldOverlayDriving
+        if let existing = self.overlay {
+            overlay = existing
+        } else {
+            overlay = makeOverlay()
+            overlay.onFailure = { [weak self] error in self?.captureFailed(error) }
+            self.overlay = overlay
+        }
+        overlayStarting = true
+        let preset = desktopPreset
+        let blur = settings.blur
+        Task { @MainActor [weak self] in
+            do {
+                try await overlay.begin(preset: preset, blur: blur)
+                guard let self else {
+                    overlay.end()
+                    return
+                }
+                self.overlayStarting = false
+                if self.overlayWanted {
+                    overlay.update(progress: self.progress)
+                } else {
+                    overlay.end()
+                }
+            } catch {
+                self?.overlayStarting = false
+                self?.captureFailed(error)
+            }
+        }
+    }
+
+    /// Ends the overlay if it is wanted; a `begin` still running ends it when it finishes.
+    private func endOverlay() {
+        guard overlayWanted else { return }
+        overlayWanted = false
+        if !overlayStarting { overlay?.end() }
+    }
+
+    /// `begin` threw or the stream stopped: log once, fall back to wallpaper-only for the rest of
+    /// this lid session (if it is still going), and tell the app.
+    private func captureFailed(_ error: Error) {
+        let denied: Bool
+        if case DesktopFoldError.permissionDenied = error { denied = true } else { denied = !CGPreflightScreenCaptureAccess() }
+        Self.log.error("full-desktop lid effect failed: \(String(describing: error), privacy: .public)")
+        if overlayWanted {
+            overlayWanted = false
+            captureFailedThisSession = true
+            if lastEmitted?.active == true { emit() }
+        }
+        onCaptureFailure?(denied ? Self.screenRecordingMessage : Self.captureErrorMessage)
+    }
+
+    private func clearDemoOverrides() {
+        demoMode = nil
+        demoDesktopPreset = nil
     }
 
     // MARK: - Demo
@@ -255,6 +391,8 @@ public final class LidController {
         } else {
             shutDown()
         }
+        // Already settled (no animation left to emit an inactive output): drop the overrides now.
+        if animationTimer == nil, lastEmitted?.active != true { clearDemoOverrides() }
     }
 
     private func cancelDemoTimer() {

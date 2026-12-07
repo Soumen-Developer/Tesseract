@@ -25,6 +25,11 @@ import Wallpaper
 ///   `lid-demo p=… rotX=… scale=… opacity=… blur=… iris=… filters=… mask=…` (read back from the
 ///   built-in screen's lid layer) when progress first reaches 0.5, at its peak, and once after the
 ///   effect ends. Tesseract keeps running afterwards.
+/// - `--lid-demo-mode desktop` (with `--lid-demo [duo|fade|iris]`): plays the demo in full-desktop
+///   mode instead, if Screen Recording is already granted (it is never requested here); logs
+///   `lid-demo desktop p=… window=… level=… stream=… frames=…` at the same points, and
+///   `lid-demo desktop after-end …` 2 s after the effect ends. Without the permission it logs the
+///   fallback and the capture-failure message, then plays the wallpaper-only demo.
 ///
 /// A launch the user started (Finder, Spotlight, `open`) opens Settings, or the guide if it isn't
 /// finished, because the menu-bar icon can be hidden behind the notch. A login launch stays in the
@@ -90,7 +95,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         state.start(startPaused: arguments.contains("--start-paused"))
         if let index = arguments.firstIndex(of: "--lid-demo") {
             let name = index + 1 < arguments.count ? arguments[index + 1] : ""
-            runLidDemo(preset: WallpaperLidPreset(rawValue: name) ?? .duo)
+            let modeIndex = arguments.firstIndex(of: "--lid-demo-mode")
+            let desktop = modeIndex.map { $0 + 1 < arguments.count && arguments[$0 + 1] == "desktop" } ?? false
+            runLidDemo(preset: WallpaperLidPreset(rawValue: name) ?? .duo,
+                       desktopPreset: desktop ? (DesktopLidPreset(rawValue: name) ?? .duo) : nil)
         }
 
         if !state.settings.onboardingDone {
@@ -213,13 +221,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Plays the lid demo and logs the lid layer's state at the 0.5 crossing, at the peak (the
     /// first output at 0.999 or more, else the highest one), and after the effect ends.
-    private func runLidDemo(preset: WallpaperLidPreset) {
+    private func runLidDemo(preset: WallpaperLidPreset, desktopPreset: DesktopLidPreset?) {
         guard let state else { return }
         var loggedHalf = false
         var loggedPeak = false
         var peak: (progress: Double, line: String)?
         let wallpaper = state.wallpaper
+        let lid = state.lid
+        var desktop = false
+        func desktopLine(_ prefix: String) -> String {
+            let s = lid.desktopOverlayStatus
+            return "\(prefix) window=\(s.windowVisible ? "visible" : "hidden") level=\(s.windowLevel.map(String.init) ?? "none") stream=\(s.streamRunning ? "running" : "stopped") frames=\(s.framesReceived)"
+        }
         func line(_ p: Double) -> String {
+            if desktop { return desktopLine(String(format: "lid-demo desktop p=%.3f", p)) }
             guard let r = wallpaper.builtInLidReadback() else {
                 return String(format: "lid-demo p=%.3f (no built-in screen window)", p)
             }
@@ -229,8 +244,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let log = Self.lidLog
         func emit(_ text: String) { log.log("\(text, privacy: .public)") }
-        emit("lid-demo start preset=\(preset.rawValue)")
-        state.runLidDemo(preset: preset) { output in
+        let mode = state.runLidDemo(preset: preset, desktopPreset: desktopPreset) { output in
+            desktop = output.mode == .fullDesktop
             let p = output.progress
             if output.active {
                 if !loggedHalf, p >= 0.5 {
@@ -252,6 +267,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if loggedHalf || peak != nil {
                 if !loggedPeak, let best = peak { emit(best.line) }
                 emit(line(p))
+                if desktop {
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        emit(desktopLine("lid-demo desktop after-end"))
+                    }
+                    return
+                }
                 if let r = wallpaper.builtInLidReadback() {
                     emit(String(format: "lid-demo geometry anchor=(%.2f,%.2f) frame=%@ perspective=%@ coreImageFilters=%@",
                                 r.anchorPoint.x, r.anchorPoint.y, NSStringFromRect(r.frame),
@@ -259,6 +281,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+        // The demo's first output comes on a later tick, so this line still comes first.
+        let shown = mode == .fullDesktop ? (desktopPreset ?? .duo).rawValue : preset.rawValue
+        emit("lid-demo start preset=\(shown) mode=\(mode.rawValue)")
     }
 
     private func runLidDiagnostics() {

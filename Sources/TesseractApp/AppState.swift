@@ -1,6 +1,8 @@
 import AppKit
 import Combine
+import CoreGraphics
 import Lid
+import os
 import TesseractCore
 import Wallpaper
 
@@ -14,8 +16,12 @@ final class AppState: ObservableObject {
     }
     let library: VideoLibrary
     let wallpaper: WallpaperController
-    /// Lid-angle effects. Its output drives the wallpaper-only effect on the built-in screen.
+    /// Lid-angle effects. Its output drives the wallpaper-only effect on the built-in screen; in
+    /// full-desktop mode it drives its own overlay and the wallpaper is left alone.
     let lid = LidController()
+    /// The last full-desktop failure message (for example missing Screen Recording), shown by the
+    /// Lid Effects page. Nil when there is nothing to say.
+    @Published private(set) var lidCaptureMessage: String?
 
     @Published var isPlaying = false
     /// Overall progress (0...1) of the running `addVideos` batch; nil when idle.
@@ -30,6 +36,10 @@ final class AppState: ObservableObject {
     /// Called after each lid output has been applied to the wallpaper (only set by `--lid-demo`).
     private var lidDemoObserver: ((LidOutput) -> Void)?
     private var lidDemoSawActive = false
+    /// `--lid-demo-mode desktop` with Screen Recording granted: outputs are routed by their mode.
+    private var lidDemoDesktop = false
+
+    private static let lidLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
 
     /// What the user sees as paused: the stored choice or the launch override.
     var isUserPaused: Bool { settings.userPaused || pauseOverride }
@@ -68,6 +78,7 @@ final class AppState: ObservableObject {
         wallpaper.onStateChange = { [weak self] playing in self?.isPlaying = playing }
         wallpaper.onRotateRequest = { [weak self] in self?.nextWallpaper() }
         lid.onOutput = { [weak self] output in self?.lidOutputChanged(output) }
+        lid.onCaptureFailure = { [weak self] message in self?.lidCaptureFailed(message) }
         pauseOverride = startPaused
         started = true
         applyWallpaper()
@@ -195,9 +206,10 @@ final class AppState: ObservableObject {
     // MARK: - Lid effects
 
     /// Wallpaper-only mode shows the effect on the built-in screen's wallpaper while the lid is
-    /// active; anything else (inactive, or full-desktop mode) clears it.
+    /// active; anything else (inactive, or full-desktop mode, whose overlay the controller drives)
+    /// clears it.
     private func lidOutputChanged(_ output: LidOutput) {
-        let mode = lidDemoPreset == nil ? output.mode : .wallpaperOnly
+        let mode = lidDemoPreset == nil || lidDemoDesktop ? output.mode : .wallpaperOnly
         let preset = lidDemoPreset ?? settings.lid.wallpaperPreset
         let state = output.active && mode == .wallpaperOnly
             ? WallpaperLidState(progress: output.progress, preset: preset, blur: settings.lid.blur)
@@ -209,21 +221,45 @@ final class AppState: ObservableObject {
                 lidDemoPreset = nil
                 lidDemoObserver = nil
                 lidDemoSawActive = false
+                lidDemoDesktop = false
             } else if output.active {
                 lidDemoSawActive = true
             }
         }
     }
 
+    /// The full-desktop effect failed (or can't run): log it and keep the message for the UI.
+    private func lidCaptureFailed(_ message: String) {
+        Self.lidLog.log("lid capture failure: \(message, privacy: .public)")
+        lidCaptureMessage = message
+    }
+
     /// `--lid-demo`: plays the controller's 3 s demo sweep with `preset` in wallpaper-only mode,
-    /// without changing the stored settings. `observer` sees every output after it has been applied;
-    /// the override and the observer are dropped once the effect has ended.
-    func runLidDemo(preset: WallpaperLidPreset, observer: @escaping (LidOutput) -> Void) {
-        guard started else { return }
+    /// without changing the stored settings. With `desktopPreset` (`--lid-demo-mode desktop`) it
+    /// plays in full-desktop mode instead, but only if Screen Recording is already granted
+    /// (`CGPreflightScreenCaptureAccess`, never a request); otherwise it logs the fallback, reports
+    /// it like a capture failure and plays the wallpaper-only demo. `observer` sees every output
+    /// after it has been applied; the overrides and the observer are dropped once the effect has
+    /// ended. Returns the mode the demo plays in.
+    @discardableResult
+    func runLidDemo(preset: WallpaperLidPreset, desktopPreset: DesktopLidPreset? = nil,
+                    observer: @escaping (LidOutput) -> Void) -> LidMode {
+        guard started else { return .wallpaperOnly }
         lidDemoPreset = preset
         lidDemoObserver = observer
         lidDemoSawActive = false
-        lid.runDemo(duration: 3)
+        lidDemoDesktop = false
+        if let desktopPreset {
+            if CGPreflightScreenCaptureAccess() {
+                lidDemoDesktop = true
+                lid.runDemo(duration: 3, mode: .fullDesktop, desktopPreset: desktopPreset)
+                return .fullDesktop
+            }
+            Self.lidLog.log("lid-demo desktop: Screen Recording not granted, falling back to wallpaper-only preset=\(preset.rawValue, privacy: .public)")
+            lidCaptureFailed(LidController.screenRecordingMessage)
+        }
+        lid.runDemo(duration: 3, mode: .wallpaperOnly)
+        return .wallpaperOnly
     }
 
     // MARK: - Settings plumbing
