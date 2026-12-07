@@ -2,8 +2,22 @@ import XCTest
 @testable import TesseractCore
 
 final class SettingsTests: XCTestCase {
+    private var suites: [String] = []
+
+    private func makeDefaults() -> UserDefaults {
+        let name = UUID().uuidString
+        suites.append(name)
+        return UserDefaults(suiteName: name)!
+    }
+
     private func makeStore() -> SettingsStore {
-        SettingsStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        SettingsStore(defaults: makeDefaults())
+    }
+
+    override func tearDown() {
+        for name in suites { UserDefaults().removePersistentDomain(forName: name) }
+        suites.removeAll()
+        super.tearDown()
     }
 
     func testDefaults() {
@@ -53,8 +67,16 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(s.pause.onBattery)
     }
 
+    func testUnknownEnumCaseFallsBackOnlyThatField() throws {
+        let json = Data(#"{"fit":"stretch","speed":1.5,"matchLockScreen":false}"#.utf8)
+        let s = try JSONDecoder().decode(TesseractSettings.self, from: json)
+        XCTAssertEqual(s.fit, .fill)
+        XCTAssertEqual(s.speed, 1.5)
+        XCTAssertFalse(s.matchLockScreen)
+    }
+
     func testCorruptDataGivesDefaults() {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = makeDefaults()
         defaults.set(Data("nope".utf8), forKey: "tesseract.settings")
         let store = SettingsStore(defaults: defaults)
         XCTAssertEqual(store.load(), TesseractSettings())

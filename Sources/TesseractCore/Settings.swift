@@ -18,10 +18,10 @@ public struct PauseRules: Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        whenCovered = try c.decodeIfPresent(Bool.self, forKey: .whenCovered) ?? true
-        whenAsleep = try c.decodeIfPresent(Bool.self, forKey: .whenAsleep) ?? true
-        inLowPower = try c.decodeIfPresent(Bool.self, forKey: .inLowPower) ?? true
-        onBattery = try c.decodeIfPresent(Bool.self, forKey: .onBattery) ?? false
+        whenCovered = (try? c.decodeIfPresent(Bool.self, forKey: .whenCovered)) ?? true
+        whenAsleep = (try? c.decodeIfPresent(Bool.self, forKey: .whenAsleep)) ?? true
+        inLowPower = (try? c.decodeIfPresent(Bool.self, forKey: .inLowPower)) ?? true
+        onBattery = (try? c.decodeIfPresent(Bool.self, forKey: .onBattery)) ?? false
     }
 }
 
@@ -35,9 +35,9 @@ public struct ScreenAssignment: Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        allScreensVideoID = try c.decodeIfPresent(UUID.self, forKey: .allScreensVideoID)
-        perScreen = try c.decodeIfPresent([String: UUID].self, forKey: .perScreen) ?? [:]
-        usePerScreen = try c.decodeIfPresent(Bool.self, forKey: .usePerScreen) ?? false
+        allScreensVideoID = (try? c.decodeIfPresent(UUID.self, forKey: .allScreensVideoID)) ?? nil
+        perScreen = (try? c.decodeIfPresent([String: UUID].self, forKey: .perScreen)) ?? [:]
+        usePerScreen = (try? c.decodeIfPresent(Bool.self, forKey: .usePerScreen)) ?? false
     }
 
     public func resolve(screenKey: String) -> UUID? {
@@ -72,18 +72,18 @@ public struct TesseractSettings: Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        wallpaperEnabled = try c.decodeIfPresent(Bool.self, forKey: .wallpaperEnabled) ?? true
-        assignment = try c.decodeIfPresent(ScreenAssignment.self, forKey: .assignment) ?? ScreenAssignment()
-        fit = try c.decodeIfPresent(FitMode.self, forKey: .fit) ?? .fill
-        let rawSpeed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? 1.0
+        wallpaperEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .wallpaperEnabled)) ?? true
+        assignment = (try? c.decodeIfPresent(ScreenAssignment.self, forKey: .assignment)) ?? ScreenAssignment()
+        fit = (try? c.decodeIfPresent(FitMode.self, forKey: .fit)) ?? .fill
+        let rawSpeed = (try? c.decodeIfPresent(Double.self, forKey: .speed)) ?? 1.0
         speed = min(max(rawSpeed, Self.speedRange.lowerBound), Self.speedRange.upperBound)
-        rotateMinutes = try c.decodeIfPresent(Int.self, forKey: .rotateMinutes) ?? 0
-        matchLockScreen = try c.decodeIfPresent(Bool.self, forKey: .matchLockScreen) ?? true
-        optimizeOnImport = try c.decodeIfPresent(Bool.self, forKey: .optimizeOnImport) ?? true
-        pause = try c.decodeIfPresent(PauseRules.self, forKey: .pause) ?? PauseRules()
-        userPaused = try c.decodeIfPresent(Bool.self, forKey: .userPaused) ?? false
-        onboardingDone = try c.decodeIfPresent(Bool.self, forKey: .onboardingDone) ?? false
-        savedSystemWallpapers = try c.decodeIfPresent([String: URL].self, forKey: .savedSystemWallpapers) ?? [:]
-        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        rotateMinutes = (try? c.decodeIfPresent(Int.self, forKey: .rotateMinutes)) ?? 0
+        matchLockScreen = (try? c.decodeIfPresent(Bool.self, forKey: .matchLockScreen)) ?? true
+        optimizeOnImport = (try? c.decodeIfPresent(Bool.self, forKey: .optimizeOnImport)) ?? true
+        pause = (try? c.decodeIfPresent(PauseRules.self, forKey: .pause)) ?? PauseRules()
+        userPaused = (try? c.decodeIfPresent(Bool.self, forKey: .userPaused)) ?? false
+        onboardingDone = (try? c.decodeIfPresent(Bool.self, forKey: .onboardingDone)) ?? false
+        savedSystemWallpapers = (try? c.decodeIfPresent([String: URL].self, forKey: .savedSystemWallpapers)) ?? [:]
+        schemaVersion = (try? c.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? 1
     }
 }
