@@ -142,6 +142,14 @@ public final class WallpaperController {
             w.orderFront(nil)
             return PlacedWindow(window: w, videoID: s.videoID)
         }
+        // A freshly ordered window's first occlusion notification can arrive late (or not at all if
+        // nothing changes), which would leave playback paused. Read the occlusion state once more
+        // shortly after ordering front.
+        if !placed.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                MainActor.assumeIsolated { self?.evaluatePlayback() }
+            }
+        }
     }
 
     private func tearDownWindows() {

@@ -10,6 +10,14 @@ import Wallpaper
 /// - `--start-paused`: starts paused for this session only, without saving it (used for resource checks).
 /// - `--render-screenshots <dir>`: draws the settings pages and the first onboarding step into
 ///   `<dir>/<page>.png` with demo data, then quits. Never plays or touches the system wallpaper.
+/// - `--background`: starts without opening Settings (used by the installer, so updates don't pop up
+///   a window).
+///
+/// A launch the user started (Finder, Spotlight, `open`) opens Settings, or the guide if it isn't
+/// finished, because the menu-bar icon can be hidden behind the notch. A login launch stays in the
+/// background. Login launches are detected by `keyAELaunchedAsLogInItem` in the open-application
+/// Apple event; `SMAppService.mainApp` login launches are not documented to set it and carry no
+/// arguments, so a launch less than 120 s after boot also counts as a login launch.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var state: AppState?
@@ -19,6 +27,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var subscriptions: Set<AnyCancellable> = []
     private var settingsWindow: SettingsWindowController?
     private var onboardingWindow: OnboardingWindowController?
+    /// Set in `applicationWillFinishLaunching`, while the open-application event is still current.
+    private var launchedInBackground = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        launchedInBackground = CommandLine.arguments.contains("--background")
+            || Self.launchedAsLoginItem()
+            || ProcessInfo.processInfo.systemUptime < 120
+    }
+
+    /// True if the open-application Apple event says this launch came from a login item.
+    private static func launchedAsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == kCoreEventClass, event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
@@ -48,6 +71,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if !state.settings.onboardingDone {
             showOnboarding()
+        } else if !launchedInBackground {
+            openSettings()
         }
     }
 

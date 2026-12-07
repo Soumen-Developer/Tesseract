@@ -94,7 +94,9 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 IDENTITY="${SIGN_IDENTITY:-Tesseract Self-Signed}"
-if ! security find-identity -p codesigning 2>/dev/null | grep -qF "\"$IDENTITY\""; then
+# Captured before grepping: `security ... | grep -q` can die of SIGPIPE under pipefail.
+IDENTITIES="$(security find-identity -p codesigning 2>/dev/null || true)"
+if ! grep -qF "\"$IDENTITY\"" <<< "$IDENTITIES"; then
     echo "warning: signing identity \"$IDENTITY\" not found; signing ad-hoc." >&2
     echo "         Run scripts/create-signing-cert.sh for a stable identity." >&2
     IDENTITY="-"
