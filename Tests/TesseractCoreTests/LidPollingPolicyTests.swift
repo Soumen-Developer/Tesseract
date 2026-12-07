@@ -42,4 +42,12 @@ final class LidPollingPolicyTests: XCTestCase {
         XCTAssertEqual(p.rate(angle: 60, at: 0.2, enabled: false), 0)
         XCTAssertEqual(p.rate(angle: 60, at: 0.3, enabled: true), 4)
     }
+
+    func testNilHoldsSixtyWhileActive() {
+        var p = LidPollingPolicy()
+        _ = p.rate(angle: 50, at: 0, enabled: true)
+        XCTAssertEqual(p.rate(angle: 52, at: 1, enabled: true), 60)
+        XCTAssertEqual(p.rate(angle: nil, at: 1.5, enabled: true), 60)
+        XCTAssertEqual(p.rate(angle: nil, at: 2.6, enabled: true), 4)
+    }
 }

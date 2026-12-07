@@ -7,6 +7,7 @@ public struct LidPollingPolicy {
 
     public init() {}
 
+    /// A nil angle (dropped read) holds the current rate: 60 while inside the 1.5 s active window, otherwise 4. This avoids 4/60 flapping.
     public mutating func rate(angle: Double?, at now: TimeInterval, enabled: Bool) -> Int {
         guard enabled else {
             reference = nil

@@ -51,4 +51,20 @@ final class LidStillnessTests: XCTestCase {
         for i in 46...52 { _ = s.observe(angle: 50, at: Double(i) * 0.1, delay: 10) }
         XCTAssertTrue(s.isStill)
     }
+
+    func testLowerDelayClamped() {
+        var s = LidStillness()
+        for i in 0...9 { _ = s.observe(angle: 50, at: Double(i) * 0.1, delay: 0.2) }
+        XCTAssertFalse(s.isStill)
+        for i in 10...11 { _ = s.observe(angle: 50, at: Double(i) * 0.1, delay: 0.2) }
+        XCTAssertTrue(s.isStill)
+    }
+
+    func testOutOfRangeAngleResets() {
+        var s = LidStillness()
+        for i in 0...21 { _ = s.observe(angle: 50, at: Double(i) * 0.1, delay: 2) }
+        XCTAssertTrue(s.isStill)
+        XCTAssertFalse(s.observe(angle: 181, at: 2.2, delay: 2))
+        XCTAssertFalse(s.observe(angle: 50, at: 2.3, delay: 2))
+    }
 }
