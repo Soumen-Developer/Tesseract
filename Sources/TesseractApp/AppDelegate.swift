@@ -51,6 +51,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Opening the app again (Finder double-click, `open`, Spotlight) while it runs shows a window,
+    /// since an accessory app has no Dock icon and its menu-bar icon can hide behind the notch.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let state else { return false }
+        if state.settings.onboardingDone {
+            openSettings()
+        } else {
+            showOnboarding()
+        }
+        return false
+    }
+
     // On quit nothing is restored on purpose: the system wallpaper keeps the still frame so the
     // lock screen keeps matching.
 
