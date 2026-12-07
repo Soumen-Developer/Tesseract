@@ -1,0 +1,181 @@
+# AGENTS.md
+
+A guide for coding agents (and humans) working on **Tesseract**, a macOS 13+ menu-bar app.
+v0.1 does live video wallpapers. v0.2 adds lid effects and v0.3 a notch island (see the design
+spec in `docs/superpowers/specs/`). It is a single Swift package with no Xcode project and no
+third-party dependencies. Licence: GPL-3.0-only.
+
+## Commands
+
+Run everything from the repository root.
+
+| Task | Command | Notes |
+|---|---|---|
+| Build (debug) | `swift build` | Binary at `.build/debug/Tesseract`. |
+| Test | `swift test` | XCTest, the full suite. The HEVC optimizer test skips itself on machines without the HEVC encoder (some CI runners). If a run hangs, kill it after 15 minutes; CI does the same. |
+| Release build | `scripts/build.sh [--version X.Y.Z]` | Universal (arm64 + x86_64) `dist/Tesseract.app`, `dist/Tesseract.zip`, `dist/Tesseract-<version>.zip`. Signs with `Tesseract Self-Signed` if it's in the keychain, otherwise ad-hoc (prints a warning). Version defaults to `0.1.0`. |
+| Install from this checkout | `scripts/install.sh --from-source` | Runs `build.sh`, installs into `/Applications` (or `~/Applications`), launches with `--background`. Add `--no-launch` to skip the launch. |
+| Install the latest release | `scripts/install.sh` | Downloads `releases/latest/download/Tesseract.zip`. `TESSERACT_ZIP_URL` overrides the URL (any curl URL, including `file://`). |
+| Uninstall | `scripts/install.sh --uninstall` | Quits the app, restores the original wallpapers, removes the login item, moves the app to the Trash, then asks before trashing the library and settings (no terminal means no). |
+| Signing identity | `scripts/create-signing-cert.sh` | One-time: creates `Tesseract Self-Signed` in the login keychain. `--export` writes the `.p12` and password for the release secrets into `$TMPDIR/tesseract-signing/`. Interactive (keychain prompts), so leave it to the owner. |
+| Screenshots | `swift build && .build/debug/Tesseract --render-screenshots docs/assets/screenshots` | Writes `general.png`, `wallpaper.png`, `advanced.png`, `about.png` and `onboarding.png` (2×) from demo data. Never touches the real library or wallpaper. The README uses JPEG copies to keep the repo small: `for f in docs/assets/screenshots/*.png; do sips -s format jpeg -s formatOptions 85 "$f" --out "${f%.png}.jpg"; done; rm docs/assets/screenshots/*.png`. |
+
+### Launch arguments
+
+| Argument | Effect |
+|---|---|
+| `--background` | Don't open Settings at launch (the first-run guide still shows if it isn't finished). |
+| `--start-paused` | Start paused for this session only; the saved setting is unchanged. Use it for resource checks. |
+| `--restore-wallpaper-and-quit` | Restore the original system wallpapers, save, quit. |
+| `--render-screenshots <dir>` | Render the settings pages and the guide to PNGs, then quit. |
+
+Opening the app while it's running (`open -a Tesseract`, a Finder double-click) shows Settings.
+The menu-bar icon can be hidden behind the notch, so this is the reliable way in.
+
+**Careful:** running `.build/debug/Tesseract` (or the installed app) without
+`--render-screenshots` starts the real app. It uses the real library in
+`~/Library/Application Support/Tesseract/` and changes the real desktop wallpaper.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `Package.swift` | SwiftPM manifest: `platforms: [.macOS(.v13)]`, Swift 5 language mode, product `Tesseract`. |
+| `Sources/TesseractCore/` | Logic with no UI, all unit-tested: `Settings` (model + pause rules), `SettingsStore` (UserDefaults, field-tolerant decoding), `VideoItem`, `VideoLibrary` (library.json, import, thumbnails), `VideoOptimizer` (target size, HEVC export), `PlaybackPolicy` (pure `shouldPlay`), `ResourceSampler` (task_info CPU and memory), `WallpaperOwnership`. |
+| `Sources/Wallpaper/` | The engine: `WallpaperController` (one desktop window per screen, one shared `AVPlayer` per distinct video, pause wiring), `WallpaperWindow` (desktop-level window with an `AVPlayerLayer`), `SystemWallpaper` (still frame, save and restore the originals). |
+| `Sources/TesseractApp/` | The app: `main.swift`, `AppDelegate` (lifecycle, launch arguments, status item), `AppState` (`@MainActor`, owns settings, library and controller), `LoginItem` (`SMAppService`), `Brand/TesseractMark` (vector logo), `UI/` (glass helpers, settings window and pages, first-run guide, screenshot renderer). |
+| `Tests/TesseractCoreTests/` | XCTest suites for the core, plus `TestVideo.swift`, which generates fixture videos with `AVAssetWriter`. |
+| `Resources/AppIcon.icns` | App icon, made by `scripts/make-icon.swift`. |
+| `scripts/` | `build.sh`, `install.sh`, `create-signing-cert.sh`, `make-icon.swift`. |
+| `.github/workflows/` | `ci.yml` (build and test every push and PR), `release.yml` (tags `vX.Y.Z` become GitHub releases). |
+| `docs/assets/` | `logo.png`, `icon.png` and `screenshots/*.jpg` for the README. |
+| `docs/superpowers/` | Design spec and implementation plans. |
+| `README.md`, `CHANGELOG.md`, `ATTRIBUTION.md`, `LICENSE` | Public docs. `CLAUDE.md` only points here. |
+
+Runtime data: videos, `<id>.jpg` thumbnails and `library.json` live in
+`~/Library/Application Support/Tesseract/Library/`. Settings are in the UserDefaults domain
+`io.github.soumen-developer.tesseract`.
+
+## Rules
+
+1. **Low resource use is a hard rule.** Nothing renders, decodes or polls while it can't be seen.
+   - Pause on events (occlusion, sleep, lock, power-state notifications), never with polling loops.
+   - Timers run only while their result is visible. For example, the Advanced page's sampler
+     runs once a second only while that page is open.
+   - One `AVPlayer` per distinct video, shared across screens.
+   - Budget on an M3 Air: idle (paused or covered) about 0 % CPU and under 60 MB; playing 3 % CPU
+     or less. Re-measure after any change to playback or windows (see below).
+2. **macOS 13 is the floor.** Keep `platforms: [.macOS(.v13)]`. Every API newer than macOS 13
+   goes behind `if #available(macOS NN, *)` with a working fallback.
+3. **Liquid Glass only behind both guards:** `.glassEffect` must be inside `#if compiler(>=6.2)`
+   *and* `if #available(macOS 26, *)`, with an `NSVisualEffectView` blur as the fallback. Keep it
+   in `UI/Glass.swift`.
+4. **Universal binary.** Release builds are `--arch arm64 --arch x86_64`. Don't add
+   architecture-specific code without both paths.
+5. **Permissions only on demand.** Ask for a permission at the moment the feature that needs it
+   is switched on. v0.1 asks for none.
+6. **Stage discipline.** v0.1's UI shows no Lid Effects or Island pages or toggles. Those arrive
+   with their stages.
+7. **Commits:** short conventional messages (`feat(core): …`, `fix(app): …`, `docs: …`). Make
+   them with the owner's own git identity. **Never add `Co-Authored-By`, "Generated with …" or
+   any other AI attribution lines** to commits or PRs. This is the owner's standing rule.
+8. **Borrowed code:** anything taken from another project keeps its original copyright and
+   licence header, notes what was changed, and gets an entry in `ATTRIBUTION.md`. Only bring in
+   GPL-3.0-compatible licences.
+9. **Tests:** pure logic goes in `TesseractCore` with XCTest coverage. Keep `swift build` and
+   `swift test` green before committing.
+10. **Updating the docs:** if you change a command, flag or launch argument, update the README,
+    this file and `CHANGELOG.md` (under `[Unreleased]`) in the same change.
+
+## How to verify
+
+### Build and tests
+
+```bash
+swift build && swift test
+scripts/build.sh                         # expect "==> Done" and lipo listing "x86_64 arm64"
+codesign -dv dist/Tesseract.app 2>&1 | grep -E 'Authority|Signature'
+```
+
+### The wallpaper windows exist
+
+Install (`scripts/install.sh --from-source`), then list Tesseract's windows. Expect **one window
+per screen at layer -2147483623**, which is `CGWindowLevelForKey(.desktopWindow)`. A layer-0
+window is the Settings window.
+
+```bash
+swift -e 'import CoreGraphics
+let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String: Any]]
+for w in list where (w[kCGWindowOwnerName as String] as? String) == "Tesseract" {
+    let b = w[kCGWindowBounds as String] as! [String: Any]
+    print("layer=\(w[kCGWindowLayer as String]!) bounds=\(b["X"]!),\(b["Y"]!) \(b["Width"]!)x\(b["Height"]!)")
+}
+print("desktop level =", CGWindowLevelForKey(.desktopWindow))'
+```
+
+### Resource use
+
+```bash
+PID=$(pgrep -f '/Tesseract.app/Contents/MacOS/Tesseract' | head -n 1)
+footprint "$PID" | head -n 5                 # physical footprint (memory)
+top -l 6 -s 2 -pid "$PID" -stats cpu,mem     # ignore the first sample: it is always 0.0
+```
+
+Measure twice: once playing (a normal launch, desktop visible, Settings closed), and once paused
+(`osascript -e 'quit app "Tesseract"'`, then `open -a Tesseract --args --start-paused`). The
+Settings window costs extra CPU and memory while open, so close it before measuring. Reference
+numbers (M3 Air, macOS 27.2, two screens, one 2560×1440 HEVC video): playing about 1.7 % CPU
+(peak 3.1 %) at 40–53 MB; paused 0.0 % at 20 MB; covered about 0 %.
+
+AVFoundation logs playback changes too (`new playback state: Playing` / `Paused`):
+`log stream --predicate 'process == "Tesseract"' --level debug | grep -i 'playback state'`.
+
+## Releases
+
+1. Move the `[Unreleased]` notes in `CHANGELOG.md` into a new `## [X.Y.Z] - YYYY-MM-DD` section,
+   and update the comparison links at the bottom.
+2. Commit, then tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`.
+3. `release.yml` builds with `scripts/build.sh --version X.Y.Z`, signs with the repo secrets
+   `SIGNING_CERT_P12` (base64 `.p12`) and `SIGNING_CERT_PASSWORD`, and runs `gh release create`
+   with `Tesseract.zip`, `Tesseract-X.Y.Z.zip` and that CHANGELOG section as the notes. Without
+   the secrets it still releases, signed ad-hoc, and logs a warning. Ad-hoc builds lose macOS
+   permission grants on every update, so set the secrets.
+
+## Set up on a new Mac
+
+Follow these steps in order. Each one says how to check it worked.
+
+1. **Xcode.** Install Xcode from the App Store (Xcode 26 or later for Liquid Glass; releases use
+   Xcode 27). Command Line Tools alone are not enough, because the tests need XCTest. Then
+   select it. This needs an administrator password, so ask the user to run it:
+   ```bash
+   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+   sudo xcodebuild -license accept
+   ```
+   Check: `swift --version` prints Swift 6.0 or later.
+2. **Clone.**
+   ```bash
+   git clone https://github.com/Soumen-Developer/tesseract.git
+   cd tesseract
+   ```
+3. **Git identity.** Commits use the owner's identity. Check that
+   `git config user.name` and `git config user.email` print the owner's details. If they don't,
+   ask the user to set them; never make them up.
+4. **Build and test.**
+   ```bash
+   swift build && swift test
+   ```
+   Check: `Build complete!`, then `Executed N tests, with 0 failures`.
+5. **Signing identity (optional, owner only).** For a signature that stays stable across
+   rebuilds, the owner runs `scripts/create-signing-cert.sh` (it shows keychain prompts). Skip
+   this for contributors; builds then sign ad-hoc.
+   Check: `security find-identity -p codesigning | grep "Tesseract Self-Signed"`.
+6. **Install and launch.**
+   ```bash
+   scripts/install.sh --from-source
+   ```
+   Check: it ends with `==> Tesseract is installed at /Applications/Tesseract.app` (or
+   `~/Applications`), and `pgrep -fl Tesseract.app` shows the process.
+7. **Verify.** Run the window check and the resource check from "How to verify" above. On the
+   first launch the guide opens. The desktop windows appear only once a video has been picked,
+   so finish the guide (or add a video in Settings) first.

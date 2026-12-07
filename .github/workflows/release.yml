@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish the release
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # Full history: build.sh uses the commit count as CFBundleVersion.
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Import the signing certificate
+        env:
+          SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SIGNING_CERT_P12:-}" || -z "${SIGNING_CERT_PASSWORD:-}" ]]; then
+            echo "::warning title=Unsigned release::SIGNING_CERT_P12 / SIGNING_CERT_PASSWORD are not set; this release will be signed ad-hoc, so macOS permissions will not carry over from earlier versions."
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/tesseract-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          CERT="$RUNNER_TEMP/tesseract-signing.p12"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          # Add the temporary keychain to the user search list, keeping the existing entries.
+          EXISTING=()
+          while IFS= read -r kc; do
+            kc="$(echo "$kc" | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+            if [[ -n "$kc" ]]; then EXISTING+=("$kc"); fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN" ${EXISTING[@]+"${EXISTING[@]}"}
+
+          printf '%s' "$SIGNING_CERT_P12" | base64 --decode > "$CERT"
+          security import "$CERT" -k "$KEYCHAIN" -P "$SIGNING_CERT_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$CERT"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+
+          echo "TESSERACT_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          security find-identity -p codesigning "$KEYCHAIN"
+
+      - name: Build
+        run: scripts/build.sh --version "${GITHUB_REF_NAME#v}"
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          # The lines between "## [VERSION]" and the next "## [" heading, without link references.
+          awk -v v="$VERSION" '
+            /^## \[/ { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+            found && !/^\[[^]]+\]: / { print }
+          ' CHANGELOG.md > "$NOTES"
+          if ! grep -q '[^[:space:]]' "$NOTES"; then
+            echo "::warning title=No changelog entry::CHANGELOG.md has no section for $VERSION."
+            echo "Tesseract $VERSION." > "$NOTES"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "NOTES_FILE=$NOTES" >> "$GITHUB_ENV"
+          cat "$NOTES"
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/Tesseract.zip \
+            "dist/Tesseract-${VERSION}.zip" \
+            --title "Tesseract ${VERSION}" \
+            --notes-file "$NOTES_FILE" \
+            --verify-tag
+
+      - name: Delete the temporary keychain
+        if: always()
+        run: |
+          if [[ -n "${TESSERACT_KEYCHAIN:-}" && -e "$TESSERACT_KEYCHAIN" ]]; then
+            security delete-keychain "$TESSERACT_KEYCHAIN"
+          fi
+          rm -f "$RUNNER_TEMP/tesseract-signing.p12"

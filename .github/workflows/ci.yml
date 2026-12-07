@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: macos-latest
+    # A local test run once hung; the timeout keeps a stuck run from burning runner minutes.
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Build
+        run: swift build
+
+      # The HEVC optimizer test skips itself on runners without a hardware HEVC encoder.
+      - name: Test
+        run: swift test
+
+      # No signing identity on CI, so build.sh signs ad-hoc (and prints a warning saying so).
+      - name: Package universal app (ad-hoc signed)
+        run: scripts/build.sh
