@@ -32,12 +32,24 @@ public final class VideoLibrary: ObservableObject {
     }
 
     /// Full-resolution still frame (used as the system wallpaper). Written once, then reused.
+    /// The frame is generated and JPEG-encoded off the main actor.
     public func stillFrameURL(for item: VideoItem) async throws -> URL {
         let url = stillURL(for: item)
         if FileManager.default.fileExists(atPath: url.path) { return url }
+        let source = fileURL(for: item)
+        do {
+            try await Task.detached(priority: .utility) { try await Self.writeStill(from: source, to: url) }.value
+            return url
+        } catch {
+            throw LibraryError.thumbnailFailed(item.name)
+        }
+    }
+
+    /// Writes `<url>.partial`, then moves it into place, so a half-written still is never used.
+    private nonisolated static func writeStill(from source: URL, to url: URL) async throws {
         let partial = url.appendingPathExtension("partial")
         do {
-            let asset = AVURLAsset(url: fileURL(for: item))
+            let asset = AVURLAsset(url: source)
             let duration = try await asset.load(.duration).seconds
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
@@ -45,16 +57,15 @@ public final class VideoLibrary: ObservableObject {
             let seconds = duration > 1 ? 1.0 : 0.0
             let (image, _) = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
             guard let dest = CGImageDestinationCreateWithURL(partial as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
-                throw LibraryError.thumbnailFailed(item.name)
+                throw LibraryError.thumbnailFailed(url.lastPathComponent)
             }
             CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
-            guard CGImageDestinationFinalize(dest) else { throw LibraryError.thumbnailFailed(item.name) }
+            guard CGImageDestinationFinalize(dest) else { throw LibraryError.thumbnailFailed(url.lastPathComponent) }
             try? FileManager.default.removeItem(at: url)
             try FileManager.default.moveItem(at: partial, to: url)
-            return url
         } catch {
             try? FileManager.default.removeItem(at: partial)
-            throw LibraryError.thumbnailFailed(item.name)
+            throw error
         }
     }
 

@@ -13,6 +13,16 @@ struct WallpaperPage: View {
             PageHeader(symbol: SettingsPage.wallpaper.symbol, tint: SettingsPage.wallpaper.tint, title: "Wallpaper",
                        subtitle: "Pick the video for your desktop and choose how it plays.")
 
+            SettingsSection {
+                SettingRow(symbol: "sparkles.tv.fill", tint: Theme.deepCyan, title: "Live wallpaper",
+                           detail: "Play your video on the desktop. Turn it off to get your normal wallpaper back.") {
+                    Toggle("Live wallpaper", isOn: Binding(get: { state.settings.wallpaperEnabled },
+                                                           set: { state.setWallpaperEnabled($0) }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+            }
+
             LibrarySection(library: library, screens: screens)
             screensSection
             playbackSection
@@ -139,7 +149,9 @@ struct WallpaperPage: View {
             }
             RowDivider()
             SettingRow(symbol: "lock.display", tint: Color(red: 0.25, green: 0.55, blue: 0.85), title: "Match lock screen",
-                       detail: "Use a still from the video as your lock screen and desktop picture.") {
+                       detail: "Use a still from the video as your lock screen and desktop picture. "
+                           + "Turning this off puts your original wallpaper back. "
+                           + "Dynamic and Aerial wallpapers come back as a still picture.") {
                 Toggle("Match lock screen", isOn: Binding(get: { state.settings.matchLockScreen },
                                                           set: { state.settings.matchLockScreen = $0 }))
                     .labelsHidden()

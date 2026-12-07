@@ -1,12 +1,14 @@
 import AppKit
 import Combine
+import ServiceManagement
 import TesseractCore
 import Wallpaper
 
 /// App lifecycle, launch arguments and the status-item menu.
 ///
 /// Launch arguments:
-/// - `--restore-wallpaper-and-quit`: puts the original system wallpaper back, saves, quits (used by uninstall).
+/// - `--restore-wallpaper-and-quit`: puts the original system wallpaper back, saves, unregisters the
+///   Open at login item (`SMAppService.mainApp`), quits (used by uninstall).
 /// - `--start-paused`: starts paused for this session only, without saving it (used for resource checks).
 /// - `--render-screenshots <dir>`: draws the settings pages and the first onboarding step into
 ///   `<dir>/<page>.png` with demo data, then quits. Never plays or touches the system wallpaper.
@@ -180,6 +182,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         SystemWallpaper.restore(saved: settings.savedSystemWallpapers, libraryRoot: VideoLibrary.defaultRoot)
         settings.savedSystemWallpapers = [:]
         store.save(settings)
+        // The uninstaller runs this; an SMAppService login item would otherwise outlive the app.
+        try? SMAppService.mainApp.unregister()
         NSApp.terminate(nil)
     }
 }
