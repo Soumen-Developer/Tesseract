@@ -11,6 +11,8 @@ import TesseractCore
 /// - `apply(_:)` is idempotent: windows/players are rebuilt only when what is shown changes;
 ///   everything else just re-evaluates playback.
 /// - Call `stop()` to release every window, player and observer.
+///
+/// Call stop() before releasing.
 @MainActor
 public final class WallpaperController {
     /// Called with `true` while any wallpaper is playing; fires only on actual changes.
@@ -193,7 +195,11 @@ public final class WallpaperController {
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
             // Self-cleaning if the controller is released without stop().
             guard let self else { timer.invalidate(); return }
-            MainActor.assumeIsolated { self.onRotateRequest?() }
+            MainActor.assumeIsolated {
+                // Rotating while paused/asleep/covered would only spin up an unseen decoder.
+                guard self.isPlaying else { return }
+                self.onRotateRequest?()
+            }
         }
         timer.tolerance = interval * 0.1
         RunLoop.main.add(timer, forMode: .common)
@@ -213,7 +219,6 @@ public final class WallpaperController {
         let bag = ObserverBag()
         let nc = NotificationCenter.default
         let ws = NSWorkspace.shared.notificationCenter
-        let dnc = DistributedNotificationCenter.default()
 
         bag.observe(nc, NSWindow.didChangeOcclusionStateNotification) { [weak self] note in
             guard let object = note.object as AnyObject? else { return }
@@ -242,10 +247,11 @@ public final class WallpaperController {
         bag.observe(ws, NSWorkspace.sessionDidBecomeActiveNotification) { [weak self] _ in
             MainActor.assumeIsolated { self?.sessionInactive = false; self?.evaluatePlayback() }
         }
-        bag.observe(dnc, Notification.Name("com.apple.screenIsLocked")) { [weak self] _ in
+        // Accessory apps are usually inactive, so ask for immediate (not deferred) delivery.
+        bag.observeDistributedImmediately(Notification.Name("com.apple.screenIsLocked")) { [weak self] in
             MainActor.assumeIsolated { self?.screenLocked = true; self?.evaluatePlayback() }
         }
-        bag.observe(dnc, Notification.Name("com.apple.screenIsUnlocked")) { [weak self] _ in
+        bag.observeDistributedImmediately(Notification.Name("com.apple.screenIsUnlocked")) { [weak self] in
             MainActor.assumeIsolated { self?.screenLocked = false; self?.evaluatePlayback() }
         }
         bag.observePowerSources { [weak self] in
@@ -310,11 +316,36 @@ private final class ObserverBag {
     private var tokens: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var powerSource: CFRunLoopSource?
     private var powerBox: Unmanaged<PowerCallbackBox>?
+    private var distributedTargets: [DistributedTarget] = []
+
+    /// Selector target for distributed notifications (the block API has no suspension behaviour).
+    private final class DistributedTarget: NSObject {
+        private let handler: @Sendable () -> Void
+        init(_ handler: @escaping @Sendable () -> Void) { self.handler = handler }
+
+        @objc func fire(_ note: Notification) {
+            if Thread.isMainThread {
+                handler()
+            } else {
+                DispatchQueue.main.async { [handler] in handler() }
+            }
+        }
+    }
 
     func observe(_ center: NotificationCenter, _ name: Notification.Name,
                  _ handler: @escaping @Sendable (Notification) -> Void) {
         let token = center.addObserver(forName: name, object: nil, queue: .main, using: handler)
         tokens.append((center, token))
+    }
+
+    /// Registers a distributed-notification observer delivered even while the app is inactive.
+    /// The handler always runs on the main thread.
+    func observeDistributedImmediately(_ name: Notification.Name, _ handler: @escaping @Sendable () -> Void) {
+        let target = DistributedTarget(handler)
+        DistributedNotificationCenter.default().addObserver(
+            target, selector: #selector(DistributedTarget.fire(_:)), name: name, object: nil,
+            suspensionBehavior: .deliverImmediately)
+        distributedTargets.append(target)
     }
 
     /// Registers for power-source changes on the main run loop (callback runs on main).
@@ -336,6 +367,8 @@ private final class ObserverBag {
     func removeAll() {
         for t in tokens { t.center.removeObserver(t.token) }
         tokens.removeAll()
+        for t in distributedTargets { DistributedNotificationCenter.default().removeObserver(t) }
+        distributedTargets.removeAll()
         if let source = powerSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             CFRunLoopSourceInvalidate(source)
