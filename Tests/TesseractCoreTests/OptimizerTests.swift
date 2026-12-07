@@ -1,4 +1,5 @@
 import AVFoundation
+import VideoToolbox
 import XCTest
 @testable import TesseractCore
 
@@ -39,14 +40,19 @@ final class OptimizerTests: XCTestCase {
     }
 
     func testOptimizeProducesHEVCNoAudio30fps() async throws {
-        guard AVAssetExportSession.allExportPresets().contains(AVAssetExportPresetHEVCHighestQuality) else {
-            throw XCTSkip("HEVC export preset unavailable on this machine")
+        guard Self.hasHEVCEncoder() else {
+            throw XCTSkip("No HEVC encoder on this machine")
         }
         let input = dir.appendingPathComponent("in.mov")
         let output = dir.appendingPathComponent("out.mov")
         try TestVideo.make(at: input, width: 1920, height: 1080, fps: 60, seconds: 2, withAudio: true)
+        guard await Self.canExportHEVC(AVURLAsset(url: input)) else {
+            throw XCTSkip("HEVC export preset is not usable on this machine")
+        }
 
-        try await VideoOptimizer.optimize(input: input, output: output, maxLongSide: 1280, progress: { _ in })
+        try await withDeadline(120, "The HEVC export") {
+            try await VideoOptimizer.optimize(input: input, output: output, maxLongSide: 1280, progress: { _ in })
+        }
 
         let asset = AVURLAsset(url: output)
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
@@ -61,5 +67,25 @@ final class OptimizerTests: XCTestCase {
         XCTAssertEqual(size, CGSize(width: 1280, height: 720))
         let fps = try await track.load(.nominalFrameRate)
         XCTAssertLessThanOrEqual(fps, 30.5)
+    }
+
+    /// VideoToolbox lists an HEVC encoder (CI virtual machines may have none).
+    private static func hasHEVCEncoder() -> Bool {
+        var list: CFArray?
+        guard VTCopyVideoEncoderList(nil, &list) == noErr, let encoders = list as? [[String: Any]] else { return false }
+        return encoders.contains { ($0[kVTVideoEncoderList_CodecType as String] as? UInt32) == kCMVideoCodecType_HEVC }
+    }
+
+    /// AVFoundation can export this asset with the HEVC preset the optimizer uses.
+    private static func canExportHEVC(_ asset: AVAsset) async -> Bool {
+        if #available(macOS 15, *) {
+            return await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPresetHEVCHighestQuality,
+                                                            with: asset, outputFileType: .mov)
+        } else {
+            return await withCheckedContinuation { continuation in
+                AVAssetExportSession.determineCompatibility(ofExportPreset: AVAssetExportPresetHEVCHighestQuality,
+                                                            with: asset, outputFileType: .mov) { continuation.resume(returning: $0) }
+            }
+        }
     }
 }
