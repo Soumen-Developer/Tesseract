@@ -1,6 +1,84 @@
 import XCTest
+@testable import TesseractCore
 
 final class SettingsTests: XCTestCase {
-    // Placeholder scaffolding; deleted in Task 2.
-    func testPackageBuilds() { XCTAssertTrue(true) }
+    private func makeStore() -> SettingsStore {
+        SettingsStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+    }
+
+    func testDefaults() {
+        let s = TesseractSettings()
+        XCTAssertTrue(s.wallpaperEnabled)
+        XCTAssertEqual(s.assignment, ScreenAssignment())
+        XCTAssertNil(s.assignment.allScreensVideoID)
+        XCTAssertTrue(s.assignment.perScreen.isEmpty)
+        XCTAssertFalse(s.assignment.usePerScreen)
+        XCTAssertEqual(s.fit, .fill)
+        XCTAssertEqual(s.speed, 1.0)
+        XCTAssertEqual(s.rotateMinutes, 0)
+        XCTAssertTrue(s.matchLockScreen)
+        XCTAssertTrue(s.optimizeOnImport)
+        XCTAssertEqual(s.pause, PauseRules())
+        XCTAssertTrue(s.pause.whenCovered)
+        XCTAssertTrue(s.pause.whenAsleep)
+        XCTAssertTrue(s.pause.inLowPower)
+        XCTAssertFalse(s.pause.onBattery)
+        XCTAssertFalse(s.userPaused)
+        XCTAssertFalse(s.onboardingDone)
+        XCTAssertTrue(s.savedSystemWallpapers.isEmpty)
+        XCTAssertEqual(s.schemaVersion, 1)
+    }
+
+    func testRoundTrip() {
+        let store = makeStore()
+        var s = TesseractSettings()
+        s.fit = .fit
+        s.speed = 1.5
+        s.rotateMinutes = 15
+        s.userPaused = true
+        s.pause.onBattery = true
+        s.assignment.allScreensVideoID = UUID()
+        s.assignment.perScreen["Built-in#1"] = UUID()
+        s.assignment.usePerScreen = true
+        s.savedSystemWallpapers["Built-in#1"] = URL(fileURLWithPath: "/tmp/wall.heic")
+        store.save(s)
+        XCTAssertEqual(store.load(), s)
+    }
+
+    func testUnknownAndMissingKeysFallBackPerField() throws {
+        let json = Data(#"{"fit":"fit","futureKey":42}"#.utf8)
+        let s = try JSONDecoder().decode(TesseractSettings.self, from: json)
+        XCTAssertEqual(s.fit, .fit)
+        XCTAssertEqual(s.speed, 1.0)
+        XCTAssertFalse(s.pause.onBattery)
+    }
+
+    func testCorruptDataGivesDefaults() {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(Data("nope".utf8), forKey: "tesseract.settings")
+        let store = SettingsStore(defaults: defaults)
+        XCTAssertEqual(store.load(), TesseractSettings())
+    }
+
+    func testSpeedClamped() {
+        let store = makeStore()
+        var s = TesseractSettings()
+        s.speed = 5
+        XCTAssertEqual(s.speed, 2.0)
+        store.save(s)
+        XCTAssertEqual(store.load().speed, 2.0)
+        let decoded = try? JSONDecoder().decode(TesseractSettings.self, from: Data(#"{"speed":0.1}"#.utf8))
+        XCTAssertEqual(decoded?.speed, 0.5)
+    }
+
+    func testAssignmentResolve() {
+        let all = UUID(), per = UUID()
+        var a = ScreenAssignment()
+        a.allScreensVideoID = all
+        a.perScreen["Display#1"] = per
+        XCTAssertEqual(a.resolve(screenKey: "Display#1"), all)
+        a.usePerScreen = true
+        XCTAssertEqual(a.resolve(screenKey: "Display#1"), per)
+        XCTAssertEqual(a.resolve(screenKey: "Other#2"), all)
+    }
 }
