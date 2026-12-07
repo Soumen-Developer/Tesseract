@@ -32,6 +32,12 @@ final class OptimizerTests: XCTestCase {
         XCTAssertLessThanOrEqual(s.height, 500)
     }
 
+    func testTargetSizeExactLongSideDespiteFloatingPoint() {
+        let s = VideoOptimizer.targetSize(source: CGSize(width: 3000, height: 1688), maxLongSide: 1500)
+        XCTAssertEqual(s.width, 1500)
+        XCTAssertEqual(s.height, 844)
+    }
+
     func testOptimizeProducesHEVCNoAudio30fps() async throws {
         guard AVAssetExportSession.allExportPresets().contains(AVAssetExportPresetHEVCHighestQuality) else {
             throw XCTSkip("HEVC export preset unavailable on this machine")

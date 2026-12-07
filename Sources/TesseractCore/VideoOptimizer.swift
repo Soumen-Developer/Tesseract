@@ -7,11 +7,14 @@ public enum VideoOptimizer {
         let w = abs(source.width), h = abs(source.height)
         guard w > 0, h > 0 else { return CGSize(width: 2, height: 2) }
         let longSide = max(w, h)
-        let scale = min(1, CGFloat(maxLongSide) / longSide)
+        let limit = CGFloat(maxLongSide)
         func even(_ v: CGFloat) -> CGFloat { max(2, CGFloat(Int(v.rounded(.down)) / 2 * 2)) }
-        return CGSize(width: even(w * scale), height: even(h * scale))
+        if longSide <= limit { return CGSize(width: even(w), height: even(h)) }
+        // Multiply before dividing so the long side lands exactly on the limit.
+        return CGSize(width: even(w * limit / longSide), height: even(h * limit / longSide))
     }
 
+    /// `progress` may be called on any thread; callers must hop to the main actor before touching UI.
     /// Re-encodes `input` as HEVC `.mov`: first video track only, no audio, <= maxFPS, longest side <= maxLongSide.
     public static func optimize(input: URL, output: URL, maxLongSide: Int, maxFPS: Int = 30,
                                 progress: @escaping (Double) -> Void) async throws {
@@ -20,16 +23,17 @@ public enum VideoOptimizer {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw LibraryError.notPlayable(name)
         }
-        let (naturalSize, transform, nominalRate, duration) = try await (
+        let (naturalSize, transform, nominalRate, trackRange) = try await (
             track.load(.naturalSize), track.load(.preferredTransform),
-            track.load(.nominalFrameRate), asset.load(.duration))
+            track.load(.nominalFrameRate), track.load(.timeRange))
+        let duration = trackRange.duration
 
         let composition = AVMutableComposition()
         guard let compTrack = composition.addMutableTrack(withMediaType: .video,
                                                           preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw LibraryError.exportFailed(name)
         }
-        try compTrack.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: track, at: .zero)
+        try compTrack.insertTimeRange(trackRange, of: track, at: .zero)
 
         // Display size after applying the track's rotation.
         let displayRect = CGRect(origin: .zero, size: naturalSize).applying(transform)

@@ -8,6 +8,8 @@ public final class VideoLibrary: ObservableObject {
     @Published public private(set) var items: [VideoItem] = []
 
     private let root: URL
+    /// Test hook: replaces thumbnail generation.
+    var thumbnailMaker: (AVURLAsset, Double, URL) async throws -> Void = VideoLibrary.writeThumbnail
     private var libraryFile: URL { root.appendingPathComponent("library.json") }
 
     public static var defaultRoot: URL {
@@ -25,6 +27,7 @@ public final class VideoLibrary: ObservableObject {
     public func fileURL(for item: VideoItem) -> URL { root.appendingPathComponent(item.fileName) }
     public func thumbnailURL(for item: VideoItem) -> URL { root.appendingPathComponent(item.thumbnailName) }
 
+    /// Call before `remove()` to get the neighbour of the item being removed.
     /// The id after `id`, wrapping around; the first item if `id` is nil or no longer present; nil when empty.
     public func next(after id: UUID?) -> UUID? {
         guard !items.isEmpty else { return nil }
@@ -48,6 +51,7 @@ public final class VideoLibrary: ObservableObject {
         save()
     }
 
+    /// `progress` may be called on any thread; callers must hop to the main actor before touching UI.
     public func importVideo(from url: URL, optimize: Bool, maxLongSide: Int,
                             progress: @escaping (Double) -> Void) async throws -> VideoItem {
         let displayName = url.lastPathComponent
@@ -71,7 +75,10 @@ public final class VideoLibrary: ObservableObject {
                 try await VideoOptimizer.optimize(input: url, output: partialURL,
                                                   maxLongSide: maxLongSide, progress: progress)
             } else {
-                do { try fm.copyItem(at: url, to: partialURL) } catch { throw LibraryError.copyFailed(displayName) }
+                progress(0)
+                do {
+                    try await Task.detached { try Self.copyFile(from: url, to: partialURL) }.value
+                } catch { throw LibraryError.copyFailed(displayName) }
                 progress(1)
             }
             try fm.moveItem(at: partialURL, to: finalURL)
@@ -82,7 +89,9 @@ public final class VideoLibrary: ObservableObject {
             let transform = try await track?.load(.preferredTransform) ?? .identity
             let size = CGRect(origin: .zero, size: natural).applying(transform).size
             let duration = try await stored.load(.duration).seconds
-            try await Self.writeThumbnail(for: stored, duration: duration, to: thumbURL)
+            do { try await thumbnailMaker(stored, duration, thumbURL) } catch {
+                throw LibraryError.thumbnailFailed(displayName)
+            }
 
             let item = VideoItem(
                 id: id,
@@ -103,8 +112,15 @@ public final class VideoLibrary: ObservableObject {
 
     // MARK: Persistence
 
+    private nonisolated static func copyFile(from: URL, to: URL) throws {
+        try FileManager.default.copyItem(at: from, to: to)
+    }
+
     private func load() {
         let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name.hasSuffix(".partial") {
+            try? fm.removeItem(at: root.appendingPathComponent(name))
+        }
         guard let data = try? Data(contentsOf: libraryFile) else { return }
         let decoder = JSONDecoder()
         do {
@@ -127,16 +143,16 @@ public final class VideoLibrary: ObservableObject {
         try? data.write(to: libraryFile, options: .atomic)
     }
 
-    private static func writeThumbnail(for asset: AVURLAsset, duration: Double, to url: URL) async throws {
+    private static func writeThumbnail(_ asset: AVURLAsset, _ duration: Double, _ url: URL) async throws {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 640, height: 640)
         let seconds = duration > 1 ? 1.0 : 0.0
         let (image, _) = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
-            throw LibraryError.copyFailed(url.lastPathComponent)
+            throw LibraryError.thumbnailFailed(url.lastPathComponent)
         }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { throw LibraryError.copyFailed(url.lastPathComponent) }
+        guard CGImageDestinationFinalize(dest) else { throw LibraryError.thumbnailFailed(url.lastPathComponent) }
     }
 }

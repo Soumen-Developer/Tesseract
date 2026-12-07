@@ -27,12 +27,14 @@ public enum LibraryError: LocalizedError {
     case notPlayable(String)
     case copyFailed(String)
     case exportFailed(String)
+    case thumbnailFailed(String)
 
     public var errorDescription: String? {
         switch self {
         case .notPlayable(let name): return "\u{201C}\(name)\u{201D} isn't a video Tesseract can play."
         case .copyFailed(let name): return "Couldn't copy \u{201C}\(name)\u{201D} into the Tesseract library."
         case .exportFailed(let name): return "Couldn't optimise \u{201C}\(name)\u{201D}."
+        case .thumbnailFailed(let name): return "Couldn't make a preview for \u{201C}\(name)\u{201D}."
         }
     }
 }

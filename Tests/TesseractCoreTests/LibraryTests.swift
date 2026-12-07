@@ -86,4 +86,34 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(item.pixelWidth, 320)
         XCTAssertEqual(item.pixelHeight, 180)
     }
+
+    func testNextAfterWithThreeItems() async throws {
+        let lib = VideoLibrary(root: root)
+        let a = try await lib.importVideo(from: try makeSource(name: "a.mov"), optimize: false, maxLongSide: 1280, progress: { _ in })
+        let b = try await lib.importVideo(from: try makeSource(name: "b.mov"), optimize: false, maxLongSide: 1280, progress: { _ in })
+        let c = try await lib.importVideo(from: try makeSource(name: "c.mov"), optimize: false, maxLongSide: 1280, progress: { _ in })
+        XCTAssertEqual(lib.next(after: b.id), c.id)
+        XCTAssertEqual(lib.next(after: c.id), a.id)
+    }
+
+    func testMidImportFailureLeavesNoFiles() async throws {
+        let lib = VideoLibrary(root: root)
+        lib.thumbnailMaker = { _, _, _ in throw CocoaError(.fileWriteUnknown) }
+        do {
+            _ = try await lib.importVideo(from: try makeSource(), optimize: false, maxLongSide: 1280, progress: { _ in })
+            XCTFail("expected thumbnailFailed")
+        } catch LibraryError.thumbnailFailed {
+        }
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        XCTAssertFalse(files.contains { $0.hasSuffix(".mov") || $0.hasSuffix(".partial") || $0.hasSuffix(".jpg") })
+        XCTAssertTrue(lib.items.isEmpty)
+    }
+
+    func testStalePartialFilesRemovedOnLoad() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let stale = root.appendingPathComponent("x.mov.partial")
+        try Data([1]).write(to: stale)
+        _ = VideoLibrary(root: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+    }
 }
