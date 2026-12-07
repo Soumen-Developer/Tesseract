@@ -103,4 +103,28 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(a.resolve(screenKey: "Display#1"), per)
         XCTAssertEqual(a.resolve(screenKey: "Other#2"), all)
     }
+
+    func testLidDefaults() {
+        let l = TesseractSettings().lid
+        XCTAssertFalse(l.enabled)
+        XCTAssertEqual(l.mode, .wallpaperOnly)
+        XCTAssertEqual(l.wallpaperPreset, .duo)
+        XCTAssertEqual(l.desktopPreset, .duo)
+        XCTAssertEqual(l.thresholdDegrees, 100)
+        XCTAssertEqual(l.clearSeconds, 2)
+        XCTAssertTrue(l.blur)
+        let d = try? JSONDecoder().decode(TesseractSettings.self, from: Data("{}".utf8))
+        XCTAssertEqual(d?.lid, LidSettings())
+    }
+
+    func testLidClampAndTolerance() {
+        let json = #"{"lid":{"thresholdDegrees":300,"clearSeconds":0,"mode":"warp"}}"#
+        let d = try? JSONDecoder().decode(TesseractSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(d?.lid.thresholdDegrees, 140)
+        XCTAssertEqual(d?.lid.clearSeconds, 1)
+        XCTAssertEqual(d?.lid.mode, .wallpaperOnly)
+        var l = LidSettings()
+        l.thresholdDegrees = 10
+        XCTAssertEqual(l.thresholdDegrees, 60)
+    }
 }

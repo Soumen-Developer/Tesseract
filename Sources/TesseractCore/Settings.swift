@@ -46,6 +46,44 @@ public struct ScreenAssignment: Codable, Equatable {
     }
 }
 
+public struct LidSettings: Codable, Equatable {
+    public static let thresholdRange: ClosedRange<Double> = 60...140
+    public static let clearRange: ClosedRange<Double> = 1...5
+
+    public var enabled = false
+    public var mode: LidMode = .wallpaperOnly
+    public var wallpaperPreset: WallpaperLidPreset = .duo
+    public var desktopPreset: DesktopLidPreset = .duo
+    public var thresholdDegrees: Double = 100 {
+        didSet {
+            let c = min(max(thresholdDegrees, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
+            if c != thresholdDegrees { thresholdDegrees = c }
+        }
+    }
+    public var clearSeconds: Double = 2 {
+        didSet {
+            let c = min(max(clearSeconds, Self.clearRange.lowerBound), Self.clearRange.upperBound)
+            if c != clearSeconds { clearSeconds = c }
+        }
+    }
+    public var blur = true
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        mode = (try? c.decodeIfPresent(LidMode.self, forKey: .mode)) ?? .wallpaperOnly
+        wallpaperPreset = (try? c.decodeIfPresent(WallpaperLidPreset.self, forKey: .wallpaperPreset)) ?? .duo
+        desktopPreset = (try? c.decodeIfPresent(DesktopLidPreset.self, forKey: .desktopPreset)) ?? .duo
+        let rawThreshold = (try? c.decodeIfPresent(Double.self, forKey: .thresholdDegrees)) ?? 100
+        thresholdDegrees = min(max(rawThreshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
+        let rawClear = (try? c.decodeIfPresent(Double.self, forKey: .clearSeconds)) ?? 2
+        clearSeconds = min(max(rawClear, Self.clearRange.lowerBound), Self.clearRange.upperBound)
+        blur = (try? c.decodeIfPresent(Bool.self, forKey: .blur)) ?? true
+    }
+}
+
 public struct TesseractSettings: Codable, Equatable {
     public static let speedRange: ClosedRange<Double> = 0.5...2.0
 
@@ -66,6 +104,7 @@ public struct TesseractSettings: Codable, Equatable {
     public var userPaused = false
     public var onboardingDone = false
     public var savedSystemWallpapers: [String: URL] = [:]
+    public var lid = LidSettings()
     public var schemaVersion = 1
 
     public init() {}
@@ -84,6 +123,7 @@ public struct TesseractSettings: Codable, Equatable {
         userPaused = (try? c.decodeIfPresent(Bool.self, forKey: .userPaused)) ?? false
         onboardingDone = (try? c.decodeIfPresent(Bool.self, forKey: .onboardingDone)) ?? false
         savedSystemWallpapers = (try? c.decodeIfPresent([String: URL].self, forKey: .savedSystemWallpapers)) ?? [:]
+        lid = (try? c.decodeIfPresent(LidSettings.self, forKey: .lid)) ?? LidSettings()
         schemaVersion = (try? c.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? 1
     }
 }
