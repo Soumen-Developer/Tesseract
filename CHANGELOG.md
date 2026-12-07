@@ -57,5 +57,5 @@ On a MacBook Air M3 (macOS 27.2, two screens): about 1.7 % CPU while playing (pe
 40–53 MB, and 0.0 % CPU at 20 MB when paused. Tested only on macOS 27.2; macOS 13 is the minimum
 the app is built for.
 
-[Unreleased]: https://github.com/Soumen-Developer/tesseract/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Soumen-Developer/tesseract/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Soumen-Developer/Tesseract/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Soumen-Developer/Tesseract/releases/tag/v0.1.0

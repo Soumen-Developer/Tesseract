@@ -36,7 +36,7 @@ It grows out of a one-file "LiveWallpaper" player built earlier today. That play
   - 0% CPU when nothing is happening.
   - Nothing renders, decodes or polls quickly while it can't be seen.
 - **Easy install:** one command for people, and a documented, scriptable install for coding agents.
-- **Public GitHub repo** `Soumen-Developer/tesseract`, with an attractive README, an icon and a logo.
+- **Public GitHub repo** `Soumen-Developer/Tesseract`, with an attractive README, an icon and a logo.
 
 ## Non-goals (v1)
 

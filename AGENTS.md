@@ -159,7 +159,7 @@ Follow these steps in order. Each one says how to check it worked.
    Check: `swift --version` prints Swift 6.0 or later.
 2. **Clone.**
    ```bash
-   git clone https://github.com/Soumen-Developer/tesseract.git
+   git clone https://github.com/Soumen-Developer/Tesseract.git
    cd tesseract
    ```
 3. **Git identity.** Commits use the owner's identity. Check that

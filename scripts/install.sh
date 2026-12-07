@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Installs (or uninstalls) Tesseract.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/tesseract/main/scripts/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/tesseract/main/scripts/install.sh | bash -s -- --uninstall
+#   curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/Tesseract/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/Tesseract/main/scripts/install.sh | bash -s -- --uninstall
 #   scripts/install.sh [--from-source] [--no-launch] [--uninstall]
 #
 #   (default)       download the latest release (Tesseract.zip) and install it
@@ -25,7 +25,7 @@ set -euo pipefail
 
 APP_NAME="Tesseract"
 BUNDLE_ID="io.github.soumen-developer.tesseract"
-ZIP_URL="${TESSERACT_ZIP_URL:-https://github.com/Soumen-Developer/tesseract/releases/latest/download/Tesseract.zip}"
+ZIP_URL="${TESSERACT_ZIP_URL:-https://github.com/Soumen-Developer/Tesseract/releases/latest/download/Tesseract.zip}"
 SUPPORT_DIR="$HOME/Library/Application Support/Tesseract"
 LEGACY_NAME="LiveWallpaper"
 LEGACY_APP="$HOME/Applications/LiveWallpaper.app"

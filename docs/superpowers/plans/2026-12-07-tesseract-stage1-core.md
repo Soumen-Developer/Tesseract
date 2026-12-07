@@ -11,7 +11,7 @@
 - signed releases
 - a one-command install
 
-It's published at `Soumen-Developer/tesseract`, and it replaces the one-file LiveWallpaper player.
+It's published at `Soumen-Developer/Tesseract`, and it replaces the one-file LiveWallpaper player.
 
 **Architecture:**
 - **Package:** one Swift package. Two libraries: `TesseractCore` (pure logic, unit-tested) and `Wallpaper` (AppKit/AVFoundation). One executable target, `TesseractApp` (product `Tesseract`), with the SwiftUI and AppKit shell.
@@ -392,7 +392,7 @@ tesseract/
   - Imports it into the login keychain with `-T /usr/bin/codesign`.
   - Prints the base64 of a password-protected `.p12` to a file under `$TMPDIR`. The script never echoes the password.
 - **`install.sh [--from-source] [--no-launch] [--uninstall]`:**
-  - **Default:** downloads `https://github.com/Soumen-Developer/tesseract/releases/latest/download/Tesseract.zip`.
+  - **Default:** downloads `https://github.com/Soumen-Developer/Tesseract/releases/latest/download/Tesseract.zip`.
   - Installs to `/Applications` if writable, otherwise `~/Applications`.
   - Runs `xattr -dr com.apple.quarantine`.
   - Removes the old player: quits `LiveWallpaper`, deletes its login item through `osascript`, and moves `~/Applications/LiveWallpaper.app` to the Trash. The video folder is kept for migration.
@@ -425,7 +425,7 @@ tesseract/
   - **One-command install:**
 
     ```bash
-    curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/tesseract/main/scripts/install.sh | bash
+    curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/Tesseract/main/scripts/install.sh | bash
     ```
 
   - Manual install, a "Permissions in plain words" table (stage 1: none), the measured resource numbers, Settings tour screenshots, "For AI agents" (link to AGENTS.md), Build from source, Uninstall, a Roadmap, Credits and the Licence.
@@ -443,7 +443,7 @@ tesseract/
 ### Task 11: Publish
 
 - [ ] **Step 1: Confirm the account and identity.** Run `gh auth switch -u Soumen-Developer`, then `gh api user --jq .login`. Expected: `Soumen-Developer`. Set the repo-local `git config user.name/user.email` from `gh api user` (`name`, and the noreply email `<id>+Soumen-Developer@users.noreply.github.com`).
-- [ ] **Step 2: Create the repo.** Run `gh repo create Soumen-Developer/tesseract --public --source . --push --description "A hyper-dimensional desktop for your Mac: live video wallpapers, lid effects and a notch island."`, then add topics.
+- [ ] **Step 2: Create the repo.** Run `gh repo create Soumen-Developer/Tesseract --public --source . --push --description "A hyper-dimensional desktop for your Mac: live video wallpapers, lid effects and a notch island."`, then add topics.
 - [ ] **Step 3: Store the secrets.** Run `gh secret set SIGNING_CERT_P12 < <file>` and `gh secret set SIGNING_CERT_PASSWORD` (from the script's file), then delete the temp files.
 - [ ] **Step 4: Release.** Run `git tag v0.1.0 && git push origin v0.1.0`, then watch the run once with `gh run watch`. Expected: the release has `Tesseract.zip`.
 - [ ] **Step 5: Install the release.** Run the one-command install on this Mac. Expected: it installs and launches the release build, and `codesign -dv` shows `Tesseract Self-Signed`.

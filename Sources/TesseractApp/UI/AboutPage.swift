@@ -3,7 +3,7 @@ import SwiftUI
 import TesseractCore
 
 struct AboutPage: View {
-    static let repository = URL(string: "https://github.com/Soumen-Developer/tesseract")!
+    static let repository = URL(string: "https://github.com/Soumen-Developer/Tesseract")!
 
     static var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? TesseractCoreVersion.string

@@ -13,8 +13,8 @@
   <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-22d3ee?style=for-the-badge&logo=apple&logoColor=white&labelColor=0b0b1a">
   <img alt="Apple silicon and Intel" src="https://img.shields.io/badge/Apple%20silicon%20%7C%20Intel-universal-8b5cf6?style=for-the-badge&labelColor=0b0b1a">
   <a href="LICENSE"><img alt="Licence: GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-6366f1?style=for-the-badge&labelColor=0b0b1a"></a>
-  <a href="https://github.com/Soumen-Developer/tesseract/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Soumen-Developer/tesseract?style=for-the-badge&labelColor=0b0b1a&color=22d3ee"></a>
-  <a href="https://github.com/Soumen-Developer/tesseract/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/Soumen-Developer/tesseract/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=0b0b1a"></a>
+  <a href="https://github.com/Soumen-Developer/Tesseract/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Soumen-Developer/Tesseract?style=for-the-badge&labelColor=0b0b1a&color=22d3ee"></a>
+  <a href="https://github.com/Soumen-Developer/Tesseract/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/Soumen-Developer/Tesseract/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=0b0b1a"></a>
 </p>
 
 <p align="center">
@@ -90,7 +90,7 @@ Open **Terminal** (press <kbd>⌘</kbd> <kbd>Space</kbd>, type `Terminal`, press
 paste this line and press <kbd>Return</kbd>:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/tesseract/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/Tesseract/main/scripts/install.sh | bash
 ```
 
 That's it. The installer:
@@ -109,8 +109,8 @@ Applications** (or open it from Spotlight) and the Settings window appears.
 
 ### Manual install
 
-1. Download [`Tesseract.zip`](https://github.com/Soumen-Developer/tesseract/releases/latest/download/Tesseract.zip)
-   from the [latest release](https://github.com/Soumen-Developer/tesseract/releases/latest).
+1. Download [`Tesseract.zip`](https://github.com/Soumen-Developer/Tesseract/releases/latest/download/Tesseract.zip)
+   from the [latest release](https://github.com/Soumen-Developer/Tesseract/releases/latest).
 2. Double-click the zip, then drag `Tesseract.app` into **Applications**.
 3. Open it the first time like this:
    - **macOS 13 and 14:** right-click (or Control-click) `Tesseract.app`, choose **Open**, then
@@ -145,7 +145,7 @@ The code is all here, and every release is built from it by GitHub Actions
 - **Honest note:** Tesseract is built for macOS 13+, but so far it has only been **tested on
   macOS 27.2** (MacBook Air M3). The Intel half of the universal app is compiled with every
   release but **hasn't been tested on a real Intel Mac yet**. If something misbehaves on an
-  older macOS or an Intel Mac, [open an issue](https://github.com/Soumen-Developer/tesseract/issues).
+  older macOS or an Intel Mac, [open an issue](https://github.com/Soumen-Developer/Tesseract/issues).
 
 ## ◈ Permissions in plain words
 
@@ -244,7 +244,7 @@ You need macOS 13+ and **Xcode** with Swift 6 (Xcode 26 or later gets you Liquid
 are built with the newest Xcode on GitHub's macOS runner (Swift 6.2+ required).
 
 ```bash
-git clone https://github.com/Soumen-Developer/tesseract.git
+git clone https://github.com/Soumen-Developer/Tesseract.git
 cd tesseract
 swift build                       # debug build
 swift test                        # unit tests
@@ -259,7 +259,7 @@ permission grants across rebuilds, run `scripts/create-signing-cert.sh` once.
 ## ◈ Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/tesseract/main/scripts/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/Tesseract/main/scripts/install.sh | bash -s -- --uninstall
 ```
 
 (Or `scripts/install.sh --uninstall` from a clone.) It quits Tesseract, **puts your original
