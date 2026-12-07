@@ -8,6 +8,8 @@ import Wallpaper
 /// Launch arguments:
 /// - `--restore-wallpaper-and-quit`: puts the original system wallpaper back, saves, quits (used by uninstall).
 /// - `--start-paused`: starts paused for this session only, without saving it (used for resource checks).
+/// - `--render-screenshots <dir>`: draws the settings pages and the first onboarding step into
+///   `<dir>/<page>.png` with demo data, then quits. Never plays or touches the system wallpaper.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var state: AppState?
@@ -15,11 +17,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pauseItem: NSMenuItem?
     private var nextItem: NSMenuItem?
     private var subscriptions: Set<AnyCancellable> = []
+    private var settingsWindow: SettingsWindowController?
+    private var onboardingWindow: OnboardingWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
         if arguments.contains("--restore-wallpaper-and-quit") {
             restoreWallpaperAndQuit()
+            return
+        }
+        if let index = arguments.firstIndex(of: "--render-screenshots") {
+            // Before AppState.start: no playback, no system-wallpaper changes, no status item.
+            NSApp.setActivationPolicy(.accessory)
+            let path = index + 1 < arguments.count ? arguments[index + 1] : "screenshots"
+            let dir = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            Task { await ScreenshotRenderer.run(outputDirectory: dir) }
             return
         }
 
@@ -42,14 +54,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // On quit nothing is restored on purpose: the system wallpaper keeps the still frame so the
     // lock screen keeps matching.
 
-    // MARK: - Windows (Task 8 fills these in)
+    // MARK: - Windows (one instance each, kept for the app's lifetime)
 
     func openSettings() {
-        NSLog("Tesseract: openSettings() — settings window not implemented yet")
+        guard let state else { return }
+        if settingsWindow == nil {
+            settingsWindow = SettingsWindowController(state: state) { [weak self] in self?.showOnboarding() }
+        }
+        settingsWindow?.show()
     }
 
     func showOnboarding() {
-        NSLog("Tesseract: showOnboarding() — onboarding not implemented yet")
+        guard let state else { return }
+        if onboardingWindow == nil {
+            onboardingWindow = OnboardingWindowController(state: state)
+        }
+        onboardingWindow?.show()
     }
 
     // MARK: - Status item
