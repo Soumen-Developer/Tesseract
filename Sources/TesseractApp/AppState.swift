@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Lid
 import TesseractCore
 import Wallpaper
 
@@ -13,6 +14,8 @@ final class AppState: ObservableObject {
     }
     let library: VideoLibrary
     let wallpaper: WallpaperController
+    /// Lid-angle effects. Its output drives the wallpaper-only effect on the built-in screen.
+    let lid = LidController()
 
     @Published var isPlaying = false
     /// Overall progress (0...1) of the running `addVideos` batch; nil when idle.
@@ -20,6 +23,13 @@ final class AppState: ObservableObject {
     @Published var lastError: String?
     /// `--start-paused`: pauses this session only; never written to the stored settings.
     @Published private(set) var pauseOverride = false
+
+    /// `--lid-demo`: the wallpaper-only preset forced for the demo; never written to the stored
+    /// settings. Cleared when the demo's effect ends.
+    private(set) var lidDemoPreset: WallpaperLidPreset?
+    /// Called after each lid output has been applied to the wallpaper (only set by `--lid-demo`).
+    private var lidDemoObserver: ((LidOutput) -> Void)?
+    private var lidDemoSawActive = false
 
     /// What the user sees as paused: the stored choice or the launch override.
     var isUserPaused: Bool { settings.userPaused || pauseOverride }
@@ -57,6 +67,7 @@ final class AppState: ObservableObject {
         guard !started else { return }
         wallpaper.onStateChange = { [weak self] playing in self?.isPlaying = playing }
         wallpaper.onRotateRequest = { [weak self] in self?.nextWallpaper() }
+        lid.onOutput = { [weak self] output in self?.lidOutputChanged(output) }
         pauseOverride = startPaused
         started = true
         applyWallpaper()
@@ -179,6 +190,40 @@ final class AppState: ObservableObject {
     /// Turning the wallpaper off restores the original system wallpaper (via `settingsDidChange`).
     func setWallpaperEnabled(_ on: Bool) {
         settings.wallpaperEnabled = on
+    }
+
+    // MARK: - Lid effects
+
+    /// Wallpaper-only mode shows the effect on the built-in screen's wallpaper while the lid is
+    /// active; anything else (inactive, or full-desktop mode) clears it.
+    private func lidOutputChanged(_ output: LidOutput) {
+        let mode = lidDemoPreset == nil ? output.mode : .wallpaperOnly
+        let preset = lidDemoPreset ?? settings.lid.wallpaperPreset
+        let state = output.active && mode == .wallpaperOnly
+            ? WallpaperLidState(progress: output.progress, preset: preset, blur: settings.lid.blur)
+            : nil
+        wallpaper.setLid(state)
+        if let observer = lidDemoObserver {
+            observer(output)
+            if !output.active, lidDemoSawActive {
+                lidDemoPreset = nil
+                lidDemoObserver = nil
+                lidDemoSawActive = false
+            } else if output.active {
+                lidDemoSawActive = true
+            }
+        }
+    }
+
+    /// `--lid-demo`: plays the controller's 3 s demo sweep with `preset` in wallpaper-only mode,
+    /// without changing the stored settings. `observer` sees every output after it has been applied;
+    /// the override and the observer are dropped once the effect has ended.
+    func runLidDemo(preset: WallpaperLidPreset, observer: @escaping (LidOutput) -> Void) {
+        guard started else { return }
+        lidDemoPreset = preset
+        lidDemoObserver = observer
+        lidDemoSawActive = false
+        lid.runDemo(duration: 3)
     }
 
     // MARK: - Settings plumbing

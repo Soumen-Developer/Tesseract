@@ -18,6 +18,11 @@ import Wallpaper
 /// - `--lid-diagnostics`: reads the lid-angle sensor for 10 s with lid effects on, printing the
 ///   angle, polling rate, target and progress about 4 times a second, then quits. Prints
 ///   `lid sensor: not available` and exits 0 on Macs without the sensor. Never starts AppState.
+/// - `--lid-demo [duo|fade|tilt|iris]`: starts normally, then plays the 3 s lid demo sweep in
+///   wallpaper-only mode with that preset (default duo), without changing the saved settings. Logs
+///   `lid-demo p=… rotX=… scale=… opacity=… blur=… iris=… filters=… mask=…` (read back from the
+///   built-in screen's lid layer) when progress first reaches 0.5, at its peak, and once after the
+///   effect ends. Tesseract keeps running afterwards.
 ///
 /// A launch the user started (Finder, Spotlight, `open`) opens Settings, or the guide if it isn't
 /// finished, because the menu-bar icon can be hidden behind the notch. A login launch stays in the
@@ -81,6 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .sink { [weak self] paused in self?.statusItem?.button?.appearsDisabled = paused }
             .store(in: &subscriptions)
         state.start(startPaused: arguments.contains("--start-paused"))
+        if let index = arguments.firstIndex(of: "--lid-demo") {
+            let name = index + 1 < arguments.count ? arguments[index + 1] : ""
+            runLidDemo(preset: WallpaperLidPreset(rawValue: name) ?? .duo)
+        }
 
         if !state.settings.onboardingDone {
             showOnboarding()
@@ -196,6 +205,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // The uninstaller runs this; an SMAppService login item would otherwise outlive the app.
         try? SMAppService.mainApp.unregister()
         NSApp.terminate(nil)
+    }
+
+    /// Plays the lid demo and logs the lid layer's state at the 0.5 crossing, at the peak (the
+    /// first output at 0.999 or more, else the highest one), and after the effect ends.
+    private func runLidDemo(preset: WallpaperLidPreset) {
+        guard let state else { return }
+        var loggedHalf = false
+        var loggedPeak = false
+        var peak: (progress: Double, line: String)?
+        let wallpaper = state.wallpaper
+        func line(_ p: Double) -> String {
+            guard let r = wallpaper.builtInLidReadback() else {
+                return String(format: "lid-demo p=%.3f (no built-in screen window)", p)
+            }
+            return String(format: "lid-demo p=%.3f rotX=%.2f scale=%.4f opacity=%.4f blur=%.2f iris=%.4f filters=%d mask=%@",
+                          p, r.rotationXDegrees, r.scale, r.opacity, r.blurRadius, r.irisFraction,
+                          r.filterCount, r.hasMask ? "true" : "false")
+        }
+        NSLog("lid-demo start preset=%@", preset.rawValue)
+        state.runLidDemo(preset: preset) { output in
+            let p = output.progress
+            if output.active {
+                if !loggedHalf, p >= 0.5 {
+                    loggedHalf = true
+                    NSLog("%@", line(p))
+                }
+                if !loggedPeak {
+                    if p >= 0.999 {
+                        loggedPeak = true
+                        NSLog("%@", line(p))
+                    } else if let best = peak, p < best.progress - 0.001 {
+                        // Past the peak without reaching 1: log the state recorded at the peak.
+                        loggedPeak = true
+                        NSLog("%@", best.line)
+                    } else if p > (peak?.progress ?? 0) {
+                        peak = (p, line(p))
+                    }
+                }
+            } else if loggedHalf || peak != nil {
+                if !loggedPeak, let best = peak { NSLog("%@", best.line) }
+                NSLog("%@", line(p))
+                if let r = wallpaper.builtInLidReadback() {
+                    NSLog("lid-demo geometry anchor=(%.2f,%.2f) frame=%@",
+                          r.anchorPoint.x, r.anchorPoint.y, NSStringFromRect(r.frame))
+                }
+            }
+        }
     }
 
     private func runLidDiagnostics() {
