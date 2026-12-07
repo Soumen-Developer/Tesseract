@@ -8,8 +8,9 @@
 #   (default)       download the latest release (Tesseract.zip) and install it
 #   --from-source   build from this repository with scripts/build.sh and install that
 #   --no-launch     do not open Tesseract after installing
-#   --uninstall     quit Tesseract, restore the original wallpapers, remove the app, and ask
-#                   before moving the library (videos + settings) to the Trash
+#   --uninstall     quit Tesseract, restore the original wallpapers, turn off Open at login,
+#                   move the app to the Trash, and ask before moving the library (videos) and a
+#                   copy of the settings to the Trash
 #
 # Installs to /Applications if writable, otherwise ~/Applications. Replaces an existing copy, but
 # only one whose bundle id is Tesseract's. The new copy is staged next to the destination and
@@ -28,6 +29,7 @@ ZIP_URL="${TESSERACT_ZIP_URL:-https://github.com/Soumen-Developer/tesseract/rele
 SUPPORT_DIR="$HOME/Library/Application Support/Tesseract"
 LEGACY_NAME="LiveWallpaper"
 LEGACY_APP="$HOME/Applications/LiveWallpaper.app"
+LEGACY_SUPPORT_DIR="$HOME/Library/Application Support/LiveWallpaper"
 # Matches only the app's own process (its command line starts with the executable's full path),
 # never a shell whose command text happens to mention that path.
 TESSERACT_PATTERN="^/.*/$APP_NAME\\.app/Contents/MacOS/$APP_NAME( |\$)"
@@ -153,6 +155,19 @@ ask_yes_no() {
     [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
 
+# Saves the settings as a .plist in the Trash, then deletes them from the defaults database.
+# If the copy can't be written, the settings are left alone.
+remove_settings() {
+    defaults read "$BUNDLE_ID" >/dev/null 2>&1 || return 0
+    local copy="$HOME/.Trash/$APP_NAME-settings-$(date +%Y%m%d-%H%M%S).plist"
+    if defaults export "$BUNDLE_ID" "$copy" >/dev/null 2>&1 && [[ -s "$copy" ]]; then
+        say "Saved your settings to the Trash as $(basename "$copy")"
+        defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+    else
+        warn "could not save a copy of the settings, so they were kept (defaults domain $BUNDLE_ID)."
+    fi
+}
+
 uninstall() {
     local apps app first
     apps="$(installed_apps)"
@@ -173,8 +188,13 @@ uninstall() {
         warn "$APP_NAME.app not found in /Applications or ~/Applications."
     fi
 
-    # The SMAppService login item goes away with the app; also clear any old-style one.
-    remove_login_item "$APP_NAME"
+    # --restore-wallpaper-and-quit above also unregisters Tesseract's own login item (SMAppService).
+    # Old-style login items only came from the LiveWallpaper prototype, so System Events (and its
+    # Automation prompt) is only asked when that prototype left something behind.
+    if [[ -d "$LEGACY_SUPPORT_DIR" || -d "$LEGACY_APP" ]]; then
+        remove_login_item "$LEGACY_NAME"
+        remove_login_item "$APP_NAME"
+    fi
 
     if [[ -n "$apps" ]]; then
         while IFS= read -r app; do
@@ -187,7 +207,7 @@ uninstall() {
         if ask_yes_no "Also move your $APP_NAME library (imported videos) and settings to the Trash?"; then
             say "Moving $SUPPORT_DIR to the Trash"
             move_to_trash "$SUPPORT_DIR"
-            defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+            remove_settings
         else
             say "Kept $SUPPORT_DIR"
         fi

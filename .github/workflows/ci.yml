@@ -21,6 +21,18 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      - name: Select the newest Xcode
+        run: |
+          set -euo pipefail
+          # macos-latest can default to an older Xcode; pick the newest one installed.
+          NEWEST="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [[ -n "$NEWEST" ]]; then
+            sudo xcode-select -s "$NEWEST"
+            echo "Selected $NEWEST"
+          else
+            echo "::warning title=No Xcode found::No /Applications/Xcode*.app; using the default toolchain."
+          fi
+
       - name: Toolchain
         run: |
           swift --version
@@ -29,7 +41,8 @@ jobs:
       - name: Build
         run: swift build
 
-      # The HEVC optimizer test skips itself on runners without a hardware HEVC encoder.
+      # The HEVC optimizer test skips itself when VideoToolbox lists no HEVC encoder or the HEVC
+      # export preset can't handle its fixture (some virtual runners).
       - name: Test
         run: swift test
 

@@ -20,10 +20,36 @@ jobs:
           # Full history: build.sh uses the commit count as CFBundleVersion.
           fetch-depth: 0
 
+      - name: Select the newest Xcode
+        run: |
+          set -euo pipefail
+          # macos-latest can default to an older Xcode; pick the newest one installed.
+          NEWEST="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [[ -n "$NEWEST" ]]; then
+            sudo xcode-select -s "$NEWEST"
+            echo "Selected $NEWEST"
+          else
+            echo "::warning title=No Xcode found::No /Applications/Xcode*.app; using the default toolchain."
+          fi
+
       - name: Toolchain
         run: |
+          set -euo pipefail
           swift --version
           xcodebuild -version
+          # Liquid Glass (.glassEffect) is compiled only with Swift 6.2+; an older compiler would
+          # silently ship the fallback look, so refuse to release with one.
+          VERSION="$(swift --version 2>&1 | sed -nE 's/.*Swift version ([0-9]+)\.([0-9]+).*/\1.\2/p' | head -1)"
+          MAJOR="${VERSION%%.*}"; MINOR="${VERSION#*.}"
+          if [[ -z "$VERSION" ]] || (( MAJOR < 6 || (MAJOR == 6 && MINOR < 2) )); then
+            echo "::error title=Swift too old::Found Swift ${VERSION:-unknown}. Liquid Glass needs Swift 6.2 or newer (Xcode 26+); the release was not built."
+            exit 1
+          fi
+          echo "Swift $VERSION"
+
+      - name: Test
+        timeout-minutes: 15
+        run: swift test
 
       - name: Import the signing certificate
         env:
@@ -60,7 +86,17 @@ jobs:
           security find-identity -p codesigning "$KEYCHAIN"
 
       - name: Build
-        run: scripts/build.sh --version "${GITHUB_REF_NAME#v}"
+        run: |
+          set -euo pipefail
+          scripts/build.sh --version "${GITHUB_REF_NAME#v}"
+          ARCHS="$(lipo -archs dist/Tesseract.app/Contents/MacOS/Tesseract)"
+          echo "Architectures: $ARCHS"
+          for arch in x86_64 arm64; do
+            if [[ " $ARCHS " != *" $arch "* ]]; then
+              echo "::error title=Not universal::dist/Tesseract.app is missing $arch (has: $ARCHS)."
+              exit 1
+            fi
+          done
 
       - name: Extract release notes from CHANGELOG.md
         run: |
