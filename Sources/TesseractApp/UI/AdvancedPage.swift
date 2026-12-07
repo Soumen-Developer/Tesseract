@@ -3,6 +3,7 @@ import TesseractCore
 
 struct AdvancedPage: View {
     @EnvironmentObject private var state: AppState
+    @EnvironmentObject private var navigation: SettingsNavigation
     @StateObject private var monitor = ResourceMonitor()
 
     var body: some View {
@@ -59,9 +60,12 @@ struct AdvancedPage: View {
                 .padding(.bottom, 14)
             }
         }
-        // Sample only while this page is on screen: zero cost otherwise.
-        .onAppear { monitor.start() }
+        // Sample only while this page is on screen (not closed, switched away or minimized).
+        .onAppear { if !navigation.isMiniaturized { monitor.start() } }
         .onDisappear { monitor.stop() }
+        .onReceive(navigation.$isMiniaturized.dropFirst()) { minimized in
+            minimized ? monitor.stop() : monitor.start()
+        }
     }
 
     private func pauseRow(_ rule: WritableKeyPath<PauseRules, Bool>, symbol: String, tint: Color,

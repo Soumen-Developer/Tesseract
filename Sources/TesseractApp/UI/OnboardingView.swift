@@ -12,6 +12,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 
     private let state: AppState
     private let snapshotMode: Bool
+    /// Set once the guide is past its welcome step; closing it after that counts as done.
+    private var pastWelcome = false
 
     init(state: AppState, snapshotMode: Bool = false) {
         self.state = state
@@ -48,7 +50,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func installContent() {
-        let root = OnboardingView(library: state.library) { [weak self] in self?.close() }
+        pastWelcome = false
+        let root = OnboardingView(library: state.library, close: { [weak self] in self?.close() },
+                                  onPastWelcome: { [weak self] in self?.pastWelcome = true })
             .environmentObject(state)
             .environment(\.snapshotMode, snapshotMode)
         let hosting = NSHostingView(rootView: root)
@@ -57,6 +61,10 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        // Closed with the red button from step 2 on: the user has seen the guide, don't show it again.
+        if pastWelcome, !snapshotMode, !state.settings.onboardingDone {
+            state.settings.onboardingDone = true
+        }
         DispatchQueue.main.async { [weak self] in
             guard let window = self?.window, !window.isVisible else { return }
             window.contentView = NSView()
@@ -67,6 +75,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 struct OnboardingView: View {
     @ObservedObject var library: VideoLibrary
     let close: () -> Void
+    /// Called once the user moves past the welcome step.
+    var onPastWelcome: () -> Void = {}
     @EnvironmentObject private var state: AppState
 
     @State private var step = 0
@@ -176,7 +186,7 @@ struct OnboardingView: View {
                               style: StrokeStyle(lineWidth: dropTargeted ? 2 : 1, dash: [8, 6]))
         )
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
-            VideoFiles.load(from: providers) { urls in add(urls) }
+            VideoFiles.load(from: providers, into: state) { urls in add(urls) }
         }
     }
 
@@ -255,6 +265,12 @@ struct OnboardingView: View {
 
             Spacer()
 
+            if step == 0 {
+                Button("Skip setup", action: skipSetup)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
             if step > 0 && !finished {
                 Button("Back") { go(to: step - 1) }
                     .buttonStyle(SubtleButtonStyle())
@@ -296,15 +312,30 @@ struct OnboardingView: View {
 
     private func go(to newStep: Int) {
         withAnimation(.easeInOut(duration: 0.2)) { step = min(max(newStep, 0), Self.stepCount - 1) }
+        if step >= 1 { onPastWelcome() }
     }
 
     private func choose() {
         VideoFiles.choose(multiple: false) { urls in add(urls) }
     }
 
+    /// Imports `urls` and puts the first new video on the desktop (addVideos alone keeps an
+    /// existing valid selection, so a re-pick would otherwise change nothing).
     private func add(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
-        Task { await state.addVideos(urls) }
+        Task {
+            let before = Set(library.items.map(\.id))
+            await state.addVideos(urls)
+            if let added = library.items.first(where: { !before.contains($0.id) }) {
+                state.select(added.id, screenKey: nil)
+            }
+        }
+    }
+
+    /// Leaves the guide from the welcome step; it won't show again (Settings › General can reopen it).
+    private func skipSetup() {
+        state.settings.onboardingDone = true
+        close()
     }
 
     /// Marks the guide as done and applies the login choice. A login-item error is shown inline

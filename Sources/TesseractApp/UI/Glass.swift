@@ -386,26 +386,36 @@ enum VideoFiles {
         }
     }
 
-    /// Resolves dropped file URLs, keeping only movies, and hands them over on the main actor.
-    static func load(from providers: [NSItemProvider], completion: @escaping @MainActor ([URL]) -> Void) -> Bool {
+    /// Resolves dropped file URLs, keeping only local movie files, and hands them over on the main
+    /// actor. When nothing usable was dropped, `state.lastError` explains why instead.
+    @MainActor
+    static func load(from providers: [NSItemProvider], into state: AppState,
+                     completion: @escaping @MainActor ([URL]) -> Void) -> Bool {
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !fileProviders.isEmpty else { return false }
         let group = DispatchGroup()
         let lock = NSLock()
         var urls: [URL] = []
+        var rejected: [String] = []
         for provider in fileProviders {
             group.enter()
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
                 defer { group.leave() }
-                guard let url, isMovie(url) else { return }
+                guard let url, url.isFileURL else { return }
                 lock.lock()
-                urls.append(url)
+                if isMovie(url) { urls.append(url) } else { rejected.append(url.lastPathComponent) }
                 lock.unlock()
             }
         }
         group.notify(queue: .main) {
             MainActor.assumeIsolated {
-                if !urls.isEmpty { completion(urls) }
+                if !urls.isEmpty {
+                    completion(urls)
+                } else if rejected.count == 1 {
+                    state.lastError = "\u{201C}\(rejected[0])\u{201D} isn't a video Tesseract can play."
+                } else {
+                    state.lastError = "That file isn't a video Tesseract can play."
+                }
             }
         }
         return true

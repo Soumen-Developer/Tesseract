@@ -40,7 +40,7 @@ struct AboutPage: View {
             SettingsSection {
                 SettingRow(symbol: "checkmark.seal.fill", tint: Color(red: 0.20, green: 0.62, blue: 0.36),
                            title: "Free and open source",
-                           detail: "Licensed under the GNU General Public License v3.0 (GPL-3.0). You're free to use, study, share and change it.") {
+                           detail: "Licensed under the GNU General Public License v3.0 only (GPL-3.0-only). You're free to use, study, share and change it.") {
                     EmptyView()
                 }
                 RowDivider()

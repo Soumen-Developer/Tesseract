@@ -2,6 +2,7 @@ import SwiftUI
 import TesseractCore
 
 struct GeneralPage: View {
+    @ObservedObject var library: VideoLibrary   // observed so "No video yet" stays current
     let showOnboarding: () -> Void
     @EnvironmentObject private var state: AppState
     @State private var openAtLogin = LoginItem.isEnabled || LoginItem.needsApproval
@@ -21,12 +22,8 @@ struct GeneralPage: View {
                         .toggleStyle(.switch)
                 }
                 RowDivider()
-                SettingRow(symbol: state.isUserPaused ? "pause.fill" : "play.fill",
-                           tint: state.isUserPaused ? .orange : .green,
-                           title: state.isUserPaused ? "Paused" : "Playing",
-                           detail: state.isUserPaused
-                               ? "The video is frozen until you press Play."
-                               : "Tesseract also pauses by itself when no one can see the desktop.") {
+                let status = PlaybackStatus(state: state)
+                SettingRow(symbol: status.symbol, tint: status.color, title: status.title, detail: status.detail) {
                     Button(state.isUserPaused ? "Play" : "Pause") { state.togglePause() }
                         .buttonStyle(SubtleButtonStyle())
                 }

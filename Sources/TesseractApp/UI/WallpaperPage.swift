@@ -59,7 +59,7 @@ struct WallpaperPage: View {
             set: { id in if let id { state.select(id, screenKey: key) } }
         )
         let size = screen.frame.size
-        return SettingRow(symbol: screen == NSScreen.main ? "laptopcomputer" : "display", tint: Color.gray,
+        return SettingRow(symbol: Self.isBuiltIn(screen) ? "laptopcomputer" : "display", tint: Color.gray,
                           title: screen.localizedName,
                           detail: "\(Int(size.width * screen.backingScaleFactor)) × \(Int(size.height * screen.backingScaleFactor))") {
             Picker(screen.localizedName, selection: selection) {
@@ -74,6 +74,11 @@ struct WallpaperPage: View {
             .frame(width: 200)
             .disabled(library.items.isEmpty)
         }
+    }
+
+    private static func isBuiltIn(_ screen: NSScreen) -> Bool {
+        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        return number.map { CGDisplayIsBuiltin(CGDirectDisplayID($0.uint32Value)) != 0 } ?? false
     }
 
     private func setPerScreen(_ on: Bool) {
@@ -121,11 +126,11 @@ struct WallpaperPage: View {
             RowDivider()
             SettingRow(symbol: "shuffle", tint: Color(red: 0.55, green: 0.35, blue: 0.95), title: "Change wallpaper",
                        detail: "Move on to the next video in your library on a timer.") {
-                Picker("Change wallpaper", selection: Binding(get: { state.settings.rotateMinutes },
+                Picker("Change wallpaper", selection: Binding(get: { Self.snapRotate(state.settings.rotateMinutes) },
                                                               set: { state.settings.rotateMinutes = $0 })) {
                     Text("Off").tag(0)
                     Divider()
-                    ForEach([5, 15, 30, 60], id: \.self) { minutes in
+                    ForEach(Self.rotateChoices.dropFirst(), id: \.self) { minutes in
                         Text("Every \(minutes) min").tag(minutes)
                     }
                 }
@@ -141,6 +146,13 @@ struct WallpaperPage: View {
                     .toggleStyle(.switch)
             }
         }
+    }
+
+    static let rotateChoices = [0, 5, 15, 30, 60]
+
+    /// A stored value outside the offered choices shows as the nearest one.
+    static func snapRotate(_ minutes: Int) -> Int {
+        rotateChoices.min { abs($0 - minutes) < abs($1 - minutes) } ?? 0
     }
 
     /// 1 → "1×", 1.25 → "1.25×", 0.5 → "0.5×".
@@ -204,7 +216,7 @@ private struct LibrarySection: View {
                     .opacity(dropTargeted ? 0.9 : 0)
             )
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
-                VideoFiles.load(from: providers) { urls in add(urls) }
+                VideoFiles.load(from: providers, into: state) { urls in add(urls) }
             }
         }
         .alert(item: $pendingRemoval) { item in
@@ -323,6 +335,10 @@ private struct VideoTile: View {
                         .focused($nameFocused)
                         .onSubmit(commitRename)
                         .onExitCommand { renamingID = nil }
+                        .onChange(of: nameFocused) { focused in
+                            // Clicking elsewhere also commits (Esc clears renamingID first, so it doesn't).
+                            if !focused, renamingID == item.id { commitRename() }
+                        }
                 } else {
                     Text(item.name)
                         .font(.system(size: 12.5, weight: .medium))

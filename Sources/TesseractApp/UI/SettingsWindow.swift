@@ -40,6 +40,60 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 @MainActor
 final class SettingsNavigation: ObservableObject {
     @Published var page: SettingsPage? = .general
+    /// True while the window is in the Dock: pages stop any live sampling.
+    @Published var isMiniaturized = false
+}
+
+/// What the wallpaper is doing right now, in one word: shared by the sidebar footer and General.
+enum PlaybackStatus {
+    case off, paused, noVideo, playing, autoPaused
+
+    @MainActor
+    init(state: AppState) {
+        if !state.settings.wallpaperEnabled { self = .off }
+        else if state.isUserPaused { self = .paused }
+        else if state.library.items.isEmpty { self = .noVideo }
+        else { self = state.isPlaying ? .playing : .autoPaused }
+    }
+
+    var title: String {
+        switch self {
+        case .off: return "Wallpaper off"
+        case .paused: return "Paused"
+        case .noVideo: return "No video yet"
+        case .playing: return "Playing"
+        case .autoPaused: return "Paused automatically"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .off: return "Turn on Live wallpaper to play your video."
+        case .paused: return "The video is frozen until you press Play."
+        case .noVideo: return "Add a video on the Wallpaper page to get started."
+        case .playing: return "Tesseract also pauses by itself when no one can see the desktop."
+        case .autoPaused: return "Resting while the desktop is hidden or a pause rule applies. It resumes by itself."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .off: return "power"
+        case .paused: return "pause.fill"
+        case .noVideo: return "film"
+        case .playing: return "play.fill"
+        case .autoPaused: return "moon.zzz.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .off, .noVideo: return .gray
+        case .paused: return .orange
+        case .playing: return .green
+        case .autoPaused: return Theme.cyan
+        }
+    }
 }
 
 // MARK: - Window
@@ -127,6 +181,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     func show(page: SettingsPage? = nil) {
         installContentIfNeeded()
         if let page { navigation.page = page }
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
@@ -145,10 +200,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guard let window, !(window.contentView is NSHostingView<AnyView>) else { return }
         let root = SettingsRootView(navigation: navigation, library: state.library, showOnboarding: showOnboarding)
             .environmentObject(state)
+            .environmentObject(navigation)
             .environment(\.snapshotMode, snapshotMode)
         let hosting = NSHostingView(rootView: AnyView(root))
         hosting.sizingOptions = []   // the window owns its size (minSize); SwiftUI mustn't grow it
         window.contentView = hosting
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        navigation.isMiniaturized = true
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        navigation.isMiniaturized = false
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -235,12 +299,13 @@ struct SettingsRootView: View {
 
     /// Is the wallpaper playing? A one-glance answer with a play/pause button.
     private var statusFooter: some View {
-        HStack(spacing: 8) {
+        let status = PlaybackStatus(state: state)
+        return HStack(spacing: 8) {
             Circle()
-                .fill(statusColor)
+                .fill(status.color)
                 .frame(width: 8, height: 8)
-                .shadow(color: statusColor.opacity(0.8), radius: 3)
-            Text(statusText)
+                .shadow(color: status.color.opacity(0.8), radius: 3)
+            Text(status.title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 4)
@@ -261,23 +326,10 @@ struct SettingsRootView: View {
         .glassCard(cornerRadius: 12)
     }
 
-    private var statusText: String {
-        if !state.settings.wallpaperEnabled { return "Wallpaper off" }
-        if state.isUserPaused { return "Paused" }
-        if library.items.isEmpty { return "No video yet" }
-        return state.isPlaying ? "Playing" : "Paused automatically"
-    }
-
-    private var statusColor: Color {
-        if !state.settings.wallpaperEnabled || library.items.isEmpty { return .gray }
-        if state.isUserPaused { return .orange }
-        return state.isPlaying ? .green : Theme.cyan
-    }
-
     @ViewBuilder
     private var page: some View {
         switch navigation.page ?? .general {
-        case .general: GeneralPage(showOnboarding: showOnboarding)
+        case .general: GeneralPage(library: library, showOnboarding: showOnboarding)
         case .wallpaper: WallpaperPage(library: library)
         case .advanced: AdvancedPage()
         case .about: AboutPage()
