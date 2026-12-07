@@ -5,30 +5,46 @@ import TesseractCore
 /// and restores the user's original pictures afterwards.
 @MainActor
 public enum SystemWallpaper {
-    /// For each screen with an assigned video, remembers the current desktop image in `saved`
-    /// (only if not already saved) and sets the video's still frame. Failures are logged, never thrown.
+    /// For each screen with an assigned video, sets the video's still frame as the desktop image.
+    /// Returns `saved` updated with the screen's previous image, recorded only when it was not already
+    /// saved, is not a Tesseract-owned image, and the new image was set successfully.
+    /// Failures are logged once, never thrown.
     public static func match(_ assignment: ScreenAssignment, library: VideoLibrary,
-                             saved: inout [String: URL]) async {
+                             saved: [String: URL]) async -> [String: URL] {
+        // Phase 1: all awaits, no shared mutable state.
+        var stills: [(screen: NSScreen, key: String, url: URL)] = []
         var logged = false
         for screen in NSScreen.screens {
             let key = WallpaperController.screenKey(screen)
             guard let id = assignment.resolve(screenKey: key),
                   let item = library.items.first(where: { $0.id == id }) else { continue }
             do {
-                let still = try await library.stillFrameURL(for: item)
-                if saved[key] == nil, let current = NSWorkspace.shared.desktopImageURL(for: screen) {
-                    saved[key] = current
-                }
-                try NSWorkspace.shared.setDesktopImageURL(still, for: screen, options: [:])
+                stills.append((screen, key, try await library.stillFrameURL(for: item)))
             } catch {
                 if !logged { NSLog("Tesseract: could not match system wallpaper: \(error)"); logged = true }
             }
         }
+        // Phase 2: synchronous.
+        var result = saved
+        for entry in stills {
+            let current = NSWorkspace.shared.desktopImageURL(for: entry.screen)
+            do {
+                try NSWorkspace.shared.setDesktopImageURL(entry.url, for: entry.screen, options: [:])
+            } catch {
+                if !logged { NSLog("Tesseract: could not match system wallpaper: \(error)"); logged = true }
+                continue
+            }
+            if result[entry.key] == nil, let current,
+               !WallpaperOwnership.isOwnedImage(current, libraryRoot: library.root) {
+                result[entry.key] = current
+            }
+        }
+        return result
     }
 
-    /// Puts back saved desktop images on the matching connected screens, then empties `saved`.
-    /// Entries for screens that are no longer connected are dropped.
-    public static func restore(saved: inout [String: URL]) {
+    /// Puts back saved desktop images on the matching connected screens. The caller clears its own map.
+    /// Entries for screens that are no longer connected are dropped by the caller.
+    public static func restore(saved: [String: URL]) {
         var logged = false
         for screen in NSScreen.screens {
             let key = WallpaperController.screenKey(screen)
@@ -39,6 +55,5 @@ public enum SystemWallpaper {
                 if !logged { NSLog("Tesseract: could not restore wallpaper: \(error)"); logged = true }
             }
         }
-        saved.removeAll()
     }
 }

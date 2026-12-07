@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 public final class VideoLibrary: ObservableObject {
     @Published public private(set) var items: [VideoItem] = []
 
-    private let root: URL
+    public let root: URL
     /// Test hook: replaces thumbnail generation.
     var thumbnailMaker: (AVURLAsset, Double, URL) async throws -> Void = VideoLibrary.writeThumbnail
     private var libraryFile: URL { root.appendingPathComponent("library.json") }
@@ -35,6 +35,7 @@ public final class VideoLibrary: ObservableObject {
     public func stillFrameURL(for item: VideoItem) async throws -> URL {
         let url = stillURL(for: item)
         if FileManager.default.fileExists(atPath: url.path) { return url }
+        let partial = url.appendingPathExtension("partial")
         do {
             let asset = AVURLAsset(url: fileURL(for: item))
             let duration = try await asset.load(.duration).seconds
@@ -43,14 +44,16 @@ public final class VideoLibrary: ObservableObject {
             generator.maximumSize = .zero
             let seconds = duration > 1 ? 1.0 : 0.0
             let (image, _) = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
-            guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            guard let dest = CGImageDestinationCreateWithURL(partial as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
                 throw LibraryError.thumbnailFailed(item.name)
             }
             CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
             guard CGImageDestinationFinalize(dest) else { throw LibraryError.thumbnailFailed(item.name) }
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: partial, to: url)
             return url
         } catch {
-            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: partial)
             throw LibraryError.thumbnailFailed(item.name)
         }
     }
