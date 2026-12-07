@@ -27,6 +27,34 @@ public final class VideoLibrary: ObservableObject {
     public func fileURL(for item: VideoItem) -> URL { root.appendingPathComponent(item.fileName) }
     public func thumbnailURL(for item: VideoItem) -> URL { root.appendingPathComponent(item.thumbnailName) }
 
+    private func stillURL(for item: VideoItem) -> URL {
+        root.appendingPathComponent("\(item.id.uuidString)-still.jpg")
+    }
+
+    /// Full-resolution still frame (used as the system wallpaper). Written once, then reused.
+    public func stillFrameURL(for item: VideoItem) async throws -> URL {
+        let url = stillURL(for: item)
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        do {
+            let asset = AVURLAsset(url: fileURL(for: item))
+            let duration = try await asset.load(.duration).seconds
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = .zero
+            let seconds = duration > 1 ? 1.0 : 0.0
+            let (image, _) = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
+            guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+                throw LibraryError.thumbnailFailed(item.name)
+            }
+            CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+            guard CGImageDestinationFinalize(dest) else { throw LibraryError.thumbnailFailed(item.name) }
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw LibraryError.thumbnailFailed(item.name)
+        }
+    }
+
     /// Call before `remove()` to get the neighbour of the item being removed.
     /// The id after `id`, wrapping around; the first item if `id` is nil or no longer present; nil when empty.
     public func next(after id: UUID?) -> UUID? {
@@ -41,6 +69,7 @@ public final class VideoLibrary: ObservableObject {
         guard let item = items.first(where: { $0.id == id }) else { return }
         try? FileManager.default.removeItem(at: fileURL(for: item))
         try? FileManager.default.removeItem(at: thumbnailURL(for: item))
+        try? FileManager.default.removeItem(at: stillURL(for: item))
         items.removeAll { $0.id == id }
         save()
     }

@@ -1,4 +1,5 @@
 import AVFoundation
+import ImageIO
 import XCTest
 @testable import TesseractCore
 
@@ -115,5 +116,24 @@ final class LibraryTests: XCTestCase {
         try Data([1]).write(to: stale)
         _ = VideoLibrary(root: root)
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+    }
+
+    func testStillFrameWritten() async throws {
+        let lib = VideoLibrary(root: root)
+        let item = try await lib.importVideo(from: try makeSource(), optimize: false, maxLongSide: 1280, progress: { _ in })
+        let still = try await lib.stillFrameURL(for: item)
+        XCTAssertEqual(still.lastPathComponent, "\(item.id.uuidString)-still.jpg")
+        let src = try XCTUnwrap(CGImageSourceCreateWithURL(still as CFURL, nil))
+        let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, item.pixelWidth)
+        XCTAssertEqual(props[kCGImagePropertyPixelHeight] as? Int, item.pixelHeight)
+        // Second call reuses the existing file.
+        let modified = try FileManager.default.attributesOfItem(atPath: still.path)[.modificationDate] as? Date
+        let again = try await lib.stillFrameURL(for: item)
+        XCTAssertEqual(again, still)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: still.path)[.modificationDate] as? Date, modified)
+        // remove() deletes the still too.
+        lib.remove(item.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: still.path))
     }
 }
