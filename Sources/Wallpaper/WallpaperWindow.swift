@@ -9,17 +9,25 @@ import TesseractCore
 ///
 /// Layer tree: the content view's layer → `stageLayer` (owns the lid perspective) → `lidLayer`
 /// (the "lid content" wrapper that `applyLid` transforms, anchored at its bottom edge) → the
-/// player layer or the image layer.
+/// player layer or the image layer. At rest (identity lid) the perspective, Core Image filter
+/// support, filters and mask are all off, so the tree costs the same as a plain player window.
 public final class WallpaperWindow: NSWindow {
     private let playerLayer: AVPlayerLayer?
     private let imageLayer: CALayer?
     private let stageLayer = CALayer()
     private let lidLayer = CALayer()
     private var lastLid = LidTransform.identity
+    /// Created on the first non-zero blur, then updated in place through
+    /// `filters.lidBlur.inputRadius`; released in `tearDown()`.
+    private var blurFilter: CIFilter?
+    private static let blurName = "lidBlur"
+    private static let blurRadiusKeyPath = "filters.lidBlur.inputRadius"
 
     /// Perspective depth for the lid rotation (`sublayerTransform.m34 = -1/1200`).
     private static let perspectiveDistance: CGFloat = 1200
-    /// The iris circle's centre, as fractions of the width and height (from the bottom).
+    /// The iris circle's centre, as fractions of the width and height. Layer coordinates here are
+    /// not flipped, so y = 0.4 is 40 % of the height measured from the BOTTOM edge. The Metal fold
+    /// shader expresses the same point as (0.5, 0.6) in top-left-origin UV.
     private static let irisCenter = CGPoint(x: 0.5, y: 0.4)
 
     /// A window playing `player`.
@@ -59,16 +67,13 @@ public final class WallpaperWindow: NSWindow {
 
         let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
         view.wantsLayer = true
-        // Needed for the CIGaussianBlur in `lidLayer.filters`; no filter is attached at rest.
-        view.layerUsesCoreImageFilters = true
         view.layer?.backgroundColor = NSColor.black.cgColor
 
+        // The perspective (`stageLayer.sublayerTransform`) and `layerUsesCoreImageFilters` are
+        // switched on by `applyLid` only while the lid transform is not identity.
         let bounds = view.bounds
         stageLayer.frame = bounds
         stageLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        var perspective = CATransform3DIdentity
-        perspective.m34 = -1 / Self.perspectiveDistance
-        stageLayer.sublayerTransform = perspective
 
         lidLayer.frame = bounds
         lidLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
@@ -97,6 +102,9 @@ public final class WallpaperWindow: NSWindow {
     public func tearDown() {
         playerLayer?.player = nil
         imageLayer?.contents = nil
+        lidLayer.filters = nil
+        lidLayer.mask = nil
+        blurFilter = nil
         orderOut(nil)
         close()
     }
@@ -105,8 +113,9 @@ public final class WallpaperWindow: NSWindow {
 
     /// Applies a lid transform to the content: rotation about the bottom edge (the hinge) with
     /// perspective, uniform scale, opacity, Gaussian blur and an iris mask. `.identity` removes the
-    /// filter and the mask and resets the transform and opacity, so nothing extra is composited at
-    /// rest. All changes are made without implicit animations.
+    /// filter and the mask, resets the transform and opacity, and switches off the perspective and
+    /// Core Image filter support, so nothing extra is composited at rest. All changes are made
+    /// without implicit animations.
     public func applyLid(_ t: LidTransform) {
         guard t != lastLid else { return }
         lastLid = t
@@ -122,7 +131,17 @@ public final class WallpaperWindow: NSWindow {
             lidLayer.opacity = 1
             lidLayer.filters = nil
             lidLayer.mask = nil
+            if !CATransform3DIsIdentity(stageLayer.sublayerTransform) {
+                stageLayer.sublayerTransform = CATransform3DIdentity
+            }
+            if contentView?.layerUsesCoreImageFilters == true { contentView?.layerUsesCoreImageFilters = false }
             return
+        }
+
+        if CATransform3DIsIdentity(stageLayer.sublayerTransform) {
+            var perspective = CATransform3DIdentity
+            perspective.m34 = -1 / Self.perspectiveDistance
+            stageLayer.sublayerTransform = perspective
         }
 
         let radians = CGFloat(t.rotationXDegrees) * .pi / 180
@@ -132,13 +151,7 @@ public final class WallpaperWindow: NSWindow {
         lidLayer.transform = CATransform3DConcat(rotate, scale)
         lidLayer.opacity = Float(min(max(t.opacity, 0), 1))
 
-        if t.blurRadius > 0, let blur = CIFilter(name: "CIGaussianBlur") {
-            blur.setDefaults()
-            blur.setValue(t.blurRadius, forKey: kCIInputRadiusKey)
-            lidLayer.filters = [blur]
-        } else {
-            lidLayer.filters = nil
-        }
+        setBlur(radius: t.blurRadius)
 
         if t.irisFraction < 1 {
             let mask = (lidLayer.mask as? CAShapeLayer) ?? CAShapeLayer()
@@ -153,6 +166,28 @@ public final class WallpaperWindow: NSWindow {
         } else {
             lidLayer.mask = nil
         }
+    }
+
+    /// Attaches the cached Gaussian blur on the first non-zero radius and updates it in place after
+    /// that; detaches it (keeping the cached filter) at zero.
+    private func setBlur(radius: Double) {
+        guard radius > 0 else {
+            if lidLayer.filters != nil { lidLayer.filters = nil }
+            return
+        }
+        if lidLayer.filters?.isEmpty == false {
+            lidLayer.setValue(radius, forKeyPath: Self.blurRadiusKeyPath)
+            return
+        }
+        if blurFilter == nil, let blur = CIFilter(name: "CIGaussianBlur") {
+            blur.setDefaults()
+            blur.name = Self.blurName
+            blurFilter = blur
+        }
+        guard let blur = blurFilter else { return }
+        contentView?.layerUsesCoreImageFilters = true   // required before a layer filter attaches
+        blur.setValue(radius, forKey: kCIInputRadiusKey)
+        lidLayer.filters = [blur]
     }
 
     /// Moves the lid layer's anchor to the middle of its bottom edge, adjusting the position so its
@@ -172,8 +207,7 @@ public final class WallpaperWindow: NSWindow {
         let scale = Double(sqrt(m.m11 * m.m11 + m.m12 * m.m12 + m.m13 * m.m13))
         let rotation = Double(atan2(m.m23, m.m33)) * 180 / .pi
         let filters = lidLayer.filters ?? []
-        let blur = filters.compactMap { ($0 as? CIFilter)?.value(forKey: kCIInputRadiusKey) as? NSNumber }
-            .first?.doubleValue ?? 0
+        let blur = filters.isEmpty ? 0 : (lidLayer.value(forKeyPath: Self.blurRadiusKeyPath) as? NSNumber)?.doubleValue ?? 0
         var iris = 1.0
         if let mask = lidLayer.mask as? CAShapeLayer, let path = mask.path {
             let full = hypot(lidLayer.bounds.width, lidLayer.bounds.height) / 2
@@ -182,7 +216,9 @@ public final class WallpaperWindow: NSWindow {
         return LidLayerReadback(rotationXDegrees: rotation, scale: scale, opacity: Double(lidLayer.opacity),
                                 blurRadius: blur, irisFraction: iris, filterCount: filters.count,
                                 hasMask: lidLayer.mask != nil, anchorPoint: lidLayer.anchorPoint,
-                                frame: lidLayer.frame)
+                                frame: lidLayer.frame,
+                                hasPerspective: !CATransform3DIsIdentity(stageLayer.sublayerTransform),
+                                usesCoreImageFilters: contentView?.layerUsesCoreImageFilters ?? false)
     }
 
     private static func gravity(for fit: FitMode) -> AVLayerVideoGravity {
@@ -206,4 +242,8 @@ public struct LidLayerReadback: Equatable {
     /// while the transform is identity).
     public var anchorPoint: CGPoint
     public var frame: CGRect
+    /// Whether the parent's perspective `sublayerTransform` and the hosting view's
+    /// `layerUsesCoreImageFilters` are on (both off at rest).
+    public var hasPerspective: Bool
+    public var usesCoreImageFilters: Bool
 }

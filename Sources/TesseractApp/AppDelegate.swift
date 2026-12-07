@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Lid
+import os
 import ServiceManagement
 import TesseractCore
 import Wallpaper
@@ -20,6 +21,7 @@ import Wallpaper
 ///   `lid sensor: not available` and exits 0 on Macs without the sensor. Never starts AppState.
 /// - `--lid-demo [duo|fade|tilt|iris]`: starts normally, then plays the 3 s lid demo sweep in
 ///   wallpaper-only mode with that preset (default duo), without changing the saved settings. Logs
+///   (unified log, subsystem `io.github.soumen-developer.tesseract`, category `lid`, public)
 ///   `lid-demo p=… rotX=… scale=… opacity=… blur=… iris=… filters=… mask=…` (read back from the
 ///   built-in screen's lid layer) when progress first reaches 0.5, at its peak, and once after the
 ///   effect ends. Tesseract keeps running afterwards.
@@ -207,6 +209,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.terminate(nil)
     }
 
+    private static let lidLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
+
     /// Plays the lid demo and logs the lid layer's state at the 0.5 crossing, at the peak (the
     /// first output at 0.999 or more, else the highest one), and after the effect ends.
     private func runLidDemo(preset: WallpaperLidPreset) {
@@ -223,32 +227,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           p, r.rotationXDegrees, r.scale, r.opacity, r.blurRadius, r.irisFraction,
                           r.filterCount, r.hasMask ? "true" : "false")
         }
-        NSLog("lid-demo start preset=%@", preset.rawValue)
+        let log = Self.lidLog
+        func emit(_ text: String) { log.log("\(text, privacy: .public)") }
+        emit("lid-demo start preset=\(preset.rawValue)")
         state.runLidDemo(preset: preset) { output in
             let p = output.progress
             if output.active {
                 if !loggedHalf, p >= 0.5 {
                     loggedHalf = true
-                    NSLog("%@", line(p))
+                    emit(line(p))
                 }
                 if !loggedPeak {
                     if p >= 0.999 {
                         loggedPeak = true
-                        NSLog("%@", line(p))
+                        emit(line(p))
                     } else if let best = peak, p < best.progress - 0.001 {
                         // Past the peak without reaching 1: log the state recorded at the peak.
                         loggedPeak = true
-                        NSLog("%@", best.line)
+                        emit(best.line)
                     } else if p > (peak?.progress ?? 0) {
                         peak = (p, line(p))
                     }
                 }
             } else if loggedHalf || peak != nil {
-                if !loggedPeak, let best = peak { NSLog("%@", best.line) }
-                NSLog("%@", line(p))
+                if !loggedPeak, let best = peak { emit(best.line) }
+                emit(line(p))
                 if let r = wallpaper.builtInLidReadback() {
-                    NSLog("lid-demo geometry anchor=(%.2f,%.2f) frame=%@",
-                          r.anchorPoint.x, r.anchorPoint.y, NSStringFromRect(r.frame))
+                    emit(String(format: "lid-demo geometry anchor=(%.2f,%.2f) frame=%@ perspective=%@ coreImageFilters=%@",
+                                r.anchorPoint.x, r.anchorPoint.y, NSStringFromRect(r.frame),
+                                r.hasPerspective ? "true" : "false", r.usesCoreImageFilters ? "true" : "false"))
                 }
             }
         }

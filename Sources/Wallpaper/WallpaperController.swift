@@ -64,6 +64,9 @@ public final class WallpaperController {
     /// Bumped whenever a pending snapshot load becomes stale; nil when none is loading.
     private var snapshotGeneration = 0
     private var snapshotLoading: String?
+    /// Set when the system wallpaper had no URL or couldn't be decoded; no further attempts are
+    /// made until the lid session ends (`hideLid`) or the snapshot is reset (`removeSnapshot`).
+    private var snapshotFailed = false
     /// The lid layer as read back right after the last reset to identity (the window may be gone).
     private var lastRestoredReadback: LidLayerReadback?
 
@@ -288,14 +291,18 @@ public final class WallpaperController {
         lastRestoredReadback = lidWindow?.lidReadback()
         lidWindow = nil
         removeSnapshot()
+        snapshotFailed = false
         evaluatePlayback()
     }
 
     /// Loads the built-in screen's system wallpaper off the main thread, downsampled to the
     /// screen's pixel size, then shows it if the lid effect still needs it.
     private func loadSnapshot(for screen: NSScreen, key: String) {
-        guard snapshotLoading != key else { return }
-        guard let url = NSWorkspace.shared.desktopImageURL(for: screen) else { return }
+        guard snapshotLoading != key, !snapshotFailed else { return }
+        guard let url = NSWorkspace.shared.desktopImageURL(for: screen) else {
+            snapshotFailed = true
+            return
+        }
         snapshotGeneration += 1
         let generation = snapshotGeneration
         snapshotLoading = key
@@ -306,7 +313,11 @@ public final class WallpaperController {
                 MainActor.assumeIsolated {
                     guard let self, generation == self.snapshotGeneration else { return }
                     self.snapshotLoading = nil
-                    guard let image, let state = self.lidState, self.snapshot == nil,
+                    guard let image else {
+                        self.snapshotFailed = true
+                        return
+                    }
+                    guard let state = self.lidState, self.snapshot == nil,
                           let screen = Self.builtInScreen(), Self.screenKey(screen) == key,
                           !self.placed.contains(where: { $0.screenKey == key }) else { return }
                     let window = WallpaperWindow(screen: screen, image: image)
@@ -321,6 +332,7 @@ public final class WallpaperController {
     private func removeSnapshot() {
         snapshotGeneration += 1   // a load still in flight is now stale
         snapshotLoading = nil
+        snapshotFailed = false
         guard let snap = snapshot else { return }
         snapshot = nil
         if lidWindow === snap.window { lidWindow = nil }
