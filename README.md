@@ -232,15 +232,16 @@ Handy launch arguments for scripting and testing:
 |---|---|
 | `--background` | Start without opening any window (used by the installer for updates). |
 | `--start-paused` | Start paused for this session only. The saved setting is left alone. |
-| `--restore-wallpaper-and-quit` | Put the original macOS wallpapers back, then quit (used by uninstall). |
+| `--restore-wallpaper-and-quit` | Put the original macOS wallpapers back, turn off Open at login, then quit (used by uninstall). |
 | `--render-screenshots <dir>` | Draw every settings page and the guide into `<dir>/*.png` with demo data, then quit. Never touches your library or wallpaper. |
 
-For example: `open -a Tesseract --args --start-paused`.
+For example: `open -a Tesseract --args --start-paused`. `open` only passes the arguments when
+Tesseract isn't already running (otherwise it just shows Settings), so quit it first.
 
 ## ◈ Build from source
 
-You need macOS 13+ and **Xcode** with Swift 6 (Xcode 26 or later gets you Liquid Glass; releases
-are built with Xcode 27).
+You need macOS 13+ and **Xcode** with Swift 6 (Xcode 26 or later gets you Liquid Glass). Releases
+are built with the newest Xcode on GitHub's macOS runner (Swift 6.2+ required).
 
 ```bash
 git clone https://github.com/Soumen-Developer/tesseract.git
@@ -262,18 +263,24 @@ curl -fsSL https://raw.githubusercontent.com/Soumen-Developer/tesseract/main/scr
 ```
 
 (Or `scripts/install.sh --uninstall` from a clone.) It quits Tesseract, **puts your original
-wallpapers back**, removes the login item and moves the app to the Trash. Then it asks before
-moving your Tesseract library (imported videos) and settings to the Trash too. Everything goes to
-the Trash, so you can still change your mind.
+wallpapers back**, turns off Open at login and moves the app to the Trash. Then it asks before
+moving your Tesseract library (imported videos) to the Trash too; if you say yes, it also saves
+your settings to the Trash as `Tesseract-settings-<date>.plist` and then clears them. The app and
+library go to the Trash through Finder, so **Put Back** works and you can still change your mind.
+macOS may ask once to let Terminal control Finder; that's what makes Put Back work. (To bring
+the settings back, run `defaults import io.github.soumen-developer.tesseract <that file>`.)
 
 <details>
 <summary><b>Uninstalling by hand</b></summary>
 <br>
 
-1. Restore your wallpapers and quit:
+1. Quit Tesseract (menu-bar icon › Quit).
+2. Restore your wallpapers and turn off Open at login (this also quits again):
    `/Applications/Tesseract.app/Contents/MacOS/Tesseract --restore-wallpaper-and-quit`
-2. Move `Tesseract.app` to the Trash.
-3. Optionally delete `~/Library/Application Support/Tesseract` (your imported videos) and run
+   (Or switch off **Open at login** under General before quitting, and check System Settings ›
+   General › Login Items.)
+3. Move `Tesseract.app` to the Trash.
+4. Optionally delete `~/Library/Application Support/Tesseract` (your imported videos) and run
    `defaults delete io.github.soumen-developer.tesseract` (your settings).
 </details>
 

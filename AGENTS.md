@@ -12,11 +12,11 @@ Run everything from the repository root.
 | Task | Command | Notes |
 |---|---|---|
 | Build (debug) | `swift build` | Binary at `.build/debug/Tesseract`. |
-| Test | `swift test` | XCTest, the full suite. The HEVC optimizer test skips itself on machines without the HEVC encoder (some CI runners). If a run hangs, kill it after 15 minutes; CI does the same. |
+| Test | `swift test` | XCTest, the full suite. The HEVC optimizer test skips itself when VideoToolbox lists no HEVC encoder or the HEVC export preset can't handle its fixture (some CI runners). The fixture writer and the export it waits for throw after a deadline instead of hanging. If a run hangs, kill it after 15 minutes; CI does the same. |
 | Release build | `scripts/build.sh [--version X.Y.Z]` | Universal (arm64 + x86_64) `dist/Tesseract.app`, `dist/Tesseract.zip`, `dist/Tesseract-<version>.zip`. Signs with `Tesseract Self-Signed` if it's in the keychain, otherwise ad-hoc (prints a warning). Version defaults to `0.1.0`. |
 | Install from this checkout | `scripts/install.sh --from-source` | Runs `build.sh`, installs into `/Applications` (or `~/Applications`), launches with `--background`. Add `--no-launch` to skip the launch. |
 | Install the latest release | `scripts/install.sh` | Downloads `releases/latest/download/Tesseract.zip`. `TESSERACT_ZIP_URL` overrides the URL (any curl URL, including `file://`). |
-| Uninstall | `scripts/install.sh --uninstall` | Quits the app, restores the original wallpapers, removes the login item, moves the app to the Trash, then asks before trashing the library and settings (no terminal means no). |
+| Uninstall | `scripts/install.sh --uninstall` | Quits the app, runs it with `--restore-wallpaper-and-quit` (restores the original wallpapers and unregisters Open at login), moves the app to the Trash, then asks before trashing the library; a yes also exports the settings to `~/.Trash/Tesseract-settings-<timestamp>.plist` before `defaults delete` (no terminal means no). System Events is only asked when LiveWallpaper prototype files exist. Never run it against the owner's Mac. |
 | Signing identity | `scripts/create-signing-cert.sh` | One-time: creates `Tesseract Self-Signed` in the login keychain. `--export` writes the `.p12` and password for the release secrets into `$TMPDIR/tesseract-signing/`. Interactive (keychain prompts), so leave it to the owner. |
 | Screenshots | `swift build && .build/debug/Tesseract --render-screenshots docs/assets/screenshots` | Writes `general.png`, `wallpaper.png`, `advanced.png`, `about.png` and `onboarding.png` (2×) from demo data. Never touches the real library or wallpaper. The README uses JPEG copies to keep the repo small: `for f in docs/assets/screenshots/*.png; do sips -s format jpeg -s formatOptions 85 "$f" --out "${f%.png}.jpg"; done; rm docs/assets/screenshots/*.png`. |
 
@@ -26,7 +26,7 @@ Run everything from the repository root.
 |---|---|
 | `--background` | Don't open Settings at launch (the first-run guide still shows if it isn't finished). |
 | `--start-paused` | Start paused for this session only; the saved setting is unchanged. Use it for resource checks. |
-| `--restore-wallpaper-and-quit` | Restore the original system wallpapers, save, quit. |
+| `--restore-wallpaper-and-quit` | Restore the original system wallpapers, save, unregister Open at login, quit. |
 | `--render-screenshots <dir>` | Render the settings pages and the guide to PNGs, then quit. |
 
 Opening the app while it's running (`open -a Tesseract`, a Finder double-click) shows Settings.
@@ -135,8 +135,11 @@ AVFoundation logs playback changes too (`new playback state: Playing` / `Paused`
 1. Move the `[Unreleased]` notes in `CHANGELOG.md` into a new `## [X.Y.Z] - YYYY-MM-DD` section,
    and update the comparison links at the bottom.
 2. Commit, then tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`.
-3. `release.yml` builds with `scripts/build.sh --version X.Y.Z`, signs with the repo secrets
-   `SIGNING_CERT_P12` (base64 `.p12`) and `SIGNING_CERT_PASSWORD`, and runs `gh release create`
+3. `release.yml` selects the newest Xcode on the runner and stops if Swift is older than 6.2
+   (Liquid Glass needs it), runs `swift test`, then builds with `scripts/build.sh --version X.Y.Z`
+   and checks with `lipo -archs` that the app has both `arm64` and `x86_64`. It signs with the
+   repo secrets `SIGNING_CERT_P12` (base64 `.p12`) and `SIGNING_CERT_PASSWORD`, and runs
+   `gh release create`
    with `Tesseract.zip`, `Tesseract-X.Y.Z.zip` and that CHANGELOG section as the notes. Without
    the secrets it still releases, signed ad-hoc, and logs a warning. Ad-hoc builds lose macOS
    permission grants on every update, so set the secrets.
@@ -145,9 +148,10 @@ AVFoundation logs playback changes too (`new playback state: Playing` / `Paused`
 
 Follow these steps in order. Each one says how to check it worked.
 
-1. **Xcode.** Install Xcode from the App Store (Xcode 26 or later for Liquid Glass; releases use
-   Xcode 27). Command Line Tools alone are not enough, because the tests need XCTest. Then
-   select it. This needs an administrator password, so ask the user to run it:
+1. **Xcode.** Install Xcode from the App Store (Xcode 26 or later for Liquid Glass; releases are
+   built with the newest Xcode on GitHub's macOS runner, Swift 6.2+ required). Command Line
+   Tools alone are not enough, because the tests need XCTest. Then select it. This needs an
+   administrator password, so ask the user to run it:
    ```bash
    sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
    sudo xcodebuild -license accept
