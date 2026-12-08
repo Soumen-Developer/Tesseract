@@ -1,7 +1,7 @@
 import Foundation
 
 public enum TesseractCoreVersion {
-    public static let string = "0.1.0"
+    public static let string = "0.2.0"
 }
 
 public enum FitMode: String, Codable, CaseIterable {

@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A hyper-dimensional desktop for your Mac.</b><br>
-  <sub>Live video wallpapers today. Lid effects and a notch island on the way. One tiny menu-bar app.</sub>
+  <sub>Live video wallpapers and lid effects today. A notch island on the way. One tiny menu-bar app.</sub>
 </p>
 
 <p align="center">
@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="#-install-in-one-command">Install</a> ·
+  <a href="#-lid-effects">Lid effects</a> ·
   <a href="#-settings-tour">Tour</a> ·
   <a href="#-permissions-in-plain-words">Permissions</a> ·
   <a href="#-resource-use-measured-not-promised">Resource use</a> ·
@@ -28,7 +29,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshots/wallpaper.jpg" width="820" alt="Tesseract's Wallpaper settings page: a library of four video wallpapers with the current one highlighted">
+  <img src="docs/assets/screenshots/lid.jpg" width="820" alt="Tesseract's Lid Effects settings page: the main switch, Wallpaper only or Whole desktop, and the Duo, Fade, Tilt and Iris effects">
 </p>
 
 ---
@@ -36,10 +37,10 @@
 A tesseract is a cube that unfolds into the fourth dimension. **Tesseract** does something
 similar for your desktop: it adds a dimension your Mac didn't have. Drop in any video and it
 becomes a living, looping wallpaper on every screen, then quietly powers down the moment nobody
-can see it.
+can see it. Close your MacBook's lid slowly and the desktop folds away with it.
 
-It lives in the menu bar, has no Dock icon, asks for **no permissions**, and is free and open
-source under the GPL.
+It lives in the menu bar, has no Dock icon, asks for **no permissions** unless you choose the
+whole-desktop lid effect, and is free and open source under the GPL.
 
 ## ◈ What it does
 
@@ -53,9 +54,9 @@ source under the GPL.
     </td>
     <td width="33%" valign="top">
       <h3>◢ Lid effects</h3>
-      <sub><b>COMING SOON · v0.2</b></sub>
+      <sub><b>AVAILABLE NOW · v0.2</b></sub>
       <p>Your desktop reacts as you close the MacBook lid, with Duo, Fade, Tilt and Iris presets.
-      Choose wallpaper-only (no permissions) or the full desktop.</p>
+      Choose wallpaper-only (no permissions) or the whole desktop.</p>
     </td>
     <td width="33%" valign="top">
       <h3>⬭ Notch island</h3>
@@ -131,8 +132,8 @@ launch of a downloaded copy. The one-command installer avoids it by clearing the
 on the copy it installs.
 
 Every release is signed with that **same** certificate. That matters: macOS remembers your
-choices (the login item now, and Screen Recording or Accessibility when later features ask for
-them) by signature, so they **survive updates** and you won't be asked again.
+choices (the login item, Screen Recording for whole-desktop lid effects, and Accessibility when
+a later feature asks for it) by signature, so they **survive updates** and you won't be asked again.
 
 The code is all here, and every release is built from it by GitHub Actions
 ([`release.yml`](.github/workflows/release.yml)). If you'd rather not trust a download,
@@ -146,21 +147,89 @@ The code is all here, and every release is built from it by GitHub Actions
   macOS 27.2** (MacBook Air M3). The Intel half of the universal app is compiled with every
   release but **hasn't been tested on a real Intel Mac yet**. If something misbehaves on an
   older macOS or an Intel Mac, [open an issue](https://github.com/Soumen-Developer/Tesseract/issues).
+- Lid effects need a MacBook with the lid-angle sensor (see
+  [Which Macs have the sensor?](#which-macs-have-the-sensor)).
+
+## ◈ Lid effects
+
+Close your MacBook's lid slowly and the desktop reacts: it folds back, fades or closes like a
+camera, following the lid as it moves and coming back as you open it again. Lid effects are
+**off until you switch them on**. The first-run guide offers them already switched on if your
+Mac has the sensor.
+
+### Try it in four steps
+
+1. Click the cube in the menu bar and choose **Settings…** (or double-click Tesseract in
+   Applications).
+2. Click **Lid Effects** in the sidebar.
+3. Turn on the **Lid effects** switch. Pick an effect, and press **Try it** to preview it right
+   away.
+4. Close the lid **slowly**. Once it passes about 100° the effect starts, and it grows as the
+   lid closes. Open the lid again and it reverses. Stop moving the lid for 2 seconds and the
+   screen goes back to normal.
+
+### The choices
+
+| Setting | What it does |
+|---|---|
+| **Wallpaper only** (default) | Only your wallpaper moves; your windows stay put. Effects: **Duo**, **Fade**, **Tilt**, **Iris**. No permission needed. |
+| **Whole desktop** | Everything on the built-in screen folds away, windows too. Effects: **Duo**, **Fade**, **Iris**. Needs Screen Recording (see below). |
+| **Starts at** | How far open the lid is when the effect begins: 60° to 140°, default 100°. |
+| **Clear after holding still** | Stop moving the lid for this long and the screen goes back to normal: 1 to 5 seconds, default 2. |
+| **Soft blur** | Softly blurs the picture as it folds away. |
+
+You can also switch lid effects on and off from the menu-bar cube (**Lid Effects On/Off**).
+Only the **built-in screen** is animated. External screens are never touched.
+
+### Whole desktop and Screen Recording
+
+To fold your windows away too, Tesseract needs a live picture of the built-in screen, and macOS
+only allows that with the **Screen Recording** permission. Tesseract asks for it only when you
+pick **Whole desktop**, never before. The picture stays in memory, is never saved or sent
+anywhere, and is only taken while the lid is moving.
+
+1. Choose **Whole desktop** on the Lid Effects page. macOS shows a permission prompt, and an
+   orange banner appears on the page.
+2. Click **Open Settings** in the banner (or go to **System Settings → Privacy & Security →
+   Screen & System Audio Recording**, called **Screen Recording** on older macOS) and turn on
+   **Tesseract**.
+3. Come back to Tesseract. If the banner still says it's using wallpaper only, **quit Tesseract
+   and open it again** (menu-bar cube › Quit, then double-click it in Applications). macOS often
+   applies this permission only after a restart.
+
+Without the permission, Tesseract uses the wallpaper-only effect instead and says so on the
+Lid Effects page. Nothing breaks.
+
+### Which Macs have the sensor?
+
+Lid effects need the continuous lid-angle sensor found in newer Apple-silicon MacBooks.
+
+- **Confirmed:** MacBook Air M3 (the sensor reads the real angle, about 132° when open).
+- **Expected to work:** other recent Apple-silicon MacBook Air and 14-inch or 16-inch MacBook Pro
+  models. If yours works (or doesn't), please
+  [open an issue](https://github.com/Soumen-Developer/Tesseract/issues) so this list can grow.
+- **No sensor:** Intel Macs, the M1 MacBook Air, and the 13-inch M1 and M2 MacBook Pro. Desktop
+  Macs have no lid. On these, the Lid Effects page explains this instead of showing the
+  controls, the menu item is hidden, and nothing runs.
+
+**Honest note:** the sensor and the effects are tested, but closing a real lid with the effect
+on, and the whole-desktop mode with Screen Recording granted, haven't been checked on a real Mac
+yet. If something looks wrong, please open an issue.
 
 ## ◈ Permissions in plain words
 
 Tesseract asks for a permission only at the moment you switch on a feature that needs it. Never
 all at once, never "just in case".
 
-| Permission | v0.1 (this release) | Why it would be needed |
+| Permission | v0.2 (this release) | Why it would be needed |
 |---|---|---|
-| Screen Recording | **Not asked** | Full-desktop lid effects (v0.2) animate a picture of your screen. Wallpaper-only lid mode won't need it. |
+| Screen Recording | Only if you pick **Whole desktop** lid effects | The whole-desktop effect animates a live picture of the built-in screen while the lid moves. Wallpaper-only lid effects don't need it. See [Whole desktop and Screen Recording](#whole-desktop-and-screen-recording). |
 | Accessibility | **Not asked** | The volume and brightness HUD (v0.3) listens for the media keys. |
 | Calendars | **Not asked** | Calendar peek in the island (v0.3) shows your next events. |
 | Login item | Only if you turn on **Open at login** | Starts Tesseract when you log in. macOS may show a notice that a login item was added. |
 | Files and folders | **Not asked** | Videos you pick or drop in are copied into Tesseract's own folder, so it never needs access to the rest of your files. |
 
-**v0.1 needs no permissions at all.**
+**With its default settings, v0.2 needs no permissions at all.**
 
 ## ◈ Resource use (measured, not promised)
 
@@ -168,13 +237,22 @@ Lightness is a hard rule here: nothing renders, decodes or polls while it can't 
 
 | State | CPU | Memory |
 |---|---|---|
-| Playing | **≈ 1.7 %** average (peak 3.1 %) | 40–53 MB |
-| Paused | **0.0 %** | 20 MB |
-| Covered by windows or a full-screen app | **≈ 0 %** | unchanged |
+| Paused, lid effects off | **0.0 %** | 21 MB |
+| Paused, lid effects on, lid still | **≈ 0.3 %** (0.2–0.3 %) | 21 MB |
+| Playing, lid effects off | **≈ 2.7 %** (1.9–3.0 %) | 22 MB |
+| Playing, lid effects on, lid still | **≈ 2.9 %** (2.3–3.3 %) | 22 MB |
+| Covered by windows or a full-screen app | **≈ 0 %** for the wallpaper | unchanged |
 
-<sub>Measured on a MacBook Air M3, macOS 27.2, two screens (built-in Retina and an external
-1080p display) both showing one 2560×1440 HEVC video, with `top -l 6 -s 2` and `footprint`.
-The Settings window costs more while it's open; close it and the numbers drop back.</sub>
+Lid effects cost about **0.2–0.3 % CPU** while the lid is still: the sensor is read 4 times a
+second, and no picture is drawn or captured. While the lid moves, it's read 60 times a second
+and the effect is drawn; that stops again after 1.5 s without movement. With lid effects off,
+nothing reads the sensor at all.
+
+<sub>Measured for v0.2 on a MacBook Air M3, macOS 27.2, with an external 1080p display attached,
+playing one 2560×1440 HEVC video, with `footprint` and `top -l 6 -s 2` (first sample ignored),
+15 s after each launch, Settings closed. Playback cost depends on the video and on what's
+visible; the v0.1 run measured ≈ 1.7 % (peak 3.1 %) while playing. The Settings window costs
+more while it's open; close it and the numbers drop back.</sub>
 
 How it stays this light:
 
@@ -182,6 +260,9 @@ How it stays this light:
 - Hardware HEVC decoding, plus right-sized, 30 fps, silent copies of your videos.
 - Pausing is event-driven (window occlusion, sleep, lock and power notifications), with no
   polling loops.
+- Lid effects read the sensor 4 times a second while the lid is still and 60 times a second
+  only while it moves. Whole-desktop capture runs only while the lid is moving and stops once
+  the screen is clear. A sensor that stops answering is retried once every 5 seconds.
 - The live CPU and memory readout on the Advanced page samples once a second, and only while
   that page is open.
 
@@ -205,8 +286,18 @@ How it stays this light:
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="docs/assets/screenshots/lid-finetune.jpg" alt="Lid Effects page, Fine-tune: Starts at 100 degrees, Clear after holding still 2 seconds, Soft blur">
+      <p align="center"><sub><b>Lid Effects.</b> Wallpaper only or Whole desktop, four effects, Try it, and fine-tuning.</sub></p>
+    </td>
+    <td width="50%" valign="top">
       <img src="docs/assets/screenshots/advanced.jpg" alt="Advanced page: pause rules, the optimize switch and the resource monitor">
       <p align="center"><sub><b>Advanced.</b> Pause rules, video optimizing, a live CPU and memory readout.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/screenshots/onboarding-features.jpg" alt="The first-run guide's features step: Live wallpaper and Lid effects switches">
+      <p align="center"><sub><b>First run, step 3.</b> Live wallpaper and lid effects switches.</sub></p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/screenshots/about.jpg" alt="About page: version, licence and credits">
@@ -215,8 +306,8 @@ How it stays this light:
   </tr>
 </table>
 
-From the menu-bar cube you can also **Pause/Play**, skip to the **Next Wallpaper**, open
-**Settings…** (<kbd>⌘</kbd> <kbd>,</kbd>) or **Quit**. On macOS 26 and later the panels use
+From the menu-bar cube you can also **Pause/Play**, skip to the **Next Wallpaper**, switch
+**Lid Effects On/Off** (on Macs with the sensor), open **Settings…** (<kbd>⌘</kbd> <kbd>,</kbd>) or **Quit**. On macOS 26 and later the panels use
 Liquid Glass. Older versions get the classic frosted blur.
 
 ## ◈ For AI agents
@@ -234,6 +325,12 @@ Handy launch arguments for scripting and testing:
 | `--start-paused` | Start paused for this session only. The saved setting is left alone. |
 | `--restore-wallpaper-and-quit` | Put the original macOS wallpapers back, turn off Open at login, then quit (used by uninstall). |
 | `--render-screenshots <dir>` | Draw every settings page and the guide into `<dir>/*.png` with demo data, then quit. Never touches your library or wallpaper. |
+| `--lid-diagnostics` | Print the lid angle, how often the sensor is read, and the effect's progress for 10 seconds, then quit. Prints `lid sensor: not available` on Macs without the sensor. |
+| `--lid-demo [duo\|fade\|tilt\|iris]` | Start normally, then play a 3-second lid effect on the wallpaper without moving the lid. Saved settings are left alone. |
+| `--lid-demo-mode desktop` | With `--lid-demo duo`, `fade` or `iris`: play the demo on the whole desktop instead (needs Screen Recording already allowed; otherwise it falls back to the wallpaper). |
+
+The demo writes what it did to the macOS log. Read it with
+`log show --last 2m --style compact --predicate 'subsystem == "io.github.soumen-developer.tesseract"'`.
 
 For example: `open -a Tesseract --args --start-paused`. `open` only passes the arguments when
 Tesseract isn't already running (otherwise it just shows Settings), so quit it first.
@@ -288,20 +385,21 @@ the settings back, run `defaults import io.github.soumen-developer.tesseract <th
 
 | Version | Codename | What lands |
 |---|---|---|
-| **v0.1** | Live wallpapers | **This release.** Video wallpapers, per-screen choice, smart pausing, matching lock screen, one-command install. |
-| v0.2 | Lid effects | The desktop reacts as the lid closes. Wallpaper-only mode (no permissions) and full-desktop mode, with Duo, Fade, Tilt and Iris presets. |
-| v0.3 | Notch island | Now Playing, volume and brightness HUD, battery and connection alerts, timer, calendar peek, file shelf with AirDrop, and a floating pill on screens without a notch. |
+| **v0.1** ✓ | Live wallpapers | **Done.** Video wallpapers, per-screen choice, smart pausing, matching lock screen, one-command install. |
+| **v0.2** ✓ | Lid effects | **Done, this release.** The desktop reacts as the lid closes. Wallpaper-only mode (no permissions) with Duo, Fade, Tilt and Iris, and whole-desktop mode with Duo, Fade and Iris. |
+| v0.3 | Notch island | **Next.** Now Playing, volume and brightness HUD, battery and connection alerts, timer, calendar peek, file shelf with AirDrop, and a floating pill on screens without a notch. |
 
-Lid effects need a MacBook with a continuous lid-angle sensor (most recent Apple-silicon
-MacBooks; the exact list will be verified in v0.2). On other Macs those settings stay hidden.
-See [CHANGELOG.md](CHANGELOG.md) for what has shipped.
+Lid effects need a MacBook with the lid-angle sensor; see
+[Which Macs have the sensor?](#which-macs-have-the-sensor). See [CHANGELOG.md](CHANGELOG.md) for
+what has shipped.
 
 ## ◈ Credits
 
 Tesseract stands on the shoulders of some great open-source work: Mac Duo, Sam Henri Gold's
 LidAngleSensor, Atoll, DynamicNotch and mediaremote-adapter. Each is credited, with its licence
-and what it's used for, in **[ATTRIBUTION.md](ATTRIBUTION.md)**. v0.1 contains no code from any
-of them.
+and what it's used for, in **[ATTRIBUTION.md](ATTRIBUTION.md)**. The lid effects follow Mac Duo's
+approach and LidAngleSensor's documentation of the sensor, but are written fresh: Tesseract
+contains no code copied from any of these projects.
 
 ## ◈ Licence
 

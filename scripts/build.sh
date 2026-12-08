@@ -12,7 +12,7 @@
 # Falls back to ad-hoc ("-") if that identity is not in the keychain.
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version)

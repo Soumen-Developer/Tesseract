@@ -1,21 +1,23 @@
 # Attribution
 
 Tesseract is licensed under the [GNU General Public License v3.0 only](LICENSE)
-(`GPL-3.0-only`). It learns from, and in later stages will build on, the open-source projects
+(`GPL-3.0-only`). It learns from, and in later stages may build on, the open-source projects
 below. Thank you to their authors.
 
-> **Stage 1 (v0.1, live wallpapers) contains no code from any of these projects.** They are
-> listed now because they shape the design of the stages to come. When code from one of them is
-> brought in, the copied files keep their original copyright and licence headers, and the entry
-> below is updated to name those files.
+> **Tesseract contains no code copied from any of these projects** (v0.1 live wallpapers and
+> v0.2 lid effects alike). Mac Duo and LidAngleSensor are the references for the lid effects
+> that ship in v0.2; Atoll, DynamicNotch and mediaremote-adapter are listed because they shape
+> the notch island planned for v0.3. When code from one of them is brought in, the copied files
+> keep their original copyright and licence headers, and the entry below is updated to name
+> those files.
 
 | Project | Author | Licence | How Tesseract uses it | Stage |
 |---|---|---|---|---|
-| [Mac Duo](https://github.com/DhananjayBhosale/MacDuo) | Dhananjay Bhosale | MIT | Reference for the lid-closing effect: the approach of capturing the screen and animating it as the lid closes. Tesseract's effect is written fresh. | 2 (lid effects) |
-| [LidAngleSensor](https://github.com/samhenrigold/LidAngleSensor) | Sam Henri Gold | Apache-2.0 | His documentation of the MacBook lid-angle HID sensor report. Tesseract's sensor reader is written for Tesseract from that documented report layout. | 2 (lid effects) |
-| [Atoll](https://github.com/Ebullioscopic/Atoll) | Ebullioscopic | GPL-3.0 | Reference for the notch island: window placement, states and activities. Pieces may be borrowed, with credit. | 3 (notch island) |
-| [DynamicNotch](https://github.com/jackson-storm/DynamicNotch) | jackson-storm | GPL-3.0 | Reference for the notch island's shape and animation. Pieces may be borrowed, with credit. | 3 (notch island) |
-| [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) | ungive | BSD-3-Clause | Planned for Now Playing: reads what's playing on macOS 15.4 and later. Its script and framework will be bundled with its licence. | 3 (notch island) |
+| [Mac Duo](https://github.com/DhananjayBhosale/MacDuo) | Dhananjay Bhosale | MIT | **Reference for the shipped lid effects** (v0.2): the approach of capturing the screen and animating it as the lid closes, a progress curve driven by the lid angle, clearing the screen once the lid holds still (with hysteresis so slow motion doesn't count as still), and a Metal shader compiled at runtime. Tesseract's effects (`Sources/Lid/`, `Sources/TesseractCore/Lid/`, the wallpaper lid layer) and its shader (`Sources/Lid/FoldShader.swift`) are written fresh; no code was copied. | 2 (lid effects, shipped) |
+| [LidAngleSensor](https://github.com/samhenrigold/LidAngleSensor) | Sam Henri Gold | Apache-2.0 | **Reference for the shipped sensor reader** (v0.2): his documentation of the MacBook lid-angle HID sensor (usage page `0x20`, usage `0x8A`, feature report 1, the angle as a little-endian value in bytes 1–2). `LidSensor` (`Sources/Lid/LidSensor.swift`) and `LidMath.decodeReport` are written for Tesseract from that documented layout; no code was copied. | 2 (lid effects, shipped) |
+| [Atoll](https://github.com/Ebullioscopic/Atoll) | Ebullioscopic | GPL-3.0 | Reference for the notch island: window placement, states and activities. Pieces may be borrowed, with credit. | 3 (notch island, planned) |
+| [DynamicNotch](https://github.com/jackson-storm/DynamicNotch) | jackson-storm | GPL-3.0 | Reference for the notch island's shape and animation. Pieces may be borrowed, with credit. | 3 (notch island, planned) |
+| [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) | ungive | BSD-3-Clause | Planned for Now Playing: reads what's playing on macOS 15.4 and later. Its script and framework will be bundled with its licence. | 3 (notch island, planned) |
 
 ## Licence compatibility
 
@@ -28,7 +30,8 @@ below. Thank you to their authors.
 
 ## Also built with
 
-Apple's Swift, SwiftUI, AppKit, AVFoundation and SF Symbols. Badges in the README come from
+Apple's Swift, SwiftUI, AppKit, AVFoundation, IOKit, ScreenCaptureKit, Metal (with Metal
+Performance Shaders) and SF Symbols. Badges in the README come from
 [shields.io](https://shields.io).
 
 ## Adding an entry

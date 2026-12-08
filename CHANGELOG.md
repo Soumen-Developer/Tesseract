@@ -7,15 +7,57 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
+The second release: **lid effects**.
+
 ### Added
 
-- **Lid Effects settings page**: the main switch, Wallpaper only or Whole desktop (Screen
-  Recording is asked for only when Whole desktop is picked), the preset, a "Try it" preview, when
-  the effect starts, how long until it clears, and soft blur. Macs without the lid-angle sensor
-  see a short explanation instead.
+- **Lid effects.** Close a MacBook's lid slowly and the desktop reacts, following the lid angle
+  continuously below the threshold and reversing as the lid reopens. Off by default; the
+  first-run guide offers them already switched on when the Mac has the sensor.
+  - **Wallpaper only** (default, no permission): Duo, Fade, Tilt and Iris on the built-in
+    screen's wallpaper. Lid movement overrides the wallpaper pause rules, and if no live
+    wallpaper is showing, a snapshot of the system wallpaper is used while the lid moves.
+  - **Whole desktop**: Duo, Fade and Iris over everything on the built-in screen, drawn with a
+    Metal shader from a ScreenCaptureKit stream of the built-in display (Tesseract itself
+    excluded). The stream runs only while the lid is moving below the threshold. Needs Screen
+    Recording, which is asked for only when Whole desktop is picked; without it Tesseract uses
+    the wallpaper-only effect and says so.
+  - **Fine-tune:** where the effect starts (60–140°, default 100°), how long the lid must hold
+    still before the screen clears (1–5 s, default 2 s, with a 2° hysteresis so slow motion
+    doesn't count as still), and soft blur.
+  - Only the built-in screen is animated; external screens never are.
+- **Lid-angle sensor reader** (IOKit HID, usage page `0x20`, usage `0x8A`): read 4 times a second
+  while the lid is still, 60 times a second while it moves (back to 4 after 1.5 s), and not at
+  all when lid effects are off. A failing sensor is retried once every 5 seconds.
+- **Lid Effects settings page**: the main switch, Wallpaper only or Whole desktop, the preset, a
+  "Try it" preview (Settings steps aside while it plays), the fine-tune controls, and a banner
+  that explains a missing Screen Recording grant. Macs without the lid-angle sensor (Intel, M1
+  MacBook Air, 13-inch M1/M2 MacBook Pro) see a short explanation instead.
 - **Lid Effects On/Off** in the menu-bar menu (hidden without the sensor), and a lid effects
   switch in the first-run guide (on by default on Macs with the sensor).
+- **Launch arguments** `--lid-diagnostics` (prints the angle, polling rate and progress for 10 s),
+  `--lid-demo [duo|fade|tilt|iris]` and `--lid-demo-mode desktop` (play a 3 s demo sweep and log
+  what was drawn to the unified log, subsystem `io.github.soumen-developer.tesseract`, category
+  `lid`).
 - `--render-screenshots` also writes `lid.png`, `lid-finetune.png` and `onboarding-features.png`.
+
+### Changed
+
+- `scripts/build.sh` builds version 0.2.0 by default.
+
+### Fixed
+
+- The Settings window always reopens visible, even if it was closed during the "Try it" fade.
+
+### Measured
+
+On a MacBook Air M3 (macOS 27.2, external display attached): paused 0.0 % CPU at 21 MB; paused
+with lid effects on and the lid still about 0.3 % at 21 MB; playing about 2.7 % with lid effects
+off and 2.9 % with them on, at 22 MB. The sensor reads real angles on this Mac (about 132° open).
+Not yet verified: closing a real lid with the effect on, and the whole-desktop mode with Screen
+Recording granted.
 
 ## [0.1.0] - 2026-12-07
 
@@ -67,5 +109,6 @@ On a MacBook Air M3 (macOS 27.2, two screens): about 1.7 % CPU while playing (pe
 40–53 MB, and 0.0 % CPU at 20 MB when paused. Tested only on macOS 27.2; macOS 13 is the minimum
 the app is built for.
 
-[Unreleased]: https://github.com/Soumen-Developer/Tesseract/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Soumen-Developer/Tesseract/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Soumen-Developer/Tesseract/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Soumen-Developer/Tesseract/releases/tag/v0.1.0
