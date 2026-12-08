@@ -59,10 +59,10 @@ final class LidSurfaceOnScreenTests: XCTestCase {
         wait(for: [ended], timeout: 2)
         let took = CACurrentMediaTime() - endStart
         XCTAssertEqual(surface.stats.lastProgress, 0, "\(name): the last frame drawn is p = 0")
-        // The ramp, then the p = 0 frame's presentation (a frame or two), well before the 0.1 s
-        // presentation fallback and the wall-clock fallback.
+        // The ramp, then the p = 0 frame's presentation (a frame or two), before the wall-clock
+        // fallback (ramp + 0.3 s).
         let ramp = LidSurface.clearDuration * (moving.lastProgress ?? 0)
-        XCTAssertLessThan(took, ramp + 0.09, "\(name): completed by the presented p = 0 frame")
+        XCTAssertLessThan(took, ramp + 0.2, "\(name): completed after the p = 0 frame, not by the fallback")
         XCTAssertFalse(surface.isRunning)
     }
 }

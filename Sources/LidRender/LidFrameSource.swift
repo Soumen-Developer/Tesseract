@@ -4,7 +4,7 @@ import Metal
 import QuartzCore
 
 /// One frame from a `LidFrameSource`.
-public struct LidFrame {
+public struct LidSourceFrame {
     public var texture: MTLTexture
     /// Kept alive until the GPU has finished reading `texture` (the `CVMetalTexture`, say).
     public var keepAlive: AnyObject
@@ -26,7 +26,7 @@ public protocol LidFrameSource: AnyObject {
     /// The frame to show at host time `t` (seconds, `CACurrentMediaTime` base), made with `cache`
     /// when it comes from a pixel buffer. Nil while there is no frame yet. Taking a frame clears
     /// `hasNewFrame`; the frame's `identity` says whether it is new, atomically with the texture.
-    func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidFrame?
+    func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidSourceFrame?
     /// A frame arrived since the last `frame(forHostTime:cache:)` (a hint to draw this refresh).
     var hasNewFrame: Bool { get }
 }
@@ -36,7 +36,18 @@ public final class LidTextureFrameSource: LidFrameSource, @unchecked Sendable {
     private let lock = NSLock()
     private var current: MTLTexture
     private var isNew = true
-    private var identity: UInt64 = 1
+    private var identity = LidTextureFrameSource.nextIdentity()
+
+    /// Identities unique across every texture source in the process, so a renderer that is
+    /// handed a different source never mistakes its first frame for one it already prepared.
+    private static let identityLock = NSLock()
+    private static var lastIdentity: UInt64 = 0
+    static func nextIdentity() -> UInt64 {
+        identityLock.lock()
+        defer { identityLock.unlock() }
+        lastIdentity += 1
+        return lastIdentity
+    }
 
     public init(texture: MTLTexture) {
         current = texture
@@ -47,7 +58,7 @@ public final class LidTextureFrameSource: LidFrameSource, @unchecked Sendable {
         lock.lock()
         current = texture
         isNew = true
-        identity += 1
+        identity = Self.nextIdentity()
         lock.unlock()
     }
 
@@ -57,11 +68,11 @@ public final class LidTextureFrameSource: LidFrameSource, @unchecked Sendable {
         return isNew
     }
 
-    public func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidFrame? {
+    public func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidSourceFrame? {
         lock.lock()
         defer { lock.unlock() }
         isNew = false
-        return LidFrame(texture: current, keepAlive: current, identity: identity)
+        return LidSourceFrame(texture: current, keepAlive: current, identity: identity)
     }
 
     /// A mid-grey texture of the given size (tests).

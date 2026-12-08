@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreVideo
 import Metal
 import QuartzCore
 import XCTest
@@ -233,9 +234,95 @@ final class LidSurfaceTests: XCTestCase {
         XCTAssertEqual(results, [true], "exactly once")
     }
 
+    func testReusedSessionWithNewSourceRebuildsThePyramid() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = ManualClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.framebufferOnly = false  // so the test can read the drawn frame back
+        surface.layer.drawableSize = CGSize(width: 16, height: 16)
+        // Same size, different colours, and the same frame identity: two independent sources
+        // may number their frames alike.
+        let red = try FixedIdentitySource(device: device, bgra: [0, 0, 255, 255])
+        let blue = try FixedIdentitySource(device: device, bgra: [255, 0, 0, 255])
+        var centre: [UInt8] = []
+        surface.frameObserver = { commandBuffer, target in
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: target.pixelFormat, width: target.width,
+                                                                      height: target.height, mipmapped: false)
+            descriptor.storageMode = .shared
+            guard let copy = device.makeTexture(descriptor: descriptor),
+                  let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+            blit.copy(from: target, to: copy)
+            blit.endEncoding()
+            commandBuffer.addCompletedHandler { _ in
+                var pixel = [UInt8](repeating: 0, count: 4)
+                copy.getBytes(&pixel, bytesPerRow: copy.width * 4,
+                              from: MTLRegionMake2D(copy.width / 2, copy.height / 2, 1, 1), mipmapLevel: 0)
+                DispatchQueue.main.async { centre = pixel }
+            }
+        }
+        // Duo with blur at p = 0.5 samples the pyramid everywhere above the hinge.
+        let motion: @Sendable () -> LidMotionSnapshot = {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.5 }, blur: true, active: true)
+        }
+        surface.begin(source: red, display: CGMainDisplayID(), motion: motion)
+        clock.tick(at: CACurrentMediaTime())
+        spin(0.2)
+        XCTAssertGreaterThan(centre.count == 4 ? Int(centre[2]) : 0, 100, "source A is red: \(centre)")
+        XCTAssertLessThan(centre.count == 4 ? Int(centre[0]) : 255, 20)
+
+        centre = []
+        surface.begin(source: blue, display: CGMainDisplayID(), motion: motion)
+        clock.tick(at: CACurrentMediaTime() + 0.016)
+        spin(0.2)
+        XCTAssertEqual(surface.stats.drawnFrames, 2)
+        XCTAssertGreaterThan(centre.count == 4 ? Int(centre[0]) : 0, 100, "the output follows source B: \(centre)")
+        XCTAssertLessThan(centre.count == 4 ? Int(centre[2]) : 255, 20, "no stale pyramid from source A")
+
+        let ended = expectation(description: "ended")
+        surface.end { _ in ended.fulfill() }
+        wait(for: [ended], timeout: 3)
+    }
+
+    func testTextureSourcesNeverShareFrameIdentities() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let a = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 4, height: 4))
+        let b = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 4, height: 4))
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
+        let c = try XCTUnwrap(cache)
+        let first = try XCTUnwrap(a.frame(forHostTime: 0, cache: c)).identity
+        let second = try XCTUnwrap(b.frame(forHostTime: 0, cache: c)).identity
+        XCTAssertNotEqual(first, second)
+    }
+
     /// Runs the main run loop for `seconds`.
     private func spin(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+}
+
+/// A solid 64×64 source whose every frame has identity 1.
+private final class FixedIdentitySource: LidFrameSource, @unchecked Sendable {
+    let texture: MTLTexture
+    var hasNewFrame: Bool { true }
+
+    init(device: MTLDevice, bgra: [UInt8]) throws {
+        let size = 64
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size, height: size,
+                                                                  mipmapped: false)
+        descriptor.storageMode = .shared
+        texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let bytes = (0..<(size * size)).flatMap { _ in bgra }
+        bytes.withUnsafeBytes {
+            texture.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0,
+                            withBytes: $0.baseAddress!, bytesPerRow: size * 4)
+        }
+    }
+
+    func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidSourceFrame? {
+        LidSourceFrame(texture: texture, keepAlive: texture, identity: 1)
     }
 }
 

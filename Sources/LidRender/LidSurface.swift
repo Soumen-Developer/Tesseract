@@ -78,6 +78,13 @@ public final class LidSurface: @unchecked Sendable {
     private var statistics = LidSurfaceStats()
     /// Drawn frames of this layer not yet reported presented (any session).
     private var framesInFlight = 0
+    /// When a frame of this layer was last drawn or reported presented.
+    private var lastFrameActivity: CFTimeInterval = 0
+    /// After this long without any frame activity, a new session trusts no frame is in flight
+    /// (a lost presented handler must not stop `CVDisplayLink` drawing for good).
+    static let inFlightReconcileAfter: CFTimeInterval = 1
+    /// Tests: sees each frame's command buffer and target before it is committed (clock thread).
+    var frameObserver: ((MTLCommandBuffer, MTLTexture) -> Void)?
 
     private final class Session {
         let id: Int
@@ -94,6 +101,9 @@ public final class LidSurface: @unchecked Sendable {
         var finishing = false
         var firstPresented = false
         var needsRedraw = true
+        /// The source was swapped: rebuild the pyramid whatever the next frame's identity
+        /// (identities are only unique per source).
+        var sourceSwapped = false
         // Clock thread only:
         let scratch = LidRenderScratch()
         var lastDrawn: Double?
@@ -160,6 +170,9 @@ public final class LidSurface: @unchecked Sendable {
             // Reuse the running session, cancelling its clear (even one already at p = 0).
             let cancelled = session.completions
             let retarget = session.display != display ? session.clock : nil
+            if session.source !== source {
+                session.sourceSwapped = true
+            }
             session.source = source
             session.motion = motion
             session.display = display
@@ -188,7 +201,11 @@ public final class LidSurface: @unchecked Sendable {
         let session = Session(id: sessionCounter, clock: clock, cache: cache, display: display,
                               source: source, motion: motion)
         self.session = session
-        // `framesInFlight` is not reset: earlier frames of this layer may still be on their way.
+        // `framesInFlight` is not reset: earlier frames of this layer may still be on their way,
+        // unless nothing has moved for a while (a presented handler was lost).
+        if framesInFlight > 0, CACurrentMediaTime() - lastFrameActivity > Self.inFlightReconcileAfter {
+            framesInFlight = 0
+        }
         statistics = LidSurfaceStats()
         lock.unlock()
         clock.start(on: display) { [weak self, weak session] t in
@@ -245,6 +262,8 @@ public final class LidSurface: @unchecked Sendable {
         let ending = session.ending
         let inFlight = framesInFlight
         let needsRedraw = session.needsRedraw
+        let sourceSwapped = session.sourceSwapped
+        let observer = frameObserver
         lock.unlock()
 
         let snapshot = motion()
@@ -290,7 +309,7 @@ public final class LidSurface: @unchecked Sendable {
             resolution: SIMD2(Float(target.width), Float(target.height)),
             sourceSize: SIMD2(Float(frame.texture.width), Float(frame.texture.height)))
         // The pyramid (for effects that read it) is rebuilt only for a picture it hasn't seen.
-        let sourceChanged = frame.identity != session.lastFrameIdentity
+        let sourceChanged = sourceSwapped || frame.identity != session.lastFrameIdentity
         guard renderer.encode(into: commandBuffer, source: frame.texture, sourceChanged: sourceChanged,
                               target: target, effect: snapshot.effect, uniforms: uniforms,
                               scratch: session.scratch) else {
@@ -298,9 +317,13 @@ public final class LidSurface: @unchecked Sendable {
             if finalFrame { finish(session, token: token) }
             return
         }
+        observer?(commandBuffer, target)
         session.lastFrameIdentity = frame.identity
         lock.lock()
+        // Cleared only if no begin swapped the source again since this tick read the flag.
+        if sourceSwapped, session.source === source { session.sourceSwapped = false }
         framesInFlight += 1
+        lastFrameActivity = CACurrentMediaTime()
         statistics.drawnFrames += 1
         statistics.lastProgress = p
         session.needsRedraw = false
@@ -335,6 +358,7 @@ public final class LidSurface: @unchecked Sendable {
     private func presented(sessionID: Int, at time: CFTimeInterval, endToken: Int?) {
         lock.lock()
         framesInFlight = max(0, framesInFlight - 1)
+        lastFrameActivity = CACurrentMediaTime()
         guard let session, session.id == sessionID else {
             lock.unlock()
             return
