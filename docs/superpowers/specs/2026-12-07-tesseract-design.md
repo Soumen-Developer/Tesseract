@@ -217,3 +217,29 @@ Lid modes: the owner asked for **both** wallpaper-only and full-desktop, chosen 
   3. Island.
 
   Push to GitHub once stage 1 works.
+
+## Addendum: stage 2.1 (2026-12-08, owner feedback after the first hardware test)
+
+- **Owner reported:** the Whole-desktop mode stutters.
+- **Measured root causes** (`stutter-investigation.md`):
+  - Whole-degree sensor steps are smoothed too briefly, so the fold moves in pulses (velocity variation 0.50 vs 0.04).
+  - Draws aren't tied to the display refresh and block the main thread (74–92 % blocked, 64 ms latency).
+- **Fix:**
+  - One display link drives rendering while a lid session runs: `CAMetalDisplayLink` on macOS 14+, `CVDisplayLink` on 13. It runs off the main thread.
+  - Progress is evaluated at each frame's presentation time from a continuous angle estimate (the whole-degree readings are de-quantized using their timing).
+  - The separate 60 Hz timer is removed. Blur strength becomes continuous.
+  - Targets: velocity variation < 0.15, main thread blocked < 5 %, and ≤ 4 ms GPU per effect at 60 Hz on the M3 Air.
+- **Owner decision, Duo corrected:**
+  - The screen stays in place: no tilt, no slide.
+  - Closing the lid **zooms out**, shrinking the desktop **toward the hinge** (bottom centre) while it softens and dims.
+  - Opening zooms back in exactly. This applies to both modes.
+- **Owner decision, effects:** these 12 are added to Duo, Fade, Tilt and Iris, for 16 in total:
+  - Warp, Hologram, Blinds, Event Horizon
+  - Tesseract Fold, Glass Plane, Matrix Rain, Pixel Dissolve
+  - Melt, Ripple, Shatter, Curtain
+- **Shared effects (builder's call, so every effect works in both modes):**
+  - Both modes draw through one Metal effect library.
+  - Whole desktop keeps its ScreenCaptureKit source.
+  - Wallpaper only gets its frames from the playing video (`AVPlayerItemVideoOutput`), attached only during a lid session, so it still needs no permission. With no video, it uses a still of the system wallpaper.
+  - Settings hold a single effect choice, shared by both modes. The older per-mode picks are migrated.
+- **Resource promises are unchanged:** nothing polls, ticks or draws when lid effects are off or the lid is at rest.
