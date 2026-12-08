@@ -20,22 +20,25 @@ The second release: **lid effects**.
     screen's wallpaper. Lid movement overrides the wallpaper pause rules, and if no live
     wallpaper is showing, a snapshot of the system wallpaper is used while the lid moves.
   - **Whole desktop**: Duo, Fade and Iris over everything on the built-in screen, drawn with a
-    Metal shader from a ScreenCaptureKit stream of the built-in display (Tesseract itself
-    excluded). The stream runs only while the lid is moving below the threshold. Needs Screen
-    Recording, which is asked for only when Whole desktop is picked; without it Tesseract uses
-    the wallpaper-only effect and says so.
+    Metal shader from a ScreenCaptureKit stream of the built-in display (only the effect's own
+    overlay window is excluded, so the live wallpaper is captured too). The stream runs only
+    while the effect is showing below the threshold, and macOS shows its screen-recording
+    indicator meanwhile. Needs Screen Recording, which is asked for only when Whole desktop is
+    picked; without it Tesseract uses the wallpaper-only effect and says so.
   - **Fine-tune:** where the effect starts (60–140°, default 100°), how long the lid must hold
     still before the screen clears (1–5 s, default 2 s, with a 2° hysteresis so slow motion
     doesn't count as still), and soft blur.
   - Only the built-in screen is animated; external screens never are.
 - **Lid-angle sensor reader** (IOKit HID, usage page `0x20`, usage `0x8A`): read 4 times a second
   while the lid is still, 60 times a second while it moves (back to 4 after 1.5 s), and not at
-  all when lid effects are off. A failing sensor is retried once every 5 seconds.
+  all when lid effects are off or there is no built-in screen (lid closed on an external
+  display); it starts again when the built-in screen comes back, and is reopened after sleep.
+  A failing sensor is retried once every 5 seconds.
 - **Lid Effects settings page**: the main switch, Wallpaper only or Whole desktop, the preset, a
   "Try it" preview (Settings steps aside while it plays), the fine-tune controls, and a banner
   that explains a missing Screen Recording grant. Macs without the lid-angle sensor (Intel, M1
   MacBook Air, 13-inch M1/M2 MacBook Pro) see a short explanation instead.
-- **Lid Effects On/Off** in the menu-bar menu (hidden without the sensor), and a lid effects
+- **Lid Effects** in the menu-bar menu, checked while on (hidden without the sensor), and a lid effects
   switch in the first-run guide (on by default on Macs with the sensor).
 - **Launch arguments** `--lid-diagnostics` (prints the angle, polling rate and progress for 10 s),
   `--lid-demo [duo|fade|tilt|iris]` and `--lid-demo-mode desktop` (play a 3 s demo sweep and log

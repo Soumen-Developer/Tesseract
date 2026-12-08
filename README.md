@@ -178,7 +178,8 @@ Mac has the sensor.
 | **Clear after holding still** | Stop moving the lid for this long and the screen goes back to normal: 1 to 5 seconds, default 2. |
 | **Soft blur** | Softly blurs the picture as it folds away. |
 
-You can also switch lid effects on and off from the menu-bar cube (**Lid Effects On/Off**).
+You can also switch lid effects on and off from the menu-bar cube (**Lid Effects**, checked
+while they're on).
 Only the **built-in screen** is animated. External screens are never touched.
 
 ### Whole desktop and Screen Recording
@@ -200,21 +201,26 @@ anywhere, and is only taken while the lid is moving.
 Without the permission, Tesseract uses the wallpaper-only effect instead and says so on the
 Lid Effects page. Nothing breaks.
 
+While the whole-desktop effect is showing, macOS shows its screen-recording indicator in the
+menu bar; it goes away when the effect clears. On macOS 15 and later, macOS may also ask you
+from time to time to confirm again that Tesseract may keep recording the screen.
+
 ### Which Macs have the sensor?
 
 Lid effects need the continuous lid-angle sensor found in newer Apple-silicon MacBooks.
 
 - **Confirmed:** MacBook Air M3 (the sensor reads the real angle, about 132° when open).
-- **Expected to work:** other recent Apple-silicon MacBook Air and 14-inch or 16-inch MacBook Pro
-  models. If yours works (or doesn't), please
+- **Not yet confirmed:** other recent Apple-silicon MacBook Air and 14-inch or 16-inch MacBook
+  Pro models probably have it too, but nobody has checked yet. If yours works (or doesn't), please
   [open an issue](https://github.com/Soumen-Developer/Tesseract/issues) so this list can grow.
 - **No sensor:** Intel Macs, the M1 MacBook Air, and the 13-inch M1 and M2 MacBook Pro. Desktop
   Macs have no lid. On these, the Lid Effects page explains this instead of showing the
   controls, the menu item is hidden, and nothing runs.
 
-**Honest note:** the sensor and the effects are tested, but closing a real lid with the effect
-on, and the whole-desktop mode with Screen Recording granted, haven't been checked on a real Mac
-yet. If something looks wrong, please open an issue.
+**Honest note:** the sensor reading is tested on hardware; the effects are unit-tested and
+demo-tested. Closing a real lid with the effect on, and the whole-desktop mode with Screen
+Recording granted, haven't been checked on a real Mac yet. If something looks wrong, please open
+an issue.
 
 ## ◈ Permissions in plain words
 
@@ -245,8 +251,10 @@ Lightness is a hard rule here: nothing renders, decodes or polls while it can't 
 
 Lid effects cost about **0.2–0.3 % CPU** while the lid is still: the sensor is read 4 times a
 second, and no picture is drawn or captured. While the lid moves, it's read 60 times a second
-and the effect is drawn; that stops again after 1.5 s without movement. With lid effects off,
-nothing reads the sensor at all.
+and the effect is drawn. Only the polling drops back to 4 times a second after 1.5 s without
+movement; the effect stays on screen (and Whole desktop keeps capturing) until the "clear after
+holding still" time has passed. With lid effects off, or with the lid closed on an external
+display, nothing reads the sensor at all.
 
 <sub>Measured for v0.2 on a MacBook Air M3, macOS 27.2, with an external 1080p display attached,
 playing one 2560×1440 HEVC video, with `footprint` and `top -l 6 -s 2` (first sample ignored),
@@ -307,7 +315,7 @@ How it stays this light:
 </table>
 
 From the menu-bar cube you can also **Pause/Play**, skip to the **Next Wallpaper**, switch
-**Lid Effects On/Off** (on Macs with the sensor), open **Settings…** (<kbd>⌘</kbd> <kbd>,</kbd>) or **Quit**. On macOS 26 and later the panels use
+**Lid Effects** on and off (a checkmark shows it's on; on Macs with the sensor), open **Settings…** (<kbd>⌘</kbd> <kbd>,</kbd>) or **Quit**. On macOS 26 and later the panels use
 Liquid Glass. Older versions get the classic frosted blur.
 
 ## ◈ For AI agents

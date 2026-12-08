@@ -51,10 +51,10 @@ The menu-bar icon can be hidden behind the notch, so this is the reliable way in
 | `Sources/TesseractCore/` | Logic with no UI, all unit-tested: `Settings` (model + pause rules), `SettingsStore` (UserDefaults, field-tolerant decoding), `VideoItem`, `VideoLibrary` (library.json, import, thumbnails), `VideoOptimizer` (target size, HEVC export), `PlaybackPolicy` (pure `shouldPlay`), `ResourceSampler` (task_info CPU and memory), `WallpaperOwnership`. |
 | `Sources/TesseractCore/Lid/` | Pure lid logic, unit-tested: `LidMath` (report decoding, smoothstep progress from the threshold down to 5°, smoothing), `LidStillness` (dwell with a 2° hysteresis anchor), `LidPollingPolicy` (0 / 4 / 60 Hz), `LidPresets` (modes, presets, transforms, shader uniforms), `LidEngine` (progress + stillness, `LidModeResolver`), `LidBanner` (what the Lid Effects page warns about). `LidSettings` lives in `Settings.swift`. |
 | `Sources/Wallpaper/` | The engine: `WallpaperController` (one desktop window per screen, one shared `AVPlayer` per distinct video, pause wiring, `setLid` for the wallpaper-only lid effect), `WallpaperWindow` (desktop-level window with an `AVPlayerLayer`, plus the lid layer), `SystemWallpaper` (still frame, save and restore the originals). |
-| `Sources/Lid/` | Lid effects at runtime: `LidSensor` (IOKit HID reader on its own queue: usage page `0x20`, usage `0x8A`, feature report 1), `LidController` (`@MainActor`: polling, engine, a 60 Hz animation tick only while needed, demo sweep, backs off to one retry every 5 s if the sensor fails), `DesktopCapture` (ScreenCaptureKit stream of the built-in display, excluding Tesseract), `DesktopFoldOverlay`, `FoldOverlayWindow`, `FoldRenderer` (MTKView + MPS blur) and `FoldShader` (Metal source compiled at runtime: duo, fade, iris). |
-| `Sources/TesseractApp/` | The app: `main.swift`, `AppDelegate` (lifecycle, launch arguments, status item), `AppState` (`@MainActor`, owns settings, library and controller), `LoginItem` (`SMAppService`), `Brand/TesseractMark` (vector logo), `UI/` (glass helpers, settings window and pages including `LidPage`, first-run guide, screenshot renderer). `AppState` also wires the lid controller and the Screen Recording flow. |
+| `Sources/Lid/` | Lid effects at runtime: `LidSensor` (IOKit HID reader on its own queue: usage page `0x20`, usage `0x8A`, feature report 1), `LidController` (`@MainActor`: polling, engine, a 60 Hz animation tick only while needed, demo sweep, backs off to one retry every 5 s if the sensor fails), `DesktopCapture` (ScreenCaptureKit stream of the built-in display, excluding only the overlay window so the live wallpaper is captured), `DesktopFoldOverlay`, `FoldOverlayWindow`, `FoldRenderer` (MTKView + MPS blur) and `FoldShader` (Metal source compiled at runtime: duo, fade, iris). |
+| `Sources/TesseractApp/` | The app: `main.swift`, `AppDelegate` (lifecycle, launch arguments, status item with a **Lid Effects** item that carries a checkmark while on), `AppState` (`@MainActor`, owns settings, library and controller), `LoginItem` (`SMAppService`), `Brand/TesseractMark` (vector logo), `UI/` (glass helpers, settings window and pages including `LidPage`, first-run guide, screenshot renderer). `AppState` also wires the lid controller (including screen-change and wake notifications) and the Screen Recording flow. |
 | `Tests/TesseractCoreTests/` | XCTest suites for the core (including the `Lid*Tests`), plus `TestVideo.swift`, which generates fixture videos with `AVAssetWriter`. |
-| `Tests/LidTests/` | XCTest suites for the `Lid` module: sensor back-off and stopping, controller polling, desktop mode, the fold overlay and shader compilation. |
+| `Tests/LidTests/` | XCTest suites for the `Lid` module: sensor back-off and stopping, controller polling, clamshell mode, wake and sensor re-probing, desktop mode, the fold overlay (timeout, fade-in, display removal) and shader compilation. |
 | `Resources/AppIcon.icns` | App icon, made by `scripts/make-icon.swift`. |
 | `scripts/` | `build.sh`, `install.sh`, `create-signing-cert.sh`, `make-icon.swift`. |
 | `.github/workflows/` | `ci.yml` (build and test every push and PR), `release.yml` (tags `vX.Y.Z` become GitHub releases). |
@@ -75,9 +75,12 @@ Runtime data: videos, `<id>.jpg` thumbnails and `library.json` live in
    - One `AVPlayer` per distinct video, shared across screens.
    - Budget on an M3 Air: idle (paused or covered) about 0 % CPU and under 60 MB; playing 3 % CPU
      or less. Re-measure after any change to playback or windows (see below).
-   - Lid effects: no sensor reads at all when they're off or the sensor is missing; 4 Hz while
-     the lid is still (≤ 0.5 % CPU over idle); 60 Hz only while it moves, back to 4 Hz after
-     1.5 s. No ScreenCaptureKit stream and no Metal drawing while the lid isn't moving.
+   - Lid effects: no sensor reads at all when they're off, the sensor is missing or there is no
+     built-in screen (clamshell mode); 4 Hz while the lid is still (≤ 0.5 % CPU over idle);
+     60 Hz only while it moves, back to 4 Hz after 1.5 s. Polling drops after 1.5 s, but the
+     effect stays (and, for Whole desktop, the stream runs) until the clear time. No
+     ScreenCaptureKit stream and no Metal drawing at rest (lid above the threshold, or the effect
+     cleared), and no 60 Hz tick while the progress already sits at its target.
 2. **macOS 13 is the floor.** Keep `platforms: [.macOS(.v13)]`. Every API newer than macOS 13
    goes behind `if #available(macOS NN, *)` with a working fallback.
 3. **Liquid Glass only behind both guards:** `.glassEffect` must be inside `#if compiler(>=6.2)`
