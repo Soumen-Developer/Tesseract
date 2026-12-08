@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 import TesseractCore
 
-// The first-run guide: a small glass window with four steps (welcome, pick a video, features, done).
+// The first-run guide: a small glass window with four steps (welcome, pick a video, features with
+// the lid effects option on Macs that have the sensor, done).
 
 /// Owns the single onboarding window. Each `show()` starts the guide from the first step; the SwiftUI
 /// content is torn down when the window closes.
@@ -40,21 +41,22 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
-    /// For `--render-screenshots`: builds the content and orders the window in far off screen.
-    func showOffscreen() {
+    /// For `--render-screenshots`: builds the content on `step` and orders the window in far off screen.
+    func showOffscreen(step: Int = 0) {
         guard let window = window as? TesseractWindow else { return }
-        installContent()
+        installContent(step: step)
         window.allowsOffscreenPlacement = true
         window.setFrame(NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: Self.size), display: false)
         window.orderFrontRegardless()
     }
 
-    private func installContent() {
+    private func installContent(step: Int = 0) {
         pastWelcome = false
         let root = OnboardingView(library: state.library, close: { [weak self] in self?.close() },
-                                  onPastWelcome: { [weak self] in self?.pastWelcome = true })
+                                  onPastWelcome: { [weak self] in self?.pastWelcome = true }, initialStep: step)
             .environmentObject(state)
             .environment(\.snapshotMode, snapshotMode)
+            .environment(\.assumeLidSensor, snapshotMode)   // screenshots show the lid option
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []   // fixed 620×460 frame, content runs under the titlebar
         window?.contentView = hosting
@@ -78,14 +80,29 @@ struct OnboardingView: View {
     /// Called once the user moves past the welcome step.
     var onPastWelcome: () -> Void = {}
     @EnvironmentObject private var state: AppState
+    @Environment(\.assumeLidSensor) private var assumeLidSensor
 
-    @State private var step = 0
+    @State private var step: Int
     @State private var dropTargeted = false
     @State private var openAtLogin = true
+    /// The lid effects choice, written to the settings when the guide is finished. On for a first
+    /// run; a repeat run starts from the saved choice.
+    @State private var lidEffects = true
     @State private var loginError: String?
     @State private var finished = false
 
     private static let stepCount = 4
+
+    init(library: VideoLibrary, close: @escaping () -> Void, onPastWelcome: @escaping () -> Void = {},
+         initialStep: Int = 0) {
+        self.library = library
+        self.close = close
+        self.onPastWelcome = onPastWelcome
+        _step = State(initialValue: min(max(initialStep, 0), Self.stepCount - 1))
+    }
+
+    /// Lid effects are offered only on Macs with the lid-angle sensor (screenshots assume one).
+    private var lidSensorAvailable: Bool { assumeLidSensor || state.lid.isSensorAvailable }
 
     var body: some View {
         ZStack {
@@ -108,6 +125,10 @@ struct OnboardingView: View {
         }
         .tint(Theme.deepCyan)
         .preferredColorScheme(.dark)
+        .onAppear {
+            // Shown again from Settings: start from the current choice instead of switching it on.
+            if state.settings.onboardingDone { lidEffects = state.settings.lid.enabled }
+        }
     }
 
     // MARK: Steps
@@ -201,12 +222,21 @@ struct OnboardingView: View {
                         .labelsHidden()
                         .toggleStyle(.switch)
                 }
+                if lidSensorAvailable {
+                    RowDivider()
+                    SettingRow(symbol: SettingsPage.lid.symbol, tint: SettingsPage.lid.tint, title: "Lid effects",
+                               detail: "Your wallpaper reacts as you close the lid") {
+                        Toggle("Lid effects", isOn: $lidEffects)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                }
             }
             .glassCard()
             HStack(spacing: 10) {
                 Image(systemName: "sparkles")
                     .foregroundColor(Theme.violet)
-                Text("Lid effects and the notch island arrive in the next updates")
+                Text("The notch island arrives in the next update.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
             }
@@ -341,7 +371,10 @@ struct OnboardingView: View {
     /// Marks the guide as done and applies the login choice. A login-item error is shown inline
     /// (the guide still counts as done); otherwise the window closes.
     private func finish() {
-        state.settings.onboardingDone = true
+        var s = state.settings
+        s.onboardingDone = true
+        if lidSensorAvailable { s.lid.enabled = lidEffects }
+        state.settings = s   // one save, one lid apply
         finished = true
         let enabled = LoginItem.isEnabled || LoginItem.needsApproval
         if openAtLogin != enabled {

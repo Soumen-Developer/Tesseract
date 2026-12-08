@@ -7,6 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Lid Effects settings page**: the main switch, Wallpaper only or Whole desktop (Screen
+  Recording is asked for only when Whole desktop is picked), the preset, a "Try it" preview, when
+  the effect starts, how long until it clears, and soft blur. Macs without the lid-angle sensor
+  see a short explanation instead.
+- **Lid Effects On/Off** in the menu-bar menu (hidden without the sensor), and a lid effects
+  switch in the first-run guide (on by default on Macs with the sensor).
+- `--render-screenshots` also writes `lid.png` and `onboarding-features.png`.
+
 ## [0.1.0] - 2026-12-07
 
 The first release: **live wallpapers**.

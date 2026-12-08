@@ -19,9 +19,11 @@ final class AppState: ObservableObject {
     /// Lid-angle effects. Its output drives the wallpaper-only effect on the built-in screen; in
     /// full-desktop mode it drives its own overlay and the wallpaper is left alone.
     let lid = LidController()
-    /// The last full-desktop failure message (for example missing Screen Recording), shown by the
-    /// Lid Effects page. Nil when there is nothing to say.
-    @Published private(set) var lidCaptureMessage: String?
+    /// `CGPreflightScreenCaptureAccess()` as of the last lid apply (refreshed when the app becomes
+    /// active, so a permission granted in System Settings takes effect). Never requests it.
+    @Published private(set) var screenCaptureAllowed = false
+    /// True while the Lid Effects page's "Try it" demo plays.
+    @Published private(set) var isLidDemoRunning = false
 
     @Published var isPlaying = false
     /// Overall progress (0...1) of the running `addVideos` batch; nil when idle.
@@ -56,6 +58,9 @@ final class AppState: ObservableObject {
     /// skipped, because the latest one reads the current settings and supersedes it.
     private var lockScreenGeneration = 0
     private var screenObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
+    /// Bumped per "Try it" demo, so a stale fallback reset can't end a newer demo.
+    private var lidDemoGeneration = 0
 
     static let legacyVideo = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("LiveWallpaper/wallpaper.mov")
@@ -69,6 +74,7 @@ final class AppState: ObservableObject {
 
     deinit {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
     }
 
     /// Starts showing the wallpaper. `startPaused` (the `--start-paused` launch argument) pauses this
@@ -82,6 +88,13 @@ final class AppState: ObservableObject {
         pauseOverride = startPaused
         started = true
         applyWallpaper()
+        applyLid()
+        // Back from System Settings: a Screen Recording grant takes effect without a relaunch.
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshScreenCaptureAccess() }
+        }
         // Screens plugged in or rearranged: re-match the lock screen (the controller rebuilds its own windows).
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -222,16 +235,68 @@ final class AppState: ObservableObject {
                 lidDemoObserver = nil
                 lidDemoSawActive = false
                 lidDemoDesktop = false
+                isLidDemoRunning = false
             } else if output.active {
                 lidDemoSawActive = true
             }
         }
     }
 
-    /// The full-desktop effect failed (or can't run): log it and keep the message for the UI.
+    /// The full-desktop effect failed (or can't run): log it and show the message.
     private func lidCaptureFailed(_ message: String) {
         Self.lidLog.log("lid capture failure: \(message, privacy: .public)")
-        lidCaptureMessage = message
+        lastError = message
+    }
+
+    /// Hands the stored lid settings to the controller with the current Screen Recording state
+    /// (a preflight, never a request). Runs at start, when `settings.lid` changes and when the
+    /// permission changes.
+    private func applyLid() {
+        guard started else { return }
+        screenCaptureAllowed = CGPreflightScreenCaptureAccess()
+        lid.apply(settings.lid, screenCaptureAllowed: screenCaptureAllowed)
+    }
+
+    /// Re-checks Screen Recording (the app became active, maybe back from System Settings) and
+    /// re-applies the lid settings only if the answer changed.
+    private func refreshScreenCaptureAccess() {
+        guard started, CGPreflightScreenCaptureAccess() != screenCaptureAllowed else { return }
+        applyLid()
+    }
+
+    /// Asks macOS for Screen Recording. Call it only when the user has just chosen "Whole desktop";
+    /// nothing else may trigger the request. Returns whether access is allowed now (the first
+    /// request usually returns false while macOS shows its prompt; the grant is picked up when the
+    /// app becomes active again).
+    @discardableResult
+    func requestScreenCapture() -> Bool {
+        if !CGPreflightScreenCaptureAccess() {
+            _ = CGRequestScreenCaptureAccess()
+        }
+        let allowed = CGPreflightScreenCaptureAccess()
+        if allowed != screenCaptureAllowed { applyLid() }
+        return allowed
+    }
+
+    /// The Lid Effects page's "Try it": plays the 3 s demo sweep with the selected presets in the
+    /// effective mode (full desktop only with Screen Recording already allowed), through the same
+    /// override path as `--lid-demo`. Never changes the stored settings; ignored while one plays.
+    func tryLidEffect() {
+        guard started, !isLidDemoRunning else { return }
+        let mode = LidModeResolver.effectiveMode(requested: settings.lid.mode,
+                                                 screenCaptureAllowed: CGPreflightScreenCaptureAccess())
+        isLidDemoRunning = true
+        lidDemoGeneration += 1
+        let generation = lidDemoGeneration
+        runLidDemo(preset: settings.lid.wallpaperPreset,
+                   desktopPreset: mode == .fullDesktop ? settings.lid.desktopPreset : nil) { _ in }
+        // The demo ends with its effect (see lidOutputChanged); this only re-enables the button if
+        // that end never arrives.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard let self, self.lidDemoGeneration == generation else { return }
+            self.isLidDemoRunning = false
+        }
     }
 
     /// `--lid-demo`: plays the controller's 3 s demo sweep with `preset` in wallpaper-only mode,
@@ -288,8 +353,12 @@ final class AppState: ObservableObject {
 
         var withoutSaved = settings
         withoutSaved.savedSystemWallpapers = old.savedSystemWallpapers
-        if withoutSaved != old {   // more than the bookkeeping map changed
+        withoutSaved.lid = old.lid   // the wallpaper engine doesn't read the lid settings
+        if withoutSaved != old {   // more than the bookkeeping map (or the lid settings) changed
             applyWallpaper()
+        }
+        if settings.lid != old.lid {
+            applyLid()
         }
 
         let active = lockScreenActive(settings)

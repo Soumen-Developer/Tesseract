@@ -70,7 +70,8 @@ struct DesktopFoldEnvironment {
 /// redraws; `end` animates the progress to 0 on the latest frame, then orders the window out,
 /// releases it with the textures, and stops the stream. Nothing exists between `end` and the next
 /// `begin` except the renderer's compiled pipeline. `end` also runs when the screens sleep and
-/// when no `update` arrived for 3 s (a watchdog, so the overlay can never get stuck on screen);
+/// when no `update` arrived for 6 s (a watchdog, so the overlay can never get stuck on screen;
+/// above the longest "clear after holding still" time, 5 s, so a held lid never trips it);
 /// those two report `onEnded` once torn down.
 /// A `begin` during the clear animation reuses the running stream and window; a `begin` while the
 /// previous stream is still stopping waits for it, so there are never two streams.
@@ -79,8 +80,10 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
     private static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
     /// Seconds for a full 1 → 0 clear animation (shorter from lower progress).
     private static let clearDuration: TimeInterval = 0.25
-    /// The watchdog ends the overlay after this long without an `update`.
-    private static let watchdogTimeout: TimeInterval = 3
+    /// The watchdog ends the overlay after this long without an `update`: above the longest
+    /// clear time (`LidSettings.clearRange`, 5 s) plus a margin, so a lid held still while the
+    /// effect waits to clear (no new outputs) never trips it.
+    private static let watchdogTimeout: TimeInterval = 6
 
     private enum Phase { case idle, starting, running, clearing }
 

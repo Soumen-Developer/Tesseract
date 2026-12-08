@@ -2,10 +2,11 @@ import AppKit
 import SwiftUI
 import TesseractCore
 
-// The settings window: a glass sidebar (General, Wallpaper, Advanced, About) and the selected page.
+// The settings window: a glass sidebar (General, Wallpaper, Lid Effects, Advanced, About) and the
+// selected page.
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, wallpaper, advanced, about
+    case general, wallpaper, lid, advanced, about
 
     var id: String { rawValue }
 
@@ -13,6 +14,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "General"
         case .wallpaper: return "Wallpaper"
+        case .lid: return "Lid Effects"
         case .advanced: return "Advanced"
         case .about: return "About"
         }
@@ -22,6 +24,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape.fill"
         case .wallpaper: return "play.rectangle.fill"
+        case .lid: return LidSymbol.resolve("macbook")
         case .advanced: return "slider.horizontal.3"
         case .about: return "info.circle.fill"
         }
@@ -31,6 +34,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .general: return Color(red: 0.45, green: 0.48, blue: 0.56)
         case .wallpaper: return Theme.deepCyan
+        case .lid: return Color(red: 0.90, green: 0.36, blue: 0.58)
         case .advanced: return Color(red: 0.42, green: 0.32, blue: 0.92)
         case .about: return Color(red: 0.20, green: 0.48, blue: 0.95)
         }
@@ -202,6 +206,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             .environmentObject(state)
             .environmentObject(navigation)
             .environment(\.snapshotMode, snapshotMode)
+            .environment(\.assumeLidSensor, snapshotMode)   // screenshots show the lid controls
         let hosting = NSHostingView(rootView: AnyView(root))
         hosting.sizingOptions = []   // the window owns its size (minSize); SwiftUI mustn't grow it
         window.contentView = hosting
@@ -331,6 +336,7 @@ struct SettingsRootView: View {
         switch navigation.page ?? .general {
         case .general: GeneralPage(library: library, showOnboarding: showOnboarding)
         case .wallpaper: WallpaperPage(library: library)
+        case .lid: LidPage()
         case .advanced: AdvancedPage()
         case .about: AboutPage()
         }
@@ -356,9 +362,10 @@ struct PageScroll<Content: View>: View {
 
 // MARK: - Screenshots (--render-screenshots <dir>)
 
-/// Draws each settings page and the first onboarding step into `<dir>/<page>.png` at 2×, using a
-/// throwaway demo library and settings domain, then quits. Never starts playback or touches the
-/// system wallpaper.
+/// Draws each settings page into `<dir>/<page>.png` and the first and features steps of the guide
+/// into `onboarding.png` and `onboarding-features.png`, at 2×, using a throwaway demo library and
+/// settings domain, then quits. Never starts playback or touches the system wallpaper. The lid
+/// controls are drawn as if the Mac had the lid-angle sensor (`assumeLidSensor`).
 @MainActor
 enum ScreenshotRenderer {
     static func run(outputDirectory dir: URL) async {
@@ -381,6 +388,7 @@ enum ScreenshotRenderer {
             s.speed = 1.25
             s.rotateMinutes = 30
             s.onboardingDone = true
+            s.lid.enabled = true   // the page and the guide show lid effects switched on
             state.settings = s
             state.isPlaying = true   // as it would look with the wallpaper running
 
@@ -398,10 +406,12 @@ enum ScreenshotRenderer {
             settings.close()
 
             let onboarding = OnboardingWindowController(state: state, snapshotMode: true)
-            onboarding.showOffscreen()
-            NSApp.activate(ignoringOtherApps: true)
-            try await Task.sleep(nanoseconds: 700_000_000)
-            try capture(onboarding.window, to: dir.appendingPathComponent("onboarding.png"))
+            for (step, name) in [(0, "onboarding"), (2, "onboarding-features")] {
+                onboarding.showOffscreen(step: step)
+                NSApp.activate(ignoringOtherApps: true)
+                try await Task.sleep(nanoseconds: 700_000_000)
+                try capture(onboarding.window, to: dir.appendingPathComponent("\(name).png"))
+            }
             onboarding.close()
             NSLog("Tesseract: screenshots written to \(dir.path)")
         } catch {

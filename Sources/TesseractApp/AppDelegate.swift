@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var pauseItem: NSMenuItem?
     private var nextItem: NSMenuItem?
+    private var lidItem: NSMenuItem?
     private var subscriptions: Set<AnyCancellable> = []
     private var settingsWindow: SettingsWindowController?
     private var onboardingWindow: OnboardingWindowController?
@@ -160,6 +161,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         next.target = self
         menu.addItem(next)
 
+        // Hidden on Macs without the lid-angle sensor (see updateMenu).
+        let lid = NSMenuItem(title: "Lid Effects Off", action: #selector(toggleLidEffects), keyEquivalent: "")
+        lid.target = self
+        menu.addItem(lid)
+
         menu.addItem(.separator())
 
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsFromMenu), keyEquivalent: ",")
@@ -178,6 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = item
         pauseItem = pause
         nextItem = next
+        lidItem = lid
         updateMenu()
     }
 
@@ -190,6 +197,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pauseItem?.title = state.isUserPaused ? "Play Wallpaper" : "Pause Wallpaper"
         pauseItem?.isEnabled = state.settings.wallpaperEnabled
         nextItem?.isEnabled = state.settings.wallpaperEnabled && state.library.items.count > 1
+        let lidOn = state.settings.lid.enabled
+        lidItem?.isHidden = !state.lid.isSensorAvailable
+        lidItem?.title = lidOn ? "Lid Effects On" : "Lid Effects Off"
+        lidItem?.toolTip = lidOn ? "Click to turn lid effects off." : "Click to turn lid effects on."
     }
 
     @objc private func togglePause() {
@@ -198,6 +209,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func nextWallpaper() {
         state?.nextWallpaper()
+    }
+
+    @objc private func toggleLidEffects() {
+        state?.settings.lid.enabled.toggle()
     }
 
     @objc private func openSettingsFromMenu() {

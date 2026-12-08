@@ -422,31 +422,51 @@ private struct VideoTile: View {
     }
 }
 
-// MARK: - Speed slider
+// MARK: - Tick slider
 
 /// NSSlider with tick marks that only stops on tick values (SwiftUI's Slider has no ticks on macOS 13).
+/// By default every tick moved writes `value`. With `commitsOnRelease`, a drag only reports
+/// `onLiveChange` (for a live label) and writes `value` once, when the mouse is released; keyboard
+/// and accessibility changes write at once.
 struct TickSlider: NSViewRepresentable {
     @Binding var value: Double
     let range: ClosedRange<Double>
     let step: Double
+    var commitsOnRelease = false
+    var onLiveChange: ((Double?) -> Void)?
 
-    func makeNSView(context: Context) -> NSSlider {
-        let slider = NSSlider(value: value, minValue: range.lowerBound, maxValue: range.upperBound,
-                              target: context.coordinator, action: #selector(Coordinator.changed(_:)))
+    func makeNSView(context: Context) -> TrackingSlider {
+        let slider = TrackingSlider(value: value, minValue: range.lowerBound, maxValue: range.upperBound,
+                                    target: context.coordinator, action: #selector(Coordinator.changed(_:)))
         slider.numberOfTickMarks = Int(((range.upperBound - range.lowerBound) / step).rounded()) + 1
         slider.allowsTickMarkValuesOnly = true
         slider.tickMarkPosition = .below
         slider.isContinuous = true
         slider.controlSize = .small
+        slider.onRelease = { [weak coordinator = context.coordinator] slider in coordinator?.released(slider) }
         return slider
     }
 
-    func updateNSView(_ slider: NSSlider, context: Context) {
+    func updateNSView(_ slider: TrackingSlider, context: Context) {
         context.coordinator.parent = self
-        if slider.doubleValue != value { slider.doubleValue = value }
+        // Mid-drag the stored value is deliberately behind the knob: don't snap it back.
+        if !slider.isTracking, slider.doubleValue != value { slider.doubleValue = value }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    /// Knows when the mouse is down on it: `mouseDown` runs the whole drag and returns on release.
+    final class TrackingSlider: NSSlider {
+        private(set) var isTracking = false
+        var onRelease: ((TrackingSlider) -> Void)?
+
+        override func mouseDown(with event: NSEvent) {
+            isTracking = true
+            super.mouseDown(with: event)
+            isTracking = false
+            onRelease?(self)
+        }
+    }
 
     final class Coordinator: NSObject {
         var parent: TickSlider
@@ -454,8 +474,22 @@ struct TickSlider: NSViewRepresentable {
         init(_ parent: TickSlider) { self.parent = parent }
 
         @objc func changed(_ sender: NSSlider) {
-            // Only write real changes: every write saves the settings and re-applies playback.
-            if sender.doubleValue != parent.value { parent.value = sender.doubleValue }
+            if parent.commitsOnRelease, (sender as? TrackingSlider)?.isTracking == true {
+                parent.onLiveChange?(sender.doubleValue)
+                return
+            }
+            write(sender.doubleValue)
+        }
+
+        func released(_ sender: NSSlider) {
+            guard parent.commitsOnRelease else { return }
+            write(sender.doubleValue)
+            parent.onLiveChange?(nil)
+        }
+
+        /// Only write real changes: every write saves the settings and re-applies.
+        private func write(_ newValue: Double) {
+            if newValue != parent.value { parent.value = newValue }
         }
     }
 }
