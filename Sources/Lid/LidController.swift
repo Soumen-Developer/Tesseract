@@ -9,10 +9,10 @@ public struct LidOutput: Equatable {
     public var progress: Double
     /// The effective mode (full desktop falls back to wallpaper-only without Screen Recording).
     public var mode: LidMode
-    /// True while there is something to show below the threshold: progress above 0.0005 (smaller
-    /// progress with nothing left to animate toward is snapped to 0), or the lid moving with a
-    /// target above zero. Screen capture runs only while this is true. Each lid session ends with
-    /// exactly one inactive output.
+    /// True while there is something to show below the threshold: progress above 0.0005, or the
+    /// lid moving with a target above 0.0005 (one threshold for both: smaller progress with nothing
+    /// left to animate toward is snapped to 0, and a smaller target counts as 0). Screen capture
+    /// runs only while this is true. Each lid session ends with exactly one inactive output.
     public var active: Bool
 
     public init(progress: Double, mode: LidMode, active: Bool) {
@@ -40,8 +40,11 @@ public struct LidOutput: Equatable {
 /// setting are read at `begin`, so changing them mid-session applies from the next lid session.
 /// If `begin` fails, the rest of that lid session is emitted as wallpaper-only and
 /// `onCaptureFailure` explains why. If the overlay ends itself (watchdog, screens asleep), the next
-/// active output begins it again. Whenever the effective mode is full desktop, the shader is
-/// compiled ahead in the background.
+/// active output begins it again. While the lid moves with something to show but no output
+/// changes (e.g. within 0-5 degrees, where progress is already 1), each sensor reading sends the
+/// overlay an `update` with the same progress: no redraw, but it keeps the watchdog from ending a
+/// live effect. Whenever the effective mode is full desktop, the shader is compiled ahead in the
+/// background.
 @MainActor
 public final class LidController {
     /// Emitted on every animation tick, once when the animation settles, and once (progress 0,
@@ -76,10 +79,23 @@ public final class LidController {
     /// The engine's latest target progress.
     public var target: Double { frame.target }
 
-    /// True if this Mac has a working lid-angle sensor. A positive probe is cached for the
-    /// process; a negative one is probed again by `refreshSensorAvailability()` and
-    /// `screenParametersChanged()`.
-    public var isSensorAvailable: Bool { sensorAvailability(false) }
+    /// True if this Mac has a working lid-angle sensor; probes on first use (a one-shot open and
+    /// close). A positive probe is cached for the process; a negative one is probed again by
+    /// `refreshSensorAvailability()` and `screenParametersChanged()` while a built-in screen is
+    /// present, whether or not lid effects are on.
+    public var isSensorAvailable: Bool { probeSensor(reprobe: false) }
+
+    /// The sensor answer as far as it is known, without probing in clamshell mode: with a built-in
+    /// screen present this is `isSensorAvailable`; without one it is the last answer seen, or nil
+    /// (unknown) if the sensor was never probed. Use this, not `isSensorAvailable`, to decide what
+    /// the UI shows.
+    public var knownSensorAvailability: Bool? {
+        builtInScreenPresent() ? isSensorAvailable : lastSensorAnswer
+    }
+
+    /// Called when a probe's answer differs from the last one, including the first answer and a
+    /// re-probe deferred by the one-per-second limit.
+    public var onSensorAvailabilityChange: ((Bool) -> Void)?
 
     private static let idleFrame = LidFrame(target: 0, isMoving: false, isCleared: false)
     /// Progress at or below this counts as nothing shown: with nothing left to animate toward, it
@@ -96,6 +112,8 @@ public final class LidController {
     private var sensorRunning = false
 
     private var lastEmitted: LidOutput?
+    /// Bumped by every `emit()`.
+    private var emitCount = 0
     private var animationTimer: DispatchSourceTimer?
     private var lastTick: TimeInterval = 0
 
@@ -118,6 +136,13 @@ public final class LidController {
     var builtInDisplayActive: () -> Bool = { LidController.windowServerHasActiveBuiltInDisplay() }
     /// The sensor probe: `true` re-probes a negative answer (tests inject their own).
     var sensorAvailability: (_ reprobe: Bool) -> Bool = { $0 ? LidSensor.reprobe() : LidSensor.isAvailable() }
+    /// At most one re-probe per this many seconds; a request within it is deferred to its end
+    /// (one pending at most), so a burst of screen changes probes once now and once after it.
+    var reprobeInterval: TimeInterval = 1
+    /// The last probe answer (nil before the first probe).
+    private var lastSensorAnswer: Bool?
+    private var lastReprobe: TimeInterval?
+    private var deferredReprobe: DispatchWorkItem?
     /// Creates the sensor on first use (tests inject one with a fake reader).
     var makeSensor: () -> LidSensor = { LidSensor() }
     private var overlay: DesktopFoldOverlayDriving?
@@ -151,14 +176,16 @@ public final class LidController {
     }
 
     /// The screens changed (`NSApplication.didChangeScreenParametersNotification`): stops the
-    /// sensor when the built-in screen is gone (clamshell mode), and starts it again (re-probing a
-    /// sensor that wasn't found) when it is back and lid effects are on.
+    /// sensor when the built-in screen is gone (clamshell mode), and starts it again when it is
+    /// back and lid effects are on. With a built-in screen present, a sensor that wasn't found is
+    /// probed again even with lid effects off (at most once a second).
     public func screenParametersChanged() {
         reevaluate(reprobe: true)
     }
 
-    /// Probes the sensor again if it wasn't found before (the Lid Effects page calls this when it
-    /// opens), then re-arms. A one-shot open and close; nothing polls.
+    /// Probes the sensor again if it wasn't found before and a built-in screen is present (the Lid
+    /// Effects page calls this when it opens), then re-arms. A one-shot open and close, at most
+    /// once a second; nothing polls.
     public func refreshSensorAvailability() {
         reevaluate(reprobe: true)
     }
@@ -179,6 +206,7 @@ public final class LidController {
     /// output if the last emitted output was active. A later `apply` starts it again.
     public func stop() {
         cancelDemoTimer()
+        cancelDeferredReprobe()
         shutDown()
         clearDemoOverrides()
         endOverlay()
@@ -215,8 +243,8 @@ public final class LidController {
 
     // MARK: - Sensor pipeline
 
-    /// True when the sensor should run: lid effects on, a built-in screen present (checked first,
-    /// so clamshell mode never even probes) and a sensor found.
+    /// True when the sensor should run: lid effects on, a built-in screen present (checked before
+    /// the sensor, so clamshell mode never even probes) and a sensor found.
     private var sensorWanted: Bool {
         settings.enabled && builtInScreenPresent() && isSensorAvailable
     }
@@ -235,10 +263,50 @@ public final class LidController {
     }
 
     private func reevaluate(reprobe: Bool) {
+        if reprobe { reprobeSensorIfDue() }
         // A demo re-arms from the current screens when it finishes.
         guard demoTimer == nil else { return }
-        if reprobe, settings.enabled, builtInScreenPresent() { _ = sensorAvailability(true) }
         arm()
+    }
+
+    /// Probes the sensor once more if it wasn't found and a built-in screen is present (never in
+    /// clamshell mode), whether or not lid effects are on. At most once per `reprobeInterval`: a
+    /// request inside it is deferred to its end.
+    private func reprobeSensorIfDue() {
+        guard lastSensorAnswer != true, builtInScreenPresent() else { return }
+        let now = Self.now()
+        if let last = lastReprobe, now - last < reprobeInterval {
+            guard deferredReprobe == nil else { return }
+            let item = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.deferredReprobe = nil
+                    self.reevaluate(reprobe: true)
+                }
+            }
+            deferredReprobe = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + (reprobeInterval - (now - last)), execute: item)
+            return
+        }
+        cancelDeferredReprobe()
+        lastReprobe = now
+        probeSensor(reprobe: true)
+    }
+
+    private func cancelDeferredReprobe() {
+        deferredReprobe?.cancel()
+        deferredReprobe = nil
+    }
+
+    /// Every probe goes through here, so the last answer is known and changes are reported.
+    @discardableResult
+    private func probeSensor(reprobe: Bool) -> Bool {
+        let found = sensorAvailability(reprobe)
+        if found != lastSensorAnswer {
+            lastSensorAnswer = found
+            onSensorAvailabilityChange?(found)
+        }
+        return found
     }
 
     private func startSensorIfNeeded() {
@@ -272,7 +340,19 @@ public final class LidController {
             sensor?.setRate(rate)
         }
         frame = engine.observe(angle: angle, at: now, settings: settings)
+        let emitted = emitCount
         updateAnimation()
+        keepOverlayAlive(emittedSince: emitted)
+    }
+
+    /// The lid moves with something to show, but this reading emitted nothing (and no animation
+    /// tick will): send the overlay the same progress again. It skips the redraw (unchanged
+    /// uniforms) but counts as an update for its watchdog, so a lid moving where the progress is
+    /// flat (0-5 degrees) isn't torn down.
+    private func keepOverlayAlive(emittedSince emitted: Int) {
+        guard overlayWanted, emitCount == emitted, animationTimer == nil,
+              frame.isMoving, frame.target > Self.activeEpsilon else { return }
+        overlay?.update(progress: progress)
     }
 
     /// Stops the sensor and all timers, resets the pipeline, and emits one zero output if the last
@@ -322,7 +402,7 @@ public final class LidController {
         LidOutput(
             progress: progress,
             mode: outputMode,
-            active: progress > Self.activeEpsilon || (frame.isMoving && frame.target > 0)
+            active: progress > Self.activeEpsilon || (frame.isMoving && frame.target > Self.activeEpsilon)
         )
     }
 
@@ -370,6 +450,7 @@ public final class LidController {
     private func emit() {
         let output = currentOutput
         lastEmitted = output
+        emitCount &+= 1
         driveOverlay(with: output)
         onOutput?(output)
         if !output.active {

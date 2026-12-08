@@ -30,9 +30,11 @@ final class AppState: ObservableObject {
     /// Why the last full-desktop session fell back to wallpaper-only; dropped once it no longer
     /// applies (see `LidBanner.keepsFailure`). Only the Lid Effects page shows it.
     @Published private(set) var lidCaptureFailure: LidCaptureFailure?
-    /// Whether this Mac's lid-angle sensor was found. A "not found" is probed again when the
-    /// screens change and when the Lid Effects page opens (`refreshLidSensor()`).
-    @Published private(set) var lidSensorAvailable = false
+    /// Whether this Mac's lid-angle sensor was found; nil (unknown) until a built-in screen has
+    /// been present to probe with (never probed in clamshell mode). A "not found" is probed again
+    /// when the screens change and when the Lid Effects page opens (`refreshLidSensor()`), with
+    /// lid effects on or off.
+    @Published private(set) var lidSensorAvailable: Bool?
 
     /// What the Lid Effects page warns about right now.
     var lidBanner: LidBanner {
@@ -101,11 +103,13 @@ final class AppState: ObservableObject {
         wallpaper.onRotateRequest = { [weak self] in self?.nextWallpaper() }
         lid.onOutput = { [weak self] output in self?.lidOutputChanged(output) }
         lid.onCaptureFailure = { [weak self] message in self?.lidCaptureFailed(message) }
+        lid.onSensorAvailabilityChange = { [weak self] found in self?.lidSensorAvailable = found }
         pauseOverride = startPaused
         started = true
         applyWallpaper()
         applyLid()
-        lidSensorAvailable = lid.isSensorAvailable
+        // Probes only with a built-in screen present; in clamshell mode it stays unknown.
+        lidSensorAvailable = lid.knownSensorAvailability
         // Back from System Settings: a Screen Recording grant takes effect without a relaunch.
         activeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
@@ -121,7 +125,7 @@ final class AppState: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.lid.screenParametersChanged()
-                self.lidSensorAvailable = self.lid.isSensorAvailable
+                self.lidSensorAvailable = self.lid.knownSensorAvailability
                 guard self.lockScreenActive(self.settings) else { return }
                 self.enqueueLockScreenSync()
             }
@@ -278,12 +282,12 @@ final class AppState: ObservableObject {
         lidCaptureFailure = message == LidController.screenRecordingMessage ? .permission : .error
     }
 
-    /// Probes the lid sensor again if it wasn't found (the Lid Effects page calls this when it
-    /// opens). A one-shot check, never a poll.
+    /// Probes the lid sensor again if it wasn't found and a built-in screen is present (the Lid
+    /// Effects page calls this when it opens). A one-shot check, never a poll.
     func refreshLidSensor() {
         guard started else { return }
         lid.refreshSensorAvailability()
-        lidSensorAvailable = lid.isSensorAvailable
+        lidSensorAvailable = lid.knownSensorAvailability
     }
 
     /// The Lid Effects page's dismiss button on a capture failure.

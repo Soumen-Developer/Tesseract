@@ -116,6 +116,7 @@ final class LidClamshellTests: XCTestCase {
         sensorFound = false
         let report = FakeLidReport(angle: 120)
         let controller = makeController(report: report)
+        controller.reprobeInterval = 0   // back-to-back re-probes; the limit has its own test
         controller.apply(enabled(), screenCaptureAllowed: false)
         XCTAssertEqual(controller.currentRate, 0)
         XCTAssertFalse(probes.contains(true))
@@ -128,6 +129,102 @@ final class LidClamshellTests: XCTestCase {
         controller.screenParametersChanged()
         XCTAssertEqual(probes.filter { $0 }.count, 2, "a screen change asks again")
         XCTAssertEqual(controller.currentRate, 4, "found now: the sensor starts")
+        controller.stop()
+    }
+
+    /// A controller whose probe goes through a real `AvailabilityCache` (so a negative answer
+    /// sticks until re-probed), answering `sensorFound` and counting probes.
+    private func makeCachedController() -> (LidController, () -> Int) {
+        var count = 0
+        let cache = LidSensor.AvailabilityCache(probe: { [unowned self] in
+            count += 1
+            return self.sensorFound
+        })
+        let controller = makeController(report: FakeLidReport(angle: 120))
+        controller.sensorAvailability = { cache.value(reprobe: $0) }
+        return (controller, { count })
+    }
+
+    func testClamshellLaunchLeavesTheSensorUnknownWithoutProbing() {
+        builtInPresent = false
+        let (controller, probeCount) = makeCachedController()
+        controller.apply(LidSettings(), screenCaptureAllowed: false)
+        XCTAssertNil(controller.knownSensorAvailability, "no built-in screen: unknown, not \"no sensor\"")
+        controller.refreshSensorAvailability()
+        controller.screenParametersChanged()
+        XCTAssertNil(controller.knownSensorAvailability)
+        XCTAssertEqual(probeCount(), 0, "clamshell mode never probes")
+
+        builtInPresent = true
+        controller.screenParametersChanged()
+        XCTAssertEqual(controller.knownSensorAvailability, true)
+        XCTAssertEqual(controller.currentRate, 0, "lid effects off: found, but nothing polls")
+    }
+
+    func testStaleNegativeProbeRecoversOnScreenChangeWithLidEffectsOff() {
+        // Launched in clamshell mode with lid effects off; a probe there said "no sensor".
+        builtInPresent = false
+        sensorFound = false
+        let (controller, probeCount) = makeCachedController()
+        var reported: [Bool] = []
+        controller.onSensorAvailabilityChange = { reported.append($0) }
+        controller.apply(LidSettings(), screenCaptureAllowed: false)
+        XCTAssertFalse(controller.isSensorAvailable)
+        XCTAssertEqual(controller.knownSensorAvailability, false)
+        controller.screenParametersChanged()
+        XCTAssertEqual(probeCount(), 1, "no re-probe while the built-in screen is gone")
+
+        // The lid opens: the built-in screen is back and the sensor answers.
+        sensorFound = true
+        builtInPresent = true
+        controller.screenParametersChanged()
+        XCTAssertEqual(probeCount(), 2)
+        XCTAssertTrue(controller.isSensorAvailable)
+        XCTAssertEqual(controller.knownSensorAvailability, true)
+        XCTAssertEqual(reported, [false, true])
+        XCTAssertEqual(controller.currentRate, 0, "lid effects off: nothing polls")
+        controller.refreshSensorAvailability()
+        XCTAssertEqual(probeCount(), 2, "a positive answer is never probed again")
+    }
+
+    func testStaleNegativeProbeRecoversWhenTheLidPageOpensWithLidEffectsOff() {
+        builtInPresent = false
+        sensorFound = false
+        let (controller, probeCount) = makeCachedController()
+        controller.apply(LidSettings(), screenCaptureAllowed: false)
+        XCTAssertFalse(controller.isSensorAvailable)
+
+        // The built-in screen is back (its notification already handled); the page opens.
+        sensorFound = true
+        builtInPresent = true
+        XCTAssertFalse(controller.isSensorAvailable, "the negative answer is cached")
+        controller.refreshSensorAvailability()
+        XCTAssertTrue(controller.isSensorAvailable)
+        XCTAssertEqual(controller.knownSensorAvailability, true)
+        XCTAssertEqual(probeCount(), 2)
+    }
+
+    func testReprobesAreLimitedToOnePerSecond() async throws {
+        sensorFound = false
+        let (controller, probeCount) = makeCachedController()
+        var reported: [Bool] = []
+        controller.onSensorAvailabilityChange = { reported.append($0) }
+        controller.apply(LidSettings(), screenCaptureAllowed: false)
+        XCTAssertEqual(controller.knownSensorAvailability, false)
+        XCTAssertEqual(probeCount(), 1, "the first answer")
+
+        // A burst of screen changes: one re-probe now, one deferred to the end of the second.
+        for _ in 0..<6 { controller.screenParametersChanged() }
+        controller.refreshSensorAvailability()
+        XCTAssertEqual(probeCount(), 2)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(probeCount(), 2, "nothing more within the second")
+
+        sensorFound = true
+        try await waitUntil(timeout: 2) { probeCount() == 3 }
+        XCTAssertEqual(reported, [false, true], "the deferred answer is reported")
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        XCTAssertEqual(probeCount(), 3, "one deferred probe, not a poll")
         controller.stop()
     }
 
@@ -231,6 +328,71 @@ final class LidClamshellTests: XCTestCase {
         try await waitUntil(timeout: 5) { overlay.begins == 2 && overlay.updates > 6 }
         overlay.onFailure?(DesktopFoldError.displayNotShareable)
         XCTAssertEqual(failures.count, 1)
+        controller.stop()
+    }
+
+    // MARK: - One active threshold
+
+    /// Moves the fake lid back and forth between `a` and `b`, waiting for each reading.
+    private func wiggle(_ report: FakeLidReport, _ controller: LidController, between a: Int, and b: Int,
+                        times: Int = 8) async throws {
+        for i in 0..<times {
+            let angle = i.isMultiple(of: 2) ? a : b
+            report.set(angle: angle)
+            try await waitUntil(timeout: 3) { controller.lastAngle == Double(angle) }
+        }
+    }
+
+    func testLidMovingJustBelowTheThresholdShowsNothing() async throws {
+        let overlay = FakeOverlay()
+        let report = FakeLidReport(angle: 120)
+        let controller = makeController(report: report, overlay: overlay)
+        var outputs: [LidOutput] = []
+        controller.onOutput = { outputs.append($0) }
+        controller.apply(enabled(.fullDesktop), screenCaptureAllowed: true)
+        try await waitUntil(timeout: 5) { controller.lastAngle == 120 }
+
+        // 99° with the 100° threshold: a target of about 0.0003, at or below activeEpsilon.
+        XCTAssertLessThanOrEqual(LidMath.progress(angle: 99, threshold: 100), LidController.activeEpsilon)
+        XCTAssertGreaterThan(LidMath.progress(angle: 99, threshold: 100), 0)
+        try await wiggle(report, controller, between: 99, and: 101)
+        XCTAssertTrue(outputs.isEmpty, "nothing to show: no output at all")
+        XCTAssertEqual(overlay.begins, 0, "no stream for an invisible effect")
+
+        // A real session, then the lid hovers at the threshold on its way back.
+        report.set(angle: 40)
+        try await waitUntil(timeout: 5) { outputs.last?.active == true && overlay.begins == 1 }
+        report.set(angle: 99)
+        try await waitUntil(timeout: 5) { outputs.last?.active == false && !controller.isAnimating }
+        try await wiggle(report, controller, between: 101, and: 99)
+
+        XCTAssertEqual(outputs.filter { !$0.active }.count, 1, "exactly one inactive output for the session")
+        XCTAssertEqual(outputs.last?.active, false)
+        XCTAssertFalse(outputs.contains { $0.active && $0.progress <= LidController.activeEpsilon },
+                       "never active with nothing to show")
+        XCTAssertEqual(overlay.begins, 1, "hovering at the threshold doesn't restart the overlay")
+        controller.stop()
+    }
+
+    // MARK: - Watchdog keep-alive
+
+    func testOverlayIsKeptAliveWhileTheLidMovesInTheFlatRegion() async throws {
+        let overlay = FakeOverlay()
+        let report = FakeLidReport(angle: 120)
+        let controller = makeController(report: report, overlay: overlay)
+        var outputs: [LidOutput] = []
+        controller.onOutput = { outputs.append($0) }
+        controller.apply(enabled(.fullDesktop), screenCaptureAllowed: true)
+        try await waitUntil(timeout: 5) { controller.lastAngle == 120 }
+
+        // At 5° and below the progress is 1: moving there changes nothing to draw.
+        report.set(angle: 3)
+        try await waitUntil(timeout: 5) { controller.progress == 1 && !controller.isAnimating && overlay.begins == 1 }
+        let outputCount = outputs.count
+        let updates = overlay.updates
+        try await wiggle(report, controller, between: 5, and: 3)
+        XCTAssertEqual(outputs.count, outputCount, "no new outputs: nothing changed")
+        XCTAssertGreaterThanOrEqual(overlay.updates - updates, 8, "one keep-alive update per reading")
         controller.stop()
     }
 }

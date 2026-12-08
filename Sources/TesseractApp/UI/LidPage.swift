@@ -34,7 +34,10 @@ struct LidPage: View {
 
     static let screenRecordingURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
 
-    private var sensorAvailable: Bool { assumeLidSensor || state.lidSensorAvailable }
+    private var sensorAvailable: Bool { assumeLidSensor || state.lidSensorAvailable == true }
+    /// Never probed: the Mac has been in clamshell mode (lid closed on an external display) since
+    /// launch, so there was no built-in screen to check with.
+    private var sensorUnknown: Bool { state.lidSensorAvailable == nil }
     private var lid: LidSettings { state.settings.lid }
     /// Everything below the main switch is dimmed and locked while lid effects are off ("Try it"
     /// stays available, so an effect can be previewed before switching on).
@@ -50,7 +53,7 @@ struct LidPage: View {
                 noSensorCard
             }
         }
-        // A "no sensor" answer may be stale (probed in clamshell mode): ask again.
+        // A "no sensor" answer may be stale: ask again (only with the built-in screen present).
         .onAppear { state.refreshLidSensor() }
     }
 
@@ -60,9 +63,11 @@ struct LidPage: View {
         HStack(alignment: .top, spacing: 14) {
             IconBadge(symbol: SettingsPage.lid.symbol, tint: .gray, size: 30)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Not available on this Mac")
+                Text(sensorUnknown ? "Open the lid to check" : "Not available on this Mac")
                     .font(.system(size: 13, weight: .medium))
-                Text("This Mac doesn't have the lid-angle sensor lid effects need. They work on most recent Apple-silicon MacBooks.")
+                Text(sensorUnknown
+                     ? "The lid is closed, so Tesseract can't check for the lid-angle sensor yet. Open your MacBook's lid and this page updates."
+                     : "This Mac doesn't have the lid-angle sensor lid effects need. They work on most recent Apple-silicon MacBooks.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
