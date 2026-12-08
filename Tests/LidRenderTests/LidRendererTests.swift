@@ -145,6 +145,28 @@ final class LidRendererTests: XCTestCase {
         }
     }
 
+    func testPyramidHalvesLargeSourcesBeforeLevelZero() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        // 6400 px wide: level 0 is 1600 px, a 4x reduction, so one halving (3200) comes first.
+        let width = 6400, height = 40
+        let source = try makeTexture(device, .bgra8Unorm, width, height,
+                                     bytes: [UInt8](repeating: 90, count: width * height * 4), bytesPerPixel: 4)
+        let scratch = LidRenderScratch()
+        _ = try renderer.renderOffscreen(source: source, effect: .duo, progress: 0.5, blur: true,
+                                         width: 64, height: 64, scratch: scratch)
+        XCTAssertEqual(scratch.pyramidSize?.width, LidRenderer.maxPyramidDimension)
+        XCTAssertEqual(scratch.reductionSizes.map(\.width), [3200])
+        // At most 2x: no halvings.
+        let small = try makeTexture(device, .bgra8Unorm, 3000, 20,
+                                    bytes: [UInt8](repeating: 90, count: 3000 * 20 * 4), bytesPerPixel: 4)
+        let smallScratch = LidRenderScratch()
+        _ = try renderer.renderOffscreen(source: small, effect: .duo, progress: 0.5, blur: true,
+                                         width: 64, height: 64, scratch: smallScratch)
+        XCTAssertEqual(smallScratch.reductionSizes.count, 0)
+    }
+
     // MARK: - Helpers
 
     private func makeTexture(_ device: MTLDevice, _ format: MTLPixelFormat, _ width: Int, _ height: Int,

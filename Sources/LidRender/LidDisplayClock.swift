@@ -12,17 +12,21 @@ import QuartzCore
 ///   start. Calling it from inside `tick` stops the clock without waiting for itself.
 /// - `nextDrawable(for:)`, called from inside `tick`, gives the drawable for this refresh. The
 ///   default takes one from the layer; `CAMetalDisplayLink` hands its own.
+/// - `retarget(to:)` moves a running clock to another display (`CVDisplayLink`); clocks that
+///   follow their layer's screen (`CAMetalDisplayLink`) ignore it.
 /// - `pacesDrawables`: the clock itself only ticks when a drawable is free (`CAMetalDisplayLink`),
 ///   so the surface needn't hold back frames to keep `nextDrawable` from blocking.
 public protocol LidDisplayClock: AnyObject {
     func start(on display: CGDirectDisplayID, _ tick: @escaping (_ targetPresentationTime: CFTimeInterval) -> Void)
     func stop()
     func nextDrawable(for layer: CAMetalLayer) -> CAMetalDrawable?
+    func retarget(to display: CGDirectDisplayID)
     var pacesDrawables: Bool { get }
 }
 
 public extension LidDisplayClock {
     func nextDrawable(for layer: CAMetalLayer) -> CAMetalDrawable? { layer.nextDrawable() }
+    func retarget(to display: CGDirectDisplayID) {}
     var pacesDrawables: Bool { false }
 }
 
@@ -74,6 +78,16 @@ final class CVDisplayLinkClock: LidDisplayClock, @unchecked Sendable {
             return kCVReturnSuccess
         }
         CVDisplayLinkStart(link)
+    }
+
+    func retarget(to display: CGDirectDisplayID) {
+        lock.lock()
+        let link = self.link
+        lock.unlock()
+        guard let link else { return }
+        if CVDisplayLinkSetCurrentCGDisplay(link, display) != kCVReturnSuccess {
+            LidDisplayClocks.log.error("lid clock: couldn't move the CVDisplayLink to display \(display, privacy: .public)")
+        }
     }
 
     private func fire(hostTime: UInt64) {

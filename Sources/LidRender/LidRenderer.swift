@@ -293,7 +293,8 @@ public final class LidRenderer: @unchecked Sendable {
     /// CPU-readable. `blur` uses `blurSoftness`.
     public func renderOffscreen(source: MTLTexture, effect: LidEffect, progress: Double, blur: Bool,
                                 time: Float = 0, width: Int, height: Int,
-                                pixelFormat: MTLPixelFormat = LidRenderer.pixelFormat) throws -> MTLTexture {
+                                pixelFormat: MTLPixelFormat = LidRenderer.pixelFormat,
+                                scratch: LidRenderScratch? = nil) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat, width: width,
                                                                   height: height, mipmapped: false)
         descriptor.usage = [.renderTarget, .shaderRead]
@@ -304,7 +305,7 @@ public final class LidRenderer: @unchecked Sendable {
                                    time: time, resolution: SIMD2(Float(width), Float(height)),
                                    sourceSize: SIMD2(Float(source.width), Float(source.height)))
         guard encode(into: commandBuffer, source: source, sourceChanged: true, target: target, effect: effect,
-                     uniforms: uniforms, scratch: LidRenderScratch()) else { throw LidRenderError.encode }
+                     uniforms: uniforms, scratch: scratch ?? LidRenderScratch()) else { throw LidRenderError.encode }
         if target.storageMode == .managed, let blit = commandBuffer.makeBlitCommandEncoder() {
             blit.synchronize(resource: target)
             blit.endEncoding()
@@ -357,15 +358,22 @@ public final class LidRenderer: @unchecked Sendable {
 public final class LidRenderScratch {
     private var pyramid: MTLTexture?
     private var levels: [MTLTexture] = []
+    /// Halvings of a large source on the way to level 0 (see `pyramid(for:)`).
+    private var reductions: [MTLTexture] = []
     private var stale = true
 
     public init() {}
 
     func markStale() { stale = true }
 
+    /// The sizes of the halvings before level 0, from the last build (tests).
+    var reductionSizes: [MTLSize] { reductions.map { MTLSize(width: $0.width, height: $0.height, depth: 1) } }
+    var pyramidSize: MTLSize? { pyramid.map { MTLSize(width: $0.width, height: $0.height, depth: 1) } }
+
     public func release() {
         pyramid = nil
         levels = []
+        reductions = []
         stale = true
     }
 
@@ -383,7 +391,7 @@ public final class LidRenderScratch {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width,
                                                                       height: height, mipmapped: true)
             descriptor.mipmapLevelCount = min(LidRenderer.pyramidLevels, descriptor.mipmapLevelCount)
-            descriptor.usage = [.shaderRead, .shaderWrite, .pixelFormatView]
+            descriptor.usage = [.shaderRead, .shaderWrite]
             descriptor.storageMode = .private
             guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
             texture.label = "Tesseract lid pyramid"
@@ -403,8 +411,18 @@ public final class LidRenderScratch {
                       sourceSize: MTLSize(width: width, height: height, depth: 1),
                       to: pyramid, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
             blit.endEncoding()
-        } else if !encodeDownsample(from: source, to: first, commandBuffer: commandBuffer, kernel: downsample) {
-            return nil
+        } else {
+            // The binomial kernel is made for halving: from a source more than twice level 0's
+            // size, halve first so every pass reads at most 2 texels per output texel.
+            var current = source
+            for reduction in reductions(from: source, toward: first, device: device) {
+                guard encodeDownsample(from: current, to: reduction, commandBuffer: commandBuffer,
+                                       kernel: downsample) else { return nil }
+                current = reduction
+            }
+            guard encodeDownsample(from: current, to: first, commandBuffer: commandBuffer, kernel: downsample) else {
+                return nil
+            }
         }
         for level in levels.indices.dropFirst() {
             // One encoder per level orders each write before the next level reads it.
@@ -413,6 +431,31 @@ public final class LidRenderScratch {
         }
         stale = false
         return pyramid
+    }
+
+    /// Successive halvings of `source`, stopping once the step to `target` is at most 2× (cached
+    /// while the sizes stay the same). Empty when `source` is at most twice `target`.
+    private func reductions(from source: MTLTexture, toward target: MTLTexture, device: MTLDevice) -> [MTLTexture] {
+        var sizes: [(Int, Int)] = []
+        var width = source.width, height = source.height
+        while width > 2 * target.width || height > 2 * target.height {
+            width = max(1, (width + 1) / 2)
+            height = max(1, (height + 1) / 2)
+            sizes.append((width, height))
+        }
+        let matches = reductions.count == sizes.count
+            && zip(reductions, sizes).allSatisfy { $0.width == $1.0 && $0.height == $1.1 && $0.pixelFormat == source.pixelFormat }
+        if !matches {
+            reductions = sizes.compactMap { size in
+                let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: source.pixelFormat,
+                                                                          width: size.0, height: size.1, mipmapped: false)
+                descriptor.usage = [.shaderRead, .shaderWrite]
+                descriptor.storageMode = .private
+                return device.makeTexture(descriptor: descriptor)
+            }
+            if reductions.count != sizes.count { reductions = [] }
+        }
+        return reductions
     }
 
     private func encodeDownsample(from source: MTLTexture, to target: MTLTexture, commandBuffer: MTLCommandBuffer,

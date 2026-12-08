@@ -39,11 +39,17 @@ public struct LidSurfaceStats: Equatable, Sendable {
 ///   target presentation time and draws only when the progress moved by more than
 ///   `progressEpsilon` or the source has a new frame. The drawable is taken on the clock thread
 ///   only. With a clock that doesn't pace drawables (`CVDisplayLink`), at most
-///   `maxFramesInFlight` drawn frames wait for the glass at once, so a tick never blocks in
-///   `nextDrawable` (the layer's drawable timeout is off); `CAMetalDisplayLink` paces itself.
+///   `maxFramesInFlight` drawn frames of this layer wait for the glass at once (counted across
+///   sessions, so late presentations of an earlier session still count), so a tick never blocks
+///   in `nextDrawable` (the layer's drawable timeout is off); `CAMetalDisplayLink` paces itself.
 /// - `end` clears: the progress ramps to 0 over `clearDuration` × the last progress (never above
 ///   the host's own progress), the frame at p = 0 is drawn, and once it is on the glass (or
-///   cannot be drawn) the clock is stopped and `completion` runs on main. No tick runs after it.
+///   cannot be drawn) the clock is stopped and the completion runs. A wall-clock fallback
+///   (`clearDuration` × that progress + `endFallbackMargin`) completes it even if the clock
+///   stalls. No tick runs after the completion.
+/// - **Every `end` completion runs exactly once, asynchronously on main**: `finished` is true when
+///   the clear ended (the clock is stopped), false when a later `begin` cancelled the clear (the
+///   session continues).
 /// - `onFirstFramePresented` runs on main once per session when the first frame reaches the
 ///   glass, so the host can hide what lies underneath only then.
 ///
@@ -52,8 +58,12 @@ public final class LidSurface: @unchecked Sendable {
     public static let progressEpsilon = 0.0005
     public static let clearDuration: CFTimeInterval = 0.25
     public static let maxFramesInFlight = 2
+    /// The end fallback fires this long after the ramp should have reached 0.
+    public static let endFallbackMargin: TimeInterval = 0.3
     /// If the p = 0 frame's presentation is never reported, complete after this long anyway.
     static let presentFallback: TimeInterval = 0.1
+
+    public typealias EndCompletion = (_ finished: Bool) -> Void
 
     public let layer: CAMetalLayer
     public let renderer: LidRenderer
@@ -64,7 +74,9 @@ public final class LidSurface: @unchecked Sendable {
     private let lock = NSLock()
     private var session: Session?
     private var sessionCounter = 0
+    private var endCounter = 0
     private var statistics = LidSurfaceStats()
+    /// Drawn frames of this layer not yet reported presented (any session).
     private var framesInFlight = 0
 
     private final class Session {
@@ -72,23 +84,27 @@ public final class LidSurface: @unchecked Sendable {
         let clock: LidDisplayClock
         let cache: CVMetalTextureCache
         let start: CFTimeInterval
+        var display: CGDirectDisplayID
         var source: LidFrameSource
-        var motion: () -> LidMotionSnapshot
-        /// When `end` was called and the progress it ramps down from.
-        var ending: (start: CFTimeInterval, from: Double)?
-        var completions: [() -> Void] = []
+        var motion: @Sendable () -> LidMotionSnapshot
+        /// The running `end`: its token, when it began and the progress it ramps down from.
+        var ending: (token: Int, start: CFTimeInterval, from: Double)?
+        var completions: [EndCompletion] = []
+        /// The p = 0 frame is drawn (or can't be): waiting only for the completion.
         var finishing = false
         var firstPresented = false
+        var needsRedraw = true
         // Clock thread only:
         let scratch = LidRenderScratch()
         var lastDrawn: Double?
-        var needsRedraw = true
+        var lastFrameIdentity: UInt64?
 
-        init(id: Int, clock: LidDisplayClock, cache: CVMetalTextureCache, source: LidFrameSource,
-             motion: @escaping () -> LidMotionSnapshot) {
+        init(id: Int, clock: LidDisplayClock, cache: CVMetalTextureCache, display: CGDirectDisplayID,
+             source: LidFrameSource, motion: @escaping @Sendable () -> LidMotionSnapshot) {
             self.id = id
             self.clock = clock
             self.cache = cache
+            self.display = display
             self.source = source
             self.motion = motion
             start = CACurrentMediaTime()
@@ -108,6 +124,9 @@ public final class LidSurface: @unchecked Sendable {
         layer.displaySyncEnabled = true
         layer.allowsNextDrawableTimeout = false
         layer.presentsWithTransaction = false
+        // Transparent until the first frame. Every effect draws opaque pixels, so an opaque layer
+        // could let the compositor skip blending; whether the host can rely on that (and hide the
+        // content underneath) is decided with the overlay in Task 3.
         layer.isOpaque = false
         self.layer = layer
     }
@@ -129,21 +148,31 @@ public final class LidSurface: @unchecked Sendable {
         return session != nil
     }
 
-    /// Starts a session, or, during a clear, cancels the clear and continues with the new source
-    /// and motion (the cancelled `end`'s completion is dropped). Main thread.
-    public func begin(source: LidFrameSource, display: CGDirectDisplayID, motion: @escaping () -> LidMotionSnapshot) {
+    /// Starts a session, or continues the running one with the new source, display and motion.
+    /// A `begin` during a clear cancels it: the clear's completions run with `finished == false`.
+    ///
+    /// `motion` (and the snapshot's `progressAt`) is called on the clock thread, once per
+    /// display refresh, so it must be thread-safe and quick. Main thread.
+    public func begin(source: LidFrameSource, display: CGDirectDisplayID,
+                      motion: @escaping @Sendable () -> LidMotionSnapshot) {
         lock.lock()
-        if let session, !session.finishing {
+        if let session {
+            // Reuse the running session, cancelling its clear (even one already at p = 0).
+            let cancelled = session.completions
+            let retarget = session.display != display ? session.clock : nil
             session.source = source
             session.motion = motion
+            session.display = display
             session.ending = nil
             session.completions = []
+            session.finishing = false
             session.needsRedraw = true
             lock.unlock()
+            retarget?.retarget(to: display)
+            Self.deliver(cancelled, finished: false)
             return
         }
         lock.unlock()
-        if isRunning { tearDown() }
 
         var created: CVMetalTextureCache?
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, renderer.device, nil, &created)
@@ -156,10 +185,11 @@ public final class LidSurface: @unchecked Sendable {
         let clock = makeClock(layer)
         lock.lock()
         sessionCounter += 1
-        let session = Session(id: sessionCounter, clock: clock, cache: cache, source: source, motion: motion)
+        let session = Session(id: sessionCounter, clock: clock, cache: cache, display: display,
+                              source: source, motion: motion)
         self.session = session
+        // `framesInFlight` is not reset: earlier frames of this layer may still be on their way.
         statistics = LidSurfaceStats()
-        framesInFlight = 0
         lock.unlock()
         clock.start(on: display) { [weak self, weak session] t in
             guard let self, let session else { return }
@@ -167,20 +197,39 @@ public final class LidSurface: @unchecked Sendable {
         }
     }
 
-    /// Clears to p = 0, then stops the clock and calls `completion` on main. Without a session
-    /// the completion runs on the next main-queue turn. Main thread.
-    public func end(completion: @escaping () -> Void) {
+    /// Clears to p = 0, then stops the clock and calls `completion(true)` on main; a later
+    /// `begin` that cancels the clear calls it with false instead. Without a session it is
+    /// called with true on the next main-queue turn. Main thread.
+    public func end(completion: @escaping EndCompletion) {
         lock.lock()
         guard let session else {
             lock.unlock()
-            DispatchQueue.main.async(execute: completion)
+            Self.deliver([completion], finished: true)
             return
         }
         session.completions.append(completion)
-        if session.ending == nil {
-            session.ending = (CACurrentMediaTime(), statistics.lastProgress ?? 0)
+        if session.ending != nil {
+            lock.unlock()
+            return
         }
+        endCounter += 1
+        let token = endCounter
+        let from = statistics.lastProgress ?? 0
+        session.ending = (token, CACurrentMediaTime(), from)
+        let id = session.id
         lock.unlock()
+        // The clock may stall (a hung compositor, a display gone): the end still completes.
+        let deadline = Self.clearDuration * from + Self.endFallbackMargin
+        DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { [weak self] in
+            self?.completeEnd(sessionID: id, token: token)
+        }
+    }
+
+    private static func deliver(_ completions: [EndCompletion], finished: Bool) {
+        guard !completions.isEmpty else { return }
+        DispatchQueue.main.async {
+            for completion in completions { completion(finished) }
+        }
     }
 
     // MARK: - Clock thread
@@ -212,25 +261,25 @@ public final class LidSurface: @unchecked Sendable {
         lock.unlock()
 
         let finalFrame = ending != nil && p == 0
+        let token = ending?.token ?? 0
         let moved = session.lastDrawn.map { abs(p - $0) > Self.progressEpsilon } ?? true
-        let newFrame = source.hasNewFrame
-        let changed = moved || newFrame || needsRedraw || (finalFrame && session.lastDrawn != 0)
+        let changed = moved || source.hasNewFrame || needsRedraw || (finalFrame && session.lastDrawn != 0)
         guard changed else {
-            if finalFrame { finish(session) }
+            if finalFrame { finish(session, token: token) }
             return
         }
         guard session.clock.pacesDrawables || inFlight < Self.maxFramesInFlight else {
             // The glass is behind; skip this refresh rather than block. Can't draw the end frame
             // without the glass catching up, so a clear finishes without it.
-            if finalFrame { finish(session) }
+            if finalFrame { finish(session, token: token) }
             return
         }
         CVMetalTextureCacheFlush(session.cache, 0)
-        guard let (texture, keepAlive) = source.texture(forHostTime: t, cache: session.cache),
+        guard let frame = source.frame(forHostTime: t, cache: session.cache),
               let drawable = session.clock.nextDrawable(for: layer),
               let commandBuffer = renderer.queue.makeCommandBuffer() else {
             markNeedsRedraw(session)
-            if finalFrame { finish(session) }
+            if finalFrame { finish(session, token: token) }
             return
         }
         commandBuffer.label = "Tesseract lid frame"
@@ -239,34 +288,39 @@ public final class LidSurface: @unchecked Sendable {
             progress: Float(p), blur: snapshot.blur ? LidRenderer.blurSoftness : 0,
             time: Float(t - session.start),
             resolution: SIMD2(Float(target.width), Float(target.height)),
-            sourceSize: SIMD2(Float(texture.width), Float(texture.height)))
-        // The pyramid (for effects that read it) is rebuilt only for a new source frame.
-        guard renderer.encode(into: commandBuffer, source: texture, sourceChanged: newFrame || needsRedraw, target: target,
-                              effect: snapshot.effect, uniforms: uniforms, scratch: session.scratch) else {
+            sourceSize: SIMD2(Float(frame.texture.width), Float(frame.texture.height)))
+        // The pyramid (for effects that read it) is rebuilt only for a picture it hasn't seen.
+        let sourceChanged = frame.identity != session.lastFrameIdentity
+        guard renderer.encode(into: commandBuffer, source: frame.texture, sourceChanged: sourceChanged,
+                              target: target, effect: snapshot.effect, uniforms: uniforms,
+                              scratch: session.scratch) else {
             markNeedsRedraw(session)
-            if finalFrame { finish(session) }
+            if finalFrame { finish(session, token: token) }
             return
         }
+        session.lastFrameIdentity = frame.identity
         lock.lock()
         framesInFlight += 1
         statistics.drawnFrames += 1
         statistics.lastProgress = p
         session.needsRedraw = false
-        if finalFrame { session.finishing = true }
+        // A `begin` that raced this tick cancelled the clear: this frame is no longer the last.
+        let stillEnding = finalFrame && session.ending?.token == token
+        if stillEnding { session.finishing = true }
         lock.unlock()
         let id = session.id
         drawable.addPresentedHandler { [weak self] presented in
-            self?.presented(sessionID: id, at: presented.presentedTime, final: finalFrame)
+            self?.presented(sessionID: id, at: presented.presentedTime, endToken: stillEnding ? token : nil)
         }
         // The source's texture (and its CVMetalTexture) must outlive the GPU work that reads it.
-        let holder = KeepAlive(keepAlive)
+        let holder = KeepAlive(frame.keepAlive)
         commandBuffer.addCompletedHandler { _ in withExtendedLifetime(holder) {} }
         commandBuffer.present(drawable)
         commandBuffer.commit()
         session.lastDrawn = p
-        if finalFrame {
+        if stillEnding {
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.presentFallback) { [weak self] in
-                self?.completeEnd(sessionID: id)
+                self?.completeEnd(sessionID: id, token: token)
             }
         }
     }
@@ -278,7 +332,7 @@ public final class LidSurface: @unchecked Sendable {
     }
 
     /// Any thread: a drawn frame reached the glass (or was dropped: time 0).
-    private func presented(sessionID: Int, at time: CFTimeInterval, final: Bool) {
+    private func presented(sessionID: Int, at time: CFTimeInterval, endToken: Int?) {
         lock.lock()
         framesInFlight = max(0, framesInFlight - 1)
         guard let session, session.id == sessionID else {
@@ -297,50 +351,43 @@ public final class LidSurface: @unchecked Sendable {
         if announceFirst {
             DispatchQueue.main.async { [weak self] in self?.onFirstFramePresented?() }
         }
-        if final {
-            DispatchQueue.main.async { [weak self] in self?.completeEnd(sessionID: sessionID) }
+        if let endToken {
+            DispatchQueue.main.async { [weak self] in self?.completeEnd(sessionID: sessionID, token: endToken) }
         }
     }
 
     /// Clock thread: the clear is over without a frame to wait for.
-    private func finish(_ session: Session) {
+    private func finish(_ session: Session, token: Int) {
         lock.lock()
-        guard self.session === session, !session.finishing else {
+        guard self.session === session, !session.finishing, session.ending?.token == token else {
             lock.unlock()
             return
         }
         session.finishing = true
         let id = session.id
         lock.unlock()
-        DispatchQueue.main.async { [weak self] in self?.completeEnd(sessionID: id) }
+        DispatchQueue.main.async { [weak self] in self?.completeEnd(sessionID: id, token: token) }
     }
 
     // MARK: - Main thread
 
-    private func completeEnd(sessionID: Int) {
+    /// Ends the session if `token` is still its running `end` (not cancelled by a `begin`, not
+    /// completed already): stops the clock (synchronously), drops the session's resources, then
+    /// runs the completions. Always called from a main-queue block, never from `begin` or `end`.
+    private func completeEnd(sessionID: Int, token: Int) {
         lock.lock()
-        guard let session, session.id == sessionID else {
-            lock.unlock()
-            return
-        }
-        lock.unlock()
-        tearDown()
-    }
-
-    /// Stops the clock (synchronously), drops the session's resources and runs its completions.
-    private func tearDown() {
-        lock.lock()
-        guard let session else {
+        guard let session, session.id == sessionID, session.ending?.token == token else {
             lock.unlock()
             return
         }
         self.session = nil
         let completions = session.completions
+        session.completions = []
         lock.unlock()
         session.clock.stop()
         session.scratch.release()
         CVMetalTextureCacheFlush(session.cache, 0)
-        for completion in completions { completion() }
+        for completion in completions { completion(true) }
     }
 }
 

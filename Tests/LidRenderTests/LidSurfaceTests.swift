@@ -80,7 +80,8 @@ final class LidSurfaceTests: XCTestCase {
 
         let ended = expectation(description: "ended")
         var ticksAtCompletion = -1
-        surface.end {
+        surface.end { finished in
+            XCTAssertTrue(finished)
             XCTAssertTrue(Thread.isMainThread)
             ticksAtCompletion = clock.tickCount
             ended.fulfill()
@@ -97,7 +98,10 @@ final class LidSurfaceTests: XCTestCase {
 
         // A second end completes at once, and stop stays idempotent.
         let again = expectation(description: "again")
-        surface.end { again.fulfill() }
+        surface.end { finished in
+            XCTAssertTrue(finished)
+            again.fulfill()
+        }
         wait(for: [again], timeout: 1)
         clock.stop()
         XCTAssertEqual(clock.stopCount, 1)
@@ -123,7 +127,149 @@ final class LidSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.stats.drawnFrames, 1, "an unchanged progress and no new frame draw nothing")
 
         let ended = expectation(description: "ended")
-        surface.end { ended.fulfill() }
+        surface.end { _ in ended.fulfill() }
         wait(for: [ended], timeout: 3)
+    }
+
+    func testBeginDuringClearCancelsItOnce() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = FakeClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.drawableSize = CGSize(width: 16, height: 16)
+        let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16))
+        let motion: @Sendable () -> LidMotionSnapshot = {
+            LidMotionSnapshot(effect: .fade, progressAt: { _ in 0.8 }, blur: false, active: true)
+        }
+        surface.begin(source: source, display: CGMainDisplayID(), motion: motion)
+        spin(0.05)
+        XCTAssertEqual(surface.stats.lastProgress, 0.8)
+
+        var results: [Bool] = []
+        surface.end { results.append($0) }
+        spin(0.02)  // mid-ramp (0.2 s for p = 0.8)
+        surface.begin(source: source, display: CGMainDisplayID(), motion: motion)
+        XCTAssertTrue(results.isEmpty, "never called from inside begin")
+        spin(0.6)   // past the cancelled end's fallback (0.2 + 0.3 s)
+        XCTAssertEqual(results, [false], "exactly once, with finished = false")
+        XCTAssertTrue(surface.isRunning, "the session goes on")
+        XCTAssertTrue(clock.isRunning)
+        XCTAssertEqual(clock.startCount, 1, "the running clock is reused")
+
+        let ended = expectation(description: "ended")
+        surface.end { finished in
+            results.append(finished)
+            ended.fulfill()
+        }
+        wait(for: [ended], timeout: 3)
+        spin(0.4)
+        XCTAssertEqual(results, [false, true])
+        XCTAssertFalse(clock.isRunning)
+    }
+
+    func testBeginAfterFinalFrameIsNotReentrant() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = ManualClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.drawableSize = CGSize(width: 16, height: 16)
+        let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16))
+        let motion: @Sendable () -> LidMotionSnapshot = {
+            LidMotionSnapshot(effect: .fade, progressAt: { _ in 0.5 }, blur: false, active: true)
+        }
+        surface.begin(source: source, display: CGMainDisplayID(), motion: motion)
+        clock.tick(at: CACurrentMediaTime())
+        XCTAssertEqual(surface.stats.lastProgress, 0.5)
+
+        var results: [Bool] = []
+        surface.end { results.append($0) }
+        // Far past the ramp: this tick draws the p = 0 frame and the end waits to complete.
+        clock.tick(at: CACurrentMediaTime() + 10)
+        XCTAssertEqual(surface.stats.lastProgress, 0)
+        // Same main-queue turn: the completion is still pending when the next begin arrives.
+        surface.begin(source: source, display: CGMainDisplayID(), motion: motion)
+        XCTAssertTrue(results.isEmpty, "no completion runs inside begin")
+        spin(0.5)
+        XCTAssertEqual(results, [false], "the cancelled end completes once, asynchronously")
+        XCTAssertTrue(surface.isRunning)
+        XCTAssertEqual(clock.stopCount, 0)
+
+        let ended = expectation(description: "ended")
+        surface.end { finished in
+            results.append(finished)
+            ended.fulfill()
+        }
+        clock.tick(at: CACurrentMediaTime() + 20)
+        wait(for: [ended], timeout: 3)
+        XCTAssertEqual(results, [false, true])
+        XCTAssertEqual(clock.stopCount, 1)
+    }
+
+    func testStalledClockStillEnds() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        let clock = ManualClock()  // never ticks unless told
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16))
+        surface.begin(source: source, display: CGMainDisplayID()) {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.5 }, blur: true, active: true)
+        }
+        var results: [Bool] = []
+        let start = CACurrentMediaTime()
+        let ended = expectation(description: "ended")
+        surface.end { finished in
+            results.append(finished)
+            ended.fulfill()
+        }
+        wait(for: [ended], timeout: 3)
+        let took = CACurrentMediaTime() - start
+        XCTAssertEqual(results, [true])
+        XCTAssertGreaterThanOrEqual(took, LidSurface.endFallbackMargin - 0.02, "the wall-clock fallback ended it")
+        XCTAssertEqual(clock.stopCount, 1)
+        XCTAssertFalse(surface.isRunning)
+        spin(0.3)
+        XCTAssertEqual(results, [true], "exactly once")
+    }
+
+    /// Runs the main run loop for `seconds`.
+    private func spin(_ seconds: TimeInterval) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+}
+
+/// A clock that ticks only when the test says so, on a background thread (never main).
+private final class ManualClock: LidDisplayClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: ((CFTimeInterval) -> Void)?
+    private(set) var stopCount = 0
+
+    func start(on display: CGDirectDisplayID, _ tick: @escaping (CFTimeInterval) -> Void) {
+        lock.lock()
+        handler = tick
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        if handler != nil { stopCount += 1 }
+        handler = nil
+        lock.unlock()
+    }
+
+    /// One tick at `t`, on its own thread (never main); returns when it is done.
+    func tick(at t: CFTimeInterval) {
+        lock.lock()
+        let handler = self.handler
+        lock.unlock()
+        guard let handler else { return }
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            handler(t)
+            done.signal()
+        }
+        thread.start()
+        done.wait()
     }
 }

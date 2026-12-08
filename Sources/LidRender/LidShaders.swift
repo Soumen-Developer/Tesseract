@@ -223,8 +223,9 @@ public enum LidShaders {
         float2 src = lid_perspective_uv(uv, angle, aspect, valid);
         // Derivatives before any divergent return.
         float2 grad = fwidth(src);
-        float minify = max(grad.x * u.resolution.x, grad.y * u.resolution.y);
-        float sigmaUV = 0.5f * max(0.0f, minify - 1.0f) / max(u.resolution.y, 1.0f);
+        // Source texels per output pixel; above 1 the panel is minified.
+        float minify = max(grad.x * u.sourceSize.x, grad.y * u.sourceSize.y);
+        float sigmaUV = 0.5f * max(0.0f, minify - 1.0f) / max(u.sourceSize.y, 1.0f);
         float2 feather = max(grad * 0.75f, float2(1e-6f));
         float2 edge = smoothstep(-feather, feather, src) * (1.0f - smoothstep(1.0f - feather, 1.0f + feather, src));
         if (!valid) return float4(0, 0, 0, 1);
