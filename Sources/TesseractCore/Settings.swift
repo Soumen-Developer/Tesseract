@@ -96,6 +96,8 @@ public struct LidSettings: Codable, Equatable {
         enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
         mode = (try? c.decodeIfPresent(LidMode.self, forKey: .mode)) ?? .wallpaperOnly
         // `effect` if it is known, else migrate from `wallpaperPreset`, else `desktopPreset`, else Duo.
+        // An unknown effect name (say, one saved by a newer version) throws in `LidEffect`'s decoder,
+        // so `try?` turns it into nil and decoding falls through to the legacy fields, then `.duo`.
         if let effect = try? c.decodeIfPresent(LidEffect.self, forKey: .effect) {
             self.effect = effect
         } else if let legacy = try? c.decodeIfPresent(WallpaperLidPreset.self, forKey: .wallpaperPreset) {

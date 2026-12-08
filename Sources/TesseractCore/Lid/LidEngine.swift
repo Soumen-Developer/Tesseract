@@ -19,6 +19,9 @@ public struct LidEngine {
 
     public init() {}
 
+    /// Feeds one sensor reading. A nil angle (no reading: the sensor is gone, asleep or failed)
+    /// clears the stillness dwell and the resting reference, so the effect starts from the fixed
+    /// threshold again until the lid next rests.
     public mutating func observe(angle: Double?, at now: TimeInterval, settings: LidSettings) -> LidFrame {
         guard let angle else {
             stillness = LidStillness()

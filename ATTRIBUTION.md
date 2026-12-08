@@ -4,12 +4,12 @@ Tesseract is licensed under the [GNU General Public License v3.0 only](LICENSE)
 (`GPL-3.0-only`). It learns from, and in later stages may build on, the open-source projects
 below. Thank you to their authors.
 
-> **Tesseract contains no code copied from these projects, except the Mac Duo ports named in its
-> row below** (MIT; each ported file keeps Mac Duo's notice in its header). Mac Duo and LidAngleSensor are the references for the lid effects
-> that ship in v0.2; Atoll, DynamicNotch and mediaremote-adapter are listed because they shape
-> the notch island planned for v0.3. When code from one of them is brought in, the copied files
-> keep their original copyright and licence headers, and the entry below is updated to name
-> those files.
+> **Tesseract contains no code copied from these projects, except the Mac Duo ports named in
+> its row below** (MIT; each ported file keeps Mac Duo's notice in its header). Mac Duo and
+> LidAngleSensor are the references for the lid effects that ship in v0.2; Atoll, DynamicNotch
+> and mediaremote-adapter are listed because they shape the notch island planned for v0.3. When
+> code from one of them is brought in, the copied files keep their original copyright and
+> licence headers, and the entry below is updated to name those files.
 
 | Project | Author | Licence | How Tesseract uses it | Stage |
 |---|---|---|---|---|

@@ -14,12 +14,16 @@ import Foundation
 ///   distance the lid covers in one read interval: the reading is up to one interval old at a
 ///   presentation time, so the lid can legitimately be that far past it. A strict ±0.5 clamp pins
 ///   the estimate for a frame before every change and fails the smoothness target.
-/// - Each update's correction is blended into the shown estimate over 60 ms instead of applied
-///   as a step (the filter itself is the plain alpha-beta update).
+/// - Each update's correction is blended into the shown estimate instead of applied as a step
+///   (the filter itself is the plain alpha-beta update). The blend takes at least 60 ms, and long
+///   enough that it never moves the estimate faster than 0.75 x the lid's own speed, so while the
+///   lid moves steadily one way the shown estimate never steps back.
 /// - The first change after a start, a reversal or a long pause only places the estimate; the
-///   next one measures the velocity from the two changes' timing (two-point start).
-/// - After 0.25 s without a change the estimate eases back to the raw reading (over 0.15 s), so a
-///   lid that stops settles exactly on what the sensor says.
+///   next one measures the velocity from the two changes' timing (two-point start). A placement
+///   never moves the estimate back behind where it is already shown.
+/// - Without a change for 0.25 s, or 1.5 x the last interval between changes when the lid moves
+///   slowly (at most 1.5 s), the estimate eases back to the raw reading (over 0.15 s), so a lid
+///   that stops settles exactly on what the sensor says while a slow lid never eases backwards.
 /// - A jump of more than 10 degrees (a dropped run of reads) snaps to the new reading with no
 ///   velocity, so there is no overshoot.
 ///
@@ -29,13 +33,16 @@ public struct LidAngleEstimator {
     public static let beta = 0.1
     /// Fastest believable lid speed, degrees per second.
     public static let maxSpeed = 200.0
-    /// No change for this long and the estimate starts easing back to the raw reading.
+    /// No change for this long and the estimate starts easing back to the raw reading. Scaled up
+    /// to 1.5 x the last interval between changes for a slow lid, to at most `maxRevertAfter`.
     public static let revertAfter: TimeInterval = 0.25
+    public static let maxRevertAfter: TimeInterval = 1.5
     /// How long the ease back to the raw reading takes.
     public static let revertDuration: TimeInterval = 0.15
     /// A reading this far from the last one snaps instead of being tracked.
     public static let snapDegrees = 10.0
-    /// No change for this long and the next one starts the tracker afresh.
+    /// No change for this long (or twice the revert delay, if longer) and the next one starts the
+    /// tracker afresh.
     public static let restartAfter: TimeInterval = 1.0
     /// How long a correction takes to blend into the shown estimate.
     public static let blendDuration: TimeInterval = 0.06
@@ -45,15 +52,18 @@ public struct LidAngleEstimator {
 
     /// The latest raw reading.
     public private(set) var reading: Double?
-    /// The filter's position at `updateTime`, and its velocity in degrees per second.
+    /// The filter's velocity in degrees per second (negative while closing), clamped to ±200.
+    public private(set) var velocity = 0.0
+    /// The filter's position at `updateTime`.
     private var position = 0.0
-    private var velocity = 0.0
     private var updateTime: TimeInterval = 0
     /// When the reading last changed (or the tracker started), as observed.
     private var lastChangeTime: TimeInterval = 0
     private var lastObserveTime: TimeInterval = 0
-    /// The latest interval between two reads, capped at `maxReadInterval`.
+    /// The interval between the two reads around the last change, capped at `maxReadInterval`.
     private var readInterval: TimeInterval = 0
+    /// The time between the last two changes of the reading; 0 until there have been two.
+    private var changeInterval: TimeInterval = 0
     /// The previous boundary measurement and its time, for the two-point velocity start.
     private var lastBoundary = 0.0
     private var lastBoundaryTime: TimeInterval = 0
@@ -65,6 +75,7 @@ public struct LidAngleEstimator {
     /// `blendDuration`.
     private var blendOffset = 0.0
     private var blendStart: TimeInterval = 0
+    private var blendLength: TimeInterval = blendDuration
 
     public init() {}
 
@@ -85,7 +96,6 @@ public struct LidAngleEstimator {
         }
         let interval = min(t - lastObserveTime, Self.maxReadInterval)
         guard angle != old else {
-            readInterval = interval
             lastObserveTime = t
             return
         }
@@ -97,15 +107,19 @@ public struct LidAngleEstimator {
         // The edge of the new reading's window on the side the lid came from.
         let boundary = angle - 0.5 * direction
         let sinceChange = t - lastChangeTime
+        let revertDelay = self.revertDelay
+        // Where the shown estimate continues from: the window jump brings it at least up to the
+        // boundary, and placing at the boundary must not pull it back behind where it is shown.
+        let placed = (shown - boundary) * direction > 0 ? shown : boundary
 
-        if changes == 0 || sinceChange > Self.restartAfter || direction != lastDirection {
-            position = boundary
+        if changes == 0 || sinceChange > max(Self.restartAfter, 2 * revertDelay) || direction != lastDirection {
+            position = placed
             velocity = 0
             changes = 1
-        } else if changes == 1 || sinceChange > Self.revertAfter {
+        } else if changes == 1 || sinceChange > revertDelay {
             let dt = crossingTime - lastBoundaryTime
             velocity = dt > 0 ? Self.clampSpeed((boundary - lastBoundary) / dt) : 0
-            position = boundary
+            position = placed
             changes = 2
         } else {
             let predicted = filterPosition(at: crossingTime)
@@ -120,13 +134,16 @@ public struct LidAngleEstimator {
         updateTime = crossingTime
         reading = angle
         readInterval = interval
+        changeInterval = changes >= 2 ? sinceChange : 0
         lastChangeTime = t
         lastObserveTime = t
         lastBoundary = boundary
         lastBoundaryTime = crossingTime
         lastDirection = direction
-        blendOffset = shown - filterPosition(at: t)
+        blendOffset = placed - filterPosition(at: t)
         blendStart = t
+        // Smoothstep's steepest slope is 1.5 / length; keep the blend's speed under 0.75 x |v|.
+        blendLength = velocity == 0 ? Self.blendDuration : max(Self.blendDuration, 2 * abs(blendOffset) / abs(velocity))
     }
 
     /// The estimated angle at presentation time `t`, or nil before the first reading.
@@ -135,18 +152,25 @@ public struct LidAngleEstimator {
         guard t.isFinite else { return r }
         var e = filterPosition(at: t)
         if blendOffset != 0 {
-            e += blendOffset * (1 - Self.smoothstep((t - blendStart) / Self.blendDuration))
+            e += blendOffset * (1 - Self.smoothstep((t - blendStart) / blendLength))
         }
         let travel = abs(velocity) * readInterval
         let low = r - 0.5 - (velocity < 0 ? travel : 0)
         let high = r + 0.5 + (velocity > 0 ? travel : 0)
         e = min(high, max(low, e))
         let idle = t - lastChangeTime
-        if idle > Self.revertAfter {
-            let w = Self.smoothstep((idle - Self.revertAfter) / Self.revertDuration)
+        let delay = revertDelay
+        if idle > delay {
+            let w = Self.smoothstep((idle - delay) / Self.revertDuration)
             e = w >= 1 ? r : e + (r - e) * w
         }
         return e
+    }
+
+    /// How long without a change before easing back to the raw reading: 0.25 s, or 1.5 x the last
+    /// interval between changes for a slow lid, at most 1.5 s.
+    private var revertDelay: TimeInterval {
+        min(Self.maxRevertAfter, max(Self.revertAfter, 1.5 * changeInterval))
     }
 
     /// The alpha-beta filter's own track, before blending and the window clamp.

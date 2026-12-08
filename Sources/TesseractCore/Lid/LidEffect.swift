@@ -87,6 +87,8 @@ public enum LidEffect: Int, CaseIterable, Codable {
         self = LidEffect(name: legacy.rawValue) ?? .duo
     }
 
+    /// Throws for an unknown name or a non-string value. `LidSettings` decodes it with `try?`, so
+    /// an unknown name there falls back to the legacy preset fields and then to `.duo`.
     public init(from decoder: Decoder) throws {
         let name = try decoder.singleValueContainer().decode(String.self)
         guard let effect = LidEffect(name: name) else {

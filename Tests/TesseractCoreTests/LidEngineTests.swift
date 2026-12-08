@@ -147,6 +147,19 @@ final class LidRestingReferenceTests: XCTestCase {
         XCTAssertNil(r.restingAngle)
     }
 
+    func testNilReadingClearsTheRestReference() {
+        var e = LidEngine()
+        let s = LidSettings()
+        for i in 0...21 { _ = e.observe(angle: 132, at: Double(i) * 0.1, settings: s) }
+        XCTAssertEqual(e.restingReference.restingAngle, 132)
+        _ = e.observe(angle: nil, at: 2.2, settings: s)
+        XCTAssertNil(e.restingReference.restingAngle)
+        // Back to the threshold start until the lid rests again.
+        let f = e.observe(angle: 130, at: 2.3, settings: s)
+        XCTAssertEqual(f.target, 0)
+        XCTAssertEqual(e.progress(angle: 50, settings: s), LidMath.progress(angle: 50, threshold: 100), accuracy: 1e-12)
+    }
+
     func testEngineProgressHelperMatchesTarget() {
         var e = LidEngine()
         let s = LidSettings()
