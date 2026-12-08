@@ -187,7 +187,9 @@ Only the **built-in screen** is animated. External screens are never touched.
 To fold your windows away too, Tesseract needs a live picture of the built-in screen, and macOS
 only allows that with the **Screen Recording** permission. Tesseract asks for it only when you
 pick **Whole desktop**, never before. The picture stays in memory, is never saved or sent
-anywhere, and is only taken while the lid is moving.
+anywhere, and is only taken while the effect is showing: from when the lid moves below the
+**Starts at** angle until the effect has cleared (you opened the lid back past that angle, or
+held it still for the **Clear after holding still** time).
 
 1. Choose **Whole desktop** on the Lid Effects page. macOS shows a permission prompt, and an
    orange banner appears on the page.
@@ -217,6 +219,9 @@ Lid effects need the continuous lid-angle sensor found in newer Apple-silicon Ma
   Macs have no lid. On these, the Lid Effects page explains this instead of showing the
   controls, the menu item is hidden, and nothing runs.
 
+If Tesseract starts while the lid is closed on an external display, it can't check for the
+sensor yet: the Lid Effects page asks you to open the lid, and updates once you do.
+
 **Honest note:** the sensor reading is tested on hardware; the effects are unit-tested and
 demo-tested. Closing a real lid with the effect on, and the whole-desktop mode with Screen
 Recording granted, haven't been checked on a real Mac yet. If something looks wrong, please open
@@ -229,7 +234,7 @@ all at once, never "just in case".
 
 | Permission | v0.2 (this release) | Why it would be needed |
 |---|---|---|
-| Screen Recording | Only if you pick **Whole desktop** lid effects | The whole-desktop effect animates a live picture of the built-in screen while the lid moves. Wallpaper-only lid effects don't need it. See [Whole desktop and Screen Recording](#whole-desktop-and-screen-recording). |
+| Screen Recording | Only if you pick **Whole desktop** lid effects | The whole-desktop effect animates a live picture of the built-in screen while the effect is showing. Wallpaper-only lid effects don't need it. See [Whole desktop and Screen Recording](#whole-desktop-and-screen-recording). |
 | Accessibility | **Not asked** | The volume and brightness HUD (v0.3) listens for the media keys. |
 | Calendars | **Not asked** | Calendar peek in the island (v0.3) shows your next events. |
 | Login item | Only if you turn on **Open at login** | Starts Tesseract when you log in. macOS may show a notice that a login item was added. |
@@ -244,16 +249,17 @@ Lightness is a hard rule here: nothing renders, decodes or polls while it can't 
 | State | CPU | Memory |
 |---|---|---|
 | Paused, lid effects off | **0.0 %** | 21 MB |
-| Paused, lid effects on, lid still | **≈ 0.3 %** (0.2–0.3 %) | 21 MB |
+| Paused, lid effects on, lid open and at rest | **≈ 0.3 %** (0.2–0.3 %) | 21 MB |
 | Playing, lid effects off | **≈ 2.7 %** (1.9–3.0 %) | 22 MB |
-| Playing, lid effects on, lid still | **≈ 2.9 %** (2.3–3.3 %) | 22 MB |
+| Playing, lid effects on, lid open and at rest | **≈ 2.9 %** (2.3–3.3 %) | 22 MB |
 | Covered by windows or a full-screen app | **≈ 0 %** for the wallpaper | unchanged |
 
-Lid effects cost about **0.2–0.3 % CPU** while the lid is still: the sensor is read 4 times a
-second, and no picture is drawn or captured. While the lid moves, it's read 60 times a second
-and the effect is drawn. Only the polling drops back to 4 times a second after 1.5 s without
-movement; the effect stays on screen (and Whole desktop keeps capturing) until the "clear after
-holding still" time has passed. With lid effects off, or with the lid closed on an external
+Lid effects cost about **0.2–0.3 % CPU** at rest (the lid open above the **Starts at** angle,
+or the effect cleared): the sensor is read 4 times a second, and no picture is drawn or
+captured. While the lid moves, it's read 60 times a second and the effect is drawn. Only the
+polling drops back to 4 times a second after 1.5 s without movement: if you hold the lid still
+below the **Starts at** angle, the effect stays on screen (and Whole desktop keeps capturing)
+until the "clear after holding still" time has passed. With lid effects off, or with the lid closed on an external
 display, nothing reads the sensor at all.
 
 <sub>Measured for v0.2 on a MacBook Air M3, macOS 27.2, with an external 1080p display attached,
@@ -269,8 +275,8 @@ How it stays this light:
 - Pausing is event-driven (window occlusion, sleep, lock and power notifications), with no
   polling loops.
 - Lid effects read the sensor 4 times a second while the lid is still and 60 times a second
-  only while it moves. Whole-desktop capture runs only while the lid is moving and stops once
-  the screen is clear. A sensor that stops answering is retried once every 5 seconds.
+  only while it moves. Whole-desktop capture runs only while the effect is showing, from when
+  the lid moves below the **Starts at** angle until the effect has cleared. A sensor that stops answering is retried once every 5 seconds.
 - The live CPU and memory readout on the Advanced page samples once a second, and only while
   that page is open.
 
