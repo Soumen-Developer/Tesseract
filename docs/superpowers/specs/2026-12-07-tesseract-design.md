@@ -229,10 +229,23 @@ Lid modes: the owner asked for **both** wallpaper-only and full-desktop, chosen 
   - Progress is evaluated at each frame's presentation time from a continuous angle estimate (the whole-degree readings are de-quantized using their timing).
   - The separate 60 Hz timer is removed. Blur strength becomes continuous.
   - Targets: velocity variation < 0.15, main thread blocked < 5 %, and ≤ 4 ms GPU per effect at 60 Hz on the M3 Air.
-- **Owner decision, Duo corrected:**
-  - The screen stays in place: no tilt, no slide.
-  - Closing the lid **zooms out**, shrinking the desktop **toward the hinge** (bottom centre) while it softens and dims.
-  - Opening zooms back in exactly. This applies to both modes.
+- **Owner decision, Duo (second correction, 2026-12-08): match Mac Duo's Duo.**
+  - The owner reviewed Mac Duo's Duo and asked for that behaviour.
+  - Port its Duo mapping (MIT, credited in `ATTRIBUTION.md` and in a header comment).
+  - **Hinge-anchored, height-dependent expansion:**
+    - `expansion = 1 + p·(0.12 + mix(0.30, 0.66, perspective)·height)`, where `height = 1 − uv.y` (top-left UV) and `perspective` defaults to 0.5.
+    - Sample at `(0.5 + (x − 0.5)/expansion, 1 − height/expansion)`.
+    - The bottom (hinge) barely changes and the top stretches most, cancelling the physical lid's perspective, so the UI appears to stay in place.
+  - **Blur:** grows with height (`spread = 0.12 + 0.88·height^1.15`) and is sampled from a mip pyramid by LOD.
+  - **Edges:** feathered dark edges (top widest, bottom thinnest).
+  - **Shading:** `1 − 0.12·p²·height`.
+  - **Disappear:** `1 − smoothstep(0.86, 1, p)`.
+  - It depends only on `p`, so opening reverses it exactly.
+  - This supersedes the earlier same-day "zoom out toward the hinge" definition.
+- **Owner-driven change, start point:**
+  - Progress is measured from the **lid's resting angle** (the last still angle, capped at 140°), with span `max(20°, rest − 5°)` and smoothstep easing, as Mac Duo does.
+  - The effect therefore starts as soon as the lid begins closing.
+  - A "Fixed starting angle" option keeps the old threshold slider for those who want it; it is off by default.
 - **Owner decision, effects:** these 12 are added to Duo, Fade, Tilt and Iris, for 16 in total:
   - Warp, Hologram, Blinds, Event Horizon
   - Tesseract Fold, Glass Plane, Matrix Rain, Pixel Dissolve

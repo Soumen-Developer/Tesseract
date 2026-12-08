@@ -36,10 +36,16 @@
   - The video output is attached only during a session.
   - Polling stays at 0, 4 or 60 Hz, with the existing backoff.
 - **Smoothness acceptance** (measured with `--lid-perf`, Task 8): velocity CV < 0.15 while moving, main thread blocked < 5 %, ≥ 99 % of frames evenly spaced, and ≤ 4 ms GPU per effect at 60 Hz on the M3 Air, in both modes.
-- **Duo:**
-  - No rotation or translation of the screen. Scale `s = 1 − 0.55·p`, anchored at the hinge: bottom centre, top-left UV (0.5, 1.0).
-  - Blur sigma `8·p` (continuous), darkening `1 − 0.5·p`, area outside the shrunk image black.
-  - The effect is exactly reversible: it depends only on `p`.
+- **Duo: a port of Mac Duo's Duo (MIT), exactly as in the spec addendum's second correction.**
+  - The mapping: `expansion = 1 + p·(0.12 + mix(0.30, 0.66, 0.5)·height)`.
+  - Height-weighted blur from a mip pyramid; feathered edges with top width `p·(0.075 + 0.15·soft) + 1.5·σ`, side width `(p·(0.055 + 0.12·soft) + 1.5·σ)·h/w` and bottom width `p·(0.012 + 0.025·soft) + 0.5·σ`.
+  - Shade `1 − 0.12·p²·height`; disappear `1 − smoothstep(0.86, 1, p)`.
+  - Credit Mac Duo's MIT notice in `ATTRIBUTION.md` and in a header comment on the ported function.
+- **Progress reference:**
+  - Default: the resting angle (the last angle the lid held still, capped at 140°), with span `max(20, rest − 5)` and smoothstep easing.
+  - Optional: a fixed threshold (the existing 60–140° slider), shown only when "Fixed starting angle" is on.
+  - New field `LidSettings.useFixedStart: Bool = false`, decoded tolerantly.
+- **Blur:** use a mip pyramid (blit `generateMipmaps` on a downscaled copy) with LOD sampling for every blurred effect; it is cheaper than MPS and allows height-dependent blur. Use MPS only if an effect needs it.
 - **Effect index contract:** do not renumber the existing values; new effects are appended.
 
   | Effect | Index |
@@ -119,6 +125,7 @@ Tests/LidTests/            controller, clock, renderer (Metal-guarded) tests
 - Test: `LidAngleEstimatorTests.swift`, `LidEffectTests.swift`, `SettingsTests.swift`
 
 **Interfaces:**
+- Produces: `public struct LidRestingReference` (the last still angle, capped at 140, which updates when `LidStillness` reports still above the current progress). Also `LidMath.restProgress(angle:rest:) = smoothstep(clamp((rest − angle)/max(20, rest − 5), 0, 1))`, with tests: `testRestingReferenceStartsImmediately` (rest 132, angle 130 gives progress > 0) and `testFixedStartStillWorks`.
 - Produces: `public struct LidAngleEstimator`.
   - `mutating func observe(_ angle: Double, at t: TimeInterval)`
   - `func estimate(at t: TimeInterval) -> Double?`
@@ -184,7 +191,7 @@ Tests/LidTests/            controller, clock, renderer (Metal-guarded) tests
     - Blur uses `MPSImageGaussianBlur`, with continuous sigma `8·p` via a small LRU cache keyed by sigma rounded to 0.1, or recreated per session if allocation is cheap. Measure it, and record the choice.
     - Sources larger than 1600 px on the long side are downscaled with `MPSImageBilinearScale` into a session-allocated intermediate before blur or multi-pass effects.
   - **Shaders:** common helpers (hash, value noise, luminance, perspective sample) plus `duo`, `fade`, `iris` and `tilt`.
-    - `duo`: exactly as in Global Constraints.
+    - `duo`: the Mac Duo port, exactly as in Global Constraints.
     - `fade`: mix toward black by `p`.
     - `iris`: per the ruling, with a 1.5 px soft edge.
     - `tilt`: a perspective lean back about the hinge by `75·p°` (an inverse-projected UV), darkening `0.3·p`, black outside.
@@ -194,7 +201,7 @@ Tests/LidTests/            controller, clock, renderer (Metal-guarded) tests
   - `testUniformLayoutMatchesShader()`
   - `testAllPipelinesBuild()`: every implemented effect compiles. In this task, duo/fade/iris/tilt build, and effects not yet implemented fall back to fade (logged).
   - `testEveryEffectIsIdentityAtZero()`: for the implemented effects, render a 64×64 gradient source at p = 0, and the output equals the source within 1/255.
-  - `testDuoShrinksTowardHinge()`: at p = 1 the top row is black, and the pixel at bottom-centre equals the source's bottom-centre pixel after darkening.
+  - `testDuoKeepsHingeAndStretchesTop()`: at p = 0.5, sample the bottom-centre pixel. It equals the source within a 2 % position shift. The top-centre pixel samples the source at `1 − 1/expansion(top)` within one pixel.
   - `testClockStopsOnEnd()`: a fake clock, begin then end; no ticks after the completion fires.
 - [ ] **Step 2:** Run the tests. They should FAIL.
 - [ ] **Step 3:** Implement.
