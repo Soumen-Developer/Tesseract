@@ -13,7 +13,7 @@ below. Thank you to their authors.
 
 | Project | Author | Licence | How Tesseract uses it | Stage |
 |---|---|---|---|---|
-| [Mac Duo](https://github.com/DhananjayBhosale/MacDuo) | Dhananjay Bhosale | MIT | **Reference for the shipped lid effects** (v0.2): the approach of capturing the screen and animating it as the lid closes, a progress curve driven by the lid angle, clearing the screen once the lid holds still (with hysteresis so slow motion doesn't count as still), and a Metal shader compiled at runtime. Tesseract's effects (`Sources/Lid/`, `Sources/TesseractCore/Lid/`, the wallpaper lid layer) and its shader (`Sources/Lid/FoldShader.swift`) are written fresh. **Ported (stage 2.1):** `Sources/TesseractCore/Lid/LidRestingReference.swift` (`LidRestingReference` and `LidMath.restProgress`) adapts `LidMotionReference.swift` and the span rule of `FoldVisualState.at(angle:reference:)` in `FoldVisualAnimation.swift`: the effect starts from the angle the lid last rested at. | 2 (lid effects, shipped) |
+| [Mac Duo](https://github.com/DhananjayBhosale/MacDuo) | Dhananjay Bhosale | MIT | **Reference for the shipped lid effects** (v0.2): the approach of capturing the screen and animating it as the lid closes, a progress curve driven by the lid angle, clearing the screen once the lid holds still (with hysteresis so slow motion doesn't count as still), and a Metal shader compiled at runtime. Tesseract's effects (`Sources/Lid/`, `Sources/TesseractCore/Lid/`, the wallpaper lid layer) and its other shaders (Fade, Iris, Tilt in `Sources/LidRender/LidShaders.swift`) are written fresh. **Ported (stage 2.1):** `Sources/TesseractCore/Lid/LidRestingReference.swift` (`LidRestingReference` and `LidMath.restProgress`) adapts `LidMotionReference.swift` and the span rule of `FoldVisualState.at(angle:reference:)` in `FoldVisualAnimation.swift`: the effect starts from the angle the lid last rested at. `Sources/LidRender/LidShaders.swift` ports Mac Duo's Duo effect (the default branch of `foldEffectPixel` in `Shader.swift`: the hinge-anchored expansion, the height-weighted pyramid blur, the feathered edges, the shade and the disappear term), its `foldSample` helper and its `foldDownsample` kernel, with Perspective fixed at 0.5 and Shadow at 1; `LidRenderScratch` in `Sources/LidRender/LidRenderer.swift` follows the blur-pyramid approach of Mac Duo's `Renderer.prepareBlur` (written for Tesseract, no code copied). | 2 (lid effects, shipped) |
 | [LidAngleSensor](https://github.com/samhenrigold/LidAngleSensor) | Sam Henri Gold | Apache-2.0 | **Reference for the shipped sensor reader** (v0.2): his documentation of the MacBook lid-angle HID sensor (usage page `0x20`, usage `0x8A`, feature report 1, the angle as a little-endian value in bytes 1–2). `LidSensor` (`Sources/Lid/LidSensor.swift`) and `LidMath.decodeReport` are written for Tesseract from that documented layout; no code was copied. | 2 (lid effects, shipped) |
 | [Atoll](https://github.com/Ebullioscopic/Atoll) | Ebullioscopic | GPL-3.0 | Reference for the notch island: window placement, states and activities. Pieces may be borrowed, with credit. | 3 (notch island, planned) |
 | [DynamicNotch](https://github.com/jackson-storm/DynamicNotch) | jackson-storm | GPL-3.0 | Reference for the notch island's shape and animation. Pieces may be borrowed, with credit. | 3 (notch island, planned) |
@@ -30,8 +30,8 @@ below. Thank you to their authors.
 
 ## Also built with
 
-Apple's Swift, SwiftUI, AppKit, AVFoundation, IOKit, ScreenCaptureKit, Metal (with Metal
-Performance Shaders) and SF Symbols. Badges in the README come from
+Apple's Swift, SwiftUI, AppKit, AVFoundation, IOKit, ScreenCaptureKit, Metal, Core Video and
+SF Symbols. Badges in the README come from
 [shields.io](https://shields.io).
 
 ## Adding an entry

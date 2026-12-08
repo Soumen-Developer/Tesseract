@@ -63,7 +63,7 @@ struct DesktopFoldEnvironment {
 }
 
 /// The full-desktop lid effect: a ScreenCaptureKit stream of the built-in display drawn through
-/// `FoldShader` into a click-through overlay window above everything on the built-in screen.
+/// `LidRenderer` (via `FoldViewAdapter`) into a click-through overlay window above everything on the built-in screen.
 ///
 /// Lifecycle: `begin` shows the (still empty, fully transparent) window, then starts the stream
 /// with only that window excluded, so Tesseract's live wallpaper is captured; `update` sets the
@@ -116,7 +116,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
     private var blur = true
     private var progress: Double = 0
 
-    private var renderer: FoldRenderer?
+    private var renderer: FoldViewAdapter?
     private var window: FoldOverlayWindow?
     private var view: MTKView?
     private var capture: DesktopCapturing?
@@ -277,16 +277,16 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
 
     // MARK: - Private
 
-    private static func makeRenderer() throws -> FoldRenderer {
+    private static func makeRenderer() throws -> FoldViewAdapter {
         guard let device = MTLCreateSystemDefaultDevice() else { throw DesktopFoldError.noMetal }
-        return try FoldRenderer(device: device)
+        return try FoldViewAdapter(device: device)
     }
 
     @discardableResult
-    private func showWindow(on screen: NSScreen, renderer: FoldRenderer) -> FoldOverlayWindow {
+    private func showWindow(on screen: NSScreen, renderer: FoldViewAdapter) -> FoldOverlayWindow {
         let window = FoldOverlayWindow(screen: screen)
         let view = MTKView(frame: NSRect(origin: .zero, size: screen.frame.size), device: renderer.device)
-        view.colorPixelFormat = FoldRenderer.pixelFormat
+        view.colorPixelFormat = FoldViewAdapter.pixelFormat
         view.framebufferOnly = true
         view.isPaused = true
         view.enableSetNeedsDisplay = true

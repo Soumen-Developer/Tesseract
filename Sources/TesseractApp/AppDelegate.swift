@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Lid
+import LidRender
 import os
 import ServiceManagement
 import TesseractCore
@@ -14,6 +15,10 @@ import Wallpaper
 /// - `--start-paused`: starts paused for this session only, without saving it (used for resource checks).
 /// - `--render-screenshots <dir>`: draws the settings pages and the first onboarding step into
 ///   `<dir>/<page>.png` with demo data, then quits. Never plays or touches the system wallpaper.
+/// - `--render-lid-frames <effect> <dir> [image]`: renders a built-in test picture (or `image`)
+///   through the lid effect (`duo`, `fade`, `iris`, `tilt`, … by stored name) offscreen at
+///   p = 0, 0.25, 0.5, 0.75 and 0.9 into `<dir>/<effect>-<p>.png`, then quits. Never starts
+///   AppState.
 /// - `--background`: starts without opening Settings (used by the installer, so updates don't pop up
 ///   a window).
 /// - `--lid-diagnostics`: reads the lid-angle sensor for 10 s with lid effects on, printing the
@@ -73,6 +78,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if arguments.contains("--lid-diagnostics") {
             // Before AppState: no wallpaper windows, no status item.
             runLidDiagnostics()
+            return
+        }
+        if let index = arguments.firstIndex(of: "--render-lid-frames") {
+            // Before AppState: no wallpaper windows, no status item, no sensor.
+            renderLidFrames(arguments: Array(arguments.dropFirst(index + 1)))
             return
         }
         if let index = arguments.firstIndex(of: "--render-screenshots") {
@@ -299,6 +309,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // The demo's first output comes on a later tick, so this line still comes first.
         let shown = mode == .fullDesktop ? (desktopPreset ?? .duo).rawValue : preset.rawValue
         emit("lid-demo start preset=\(shown) mode=\(mode.rawValue)")
+    }
+
+    private func renderLidFrames(arguments: [String]) {
+        NSApp.setActivationPolicy(.accessory)
+        let name = arguments.first ?? ""
+        guard let effect = LidEffect(name: name) else {
+            print("render-lid-frames: unknown effect '\(name)'; one of: \(LidEffect.allCases.map(\.name).joined(separator: ", "))")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+        let path = arguments.count > 1 ? arguments[1] : "lid-frames"
+        let dir = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        do {
+            let image = arguments.count > 2 && !arguments[2].hasPrefix("--")
+                ? URL(fileURLWithPath: (arguments[2] as NSString).expandingTildeInPath) : nil
+            for url in try LidFrameDump.write(effect: effect, to: dir, image: image) { print(url.path) }
+        } catch {
+            print("render-lid-frames: \(error)")
+        }
+        fflush(stdout)
+        NSApp.terminate(nil)
     }
 
     private func runLidDiagnostics() {

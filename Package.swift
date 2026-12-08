@@ -13,18 +13,23 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
-            name: "Wallpaper",
+            name: "LidRender",
             dependencies: ["TesseractCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
+            name: "Wallpaper",
+            dependencies: ["TesseractCore", "LidRender"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
             name: "Lid",
-            dependencies: ["TesseractCore"],
+            dependencies: ["TesseractCore", "LidRender"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(
             name: "TesseractApp",
-            dependencies: ["TesseractCore", "Wallpaper", "Lid"],
+            dependencies: ["TesseractCore", "LidRender", "Wallpaper", "Lid"],
             path: "Sources/TesseractApp",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -36,8 +41,14 @@ let package = Package(
         ),
         .testTarget(
             name: "LidTests",
-            dependencies: ["Lid", "TesseractCore"],
+            dependencies: ["Lid", "LidRender", "TesseractCore"],
             path: "Tests/LidTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "LidRenderTests",
+            dependencies: ["LidRender", "TesseractCore"],
+            path: "Tests/LidRenderTests",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

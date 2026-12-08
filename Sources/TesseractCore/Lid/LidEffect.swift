@@ -26,7 +26,7 @@ public enum LidEffectGroup: String, CaseIterable {
 ///
 /// The raw value is the shader's effect index: a contract with the Metal code. Never renumber;
 /// new effects are appended. The Codable form is the stable `name` string, not the index.
-public enum LidEffect: Int, CaseIterable, Codable {
+public enum LidEffect: Int, CaseIterable, Codable, Sendable {
     case duo = 0
     case fade = 1
     case iris = 2

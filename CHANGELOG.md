@@ -7,6 +7,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `--render-lid-frames <effect> <dir> [image]` (development): renders a test picture, or an image
+  file, through a lid effect offscreen at a few progress values and writes PNGs, then quits.
+
+### Changed
+
+- Lid effects draw through a new shared Metal renderer (`LidRender`): one pipeline per effect,
+  a display-linked surface for the coming smooth rendering, and Duo ported from Mac Duo's Duo
+  (MIT): the picture grows from the hinge, so the Dock stays put while upper content drifts up
+  and out, blurring toward the top inside a dark feathered border, then fades to black.
+
 ## [0.2.0] - 2026-12-08
 
 The second release: **lid effects**.

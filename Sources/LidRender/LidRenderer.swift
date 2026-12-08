@@ -1,0 +1,429 @@
+import CoreVideo
+import Foundation
+import Metal
+import os
+import TesseractCore
+
+/// The uniforms as the shader sees them. Layout matches `LidUniforms` in `LidShaders.source`
+/// (four floats, then two float2: 32 bytes).
+public struct LidUniforms: Equatable {
+    public var progress: Float
+    /// Blur softness, 0...1 (0: blur off).
+    public var blur: Float
+    /// Seconds since the session began (drives animated effects).
+    public var time: Float
+    public var pad: Float = 0
+    /// Output size in pixels.
+    public var resolution: SIMD2<Float>
+    /// Source size in pixels.
+    public var sourceSize: SIMD2<Float>
+
+    public init(progress: Float, blur: Float, time: Float, resolution: SIMD2<Float>, sourceSize: SIMD2<Float>) {
+        self.progress = progress
+        self.blur = blur
+        self.time = time
+        self.resolution = resolution
+        self.sourceSize = sourceSize
+    }
+}
+
+public enum LidRenderError: Error, CustomStringConvertible {
+    case noMetal
+    case shader(String)
+    case encode
+
+    public var description: String {
+        switch self {
+        case .noMetal: return "Metal isn't available"
+        case .shader(let message): return "the lid effect shader failed to build: \(message)"
+        case .encode: return "the lid effect couldn't be drawn"
+        }
+    }
+}
+
+/// Owns the compiled effect library: one render pipeline per effect (specialised with the
+/// function constant `effectIndex`) plus the pyramid downsample kernel, and encodes one frame.
+///
+/// - `warmUp()` compiles everything on a background task (Metal's asynchronous compile), so the
+///   first session finds it ready; `prepare()` waits for it, `prepareNow()` builds synchronously.
+/// - Effects not implemented yet use the fade pipeline (logged once each).
+/// - **Blur** comes from a mip pyramid, as in Mac Duo: the source is downscaled to at most
+///   `maxPyramidDimension` px on the long side (a blit copy when it is already small enough),
+///   each level halves the previous with Mac Duo's binomial kernel (see `LidRenderScratch` for
+///   why not `generateMipmaps`), and the shader samples a continuous LOD. The pyramid is rebuilt only when the source frame changed and only for
+///   effects that read it (`usesPyramid`). It lives in a `LidRenderScratch` owned by the caller.
+///
+/// Thread-safe: the pipelines are behind a lock, and `encode` may run on any thread (each caller
+/// brings its own scratch).
+public final class LidRenderer: @unchecked Sendable {
+    public static let pixelFormat: MTLPixelFormat = .bgra8Unorm
+    /// The effects with their own shader; the rest fall back to fade.
+    public static let implementedEffects: Set<LidEffect> = [.duo, .fade, .iris, .tilt]
+    /// The pyramid's level 0 is at most this many pixels on its long side.
+    public static let maxPyramidDimension = 1600
+    /// Pyramid levels, as in Mac Duo (1600 px down to about 6 px).
+    public static let pyramidLevels = 9
+    /// The blur softness used when blur is on: Mac Duo's default Softness.
+    public static let blurSoftness: Float = 0.65
+
+    public let device: MTLDevice
+    public let queue: MTLCommandQueue
+
+    private struct PipelineKey: Hashable {
+        var effect: LidEffect
+        var format: UInt
+    }
+
+    private let lock = NSLock()
+    private var library: MTLLibrary?
+    private var pipelines: [PipelineKey: MTLRenderPipelineState] = [:]
+    private var downsample: MTLComputePipelineState?
+    private var warmUpTask: Task<Void, Never>?
+    private var loggedFallbacks: Set<LidEffect> = []
+
+    static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
+
+    public init(device: MTLDevice) throws {
+        guard let queue = device.makeCommandQueue() else { throw LidRenderError.noMetal }
+        queue.label = "Tesseract lid"
+        self.device = device
+        self.queue = queue
+    }
+
+    /// The effect whose shader draws `effect`: itself, or fade until it is implemented.
+    public static func shaderEffect(for effect: LidEffect) -> LidEffect {
+        implementedEffects.contains(effect) ? effect : .fade
+    }
+
+    /// Whether `effect` samples the blur pyramid (with this softness).
+    public static func usesPyramid(_ effect: LidEffect, blur: Float) -> Bool {
+        switch shaderEffect(for: effect) {
+        case .duo: return blur > 0
+        case .tilt: return true
+        default: return false
+        }
+    }
+
+    // MARK: - Compiling
+
+    /// Every implemented effect's pipeline (for `pixelFormat`) and the downsample kernel.
+    public var isPrepared: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return downsample != nil && Self.implementedEffects.allSatisfy {
+            pipelines[PipelineKey(effect: $0, format: Self.pixelFormat.rawValue)] != nil
+        }
+    }
+
+    /// Compiles the library and builds every pipeline on a background task. Does nothing if
+    /// everything is built or a warm-up is running.
+    public func warmUp() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard warmUpTask == nil, downsample == nil else { return }
+        let device = self.device
+        warmUpTask = Task.detached(priority: .utility) { [weak self] in
+            do {
+                let library = try await device.makeLibrary(source: LidShaders.source, options: nil)
+                var built: [PipelineKey: MTLRenderPipelineState] = [:]
+                for effect in Self.implementedEffects {
+                    let descriptor = try await Self.pipelineDescriptor(library, effect: effect, format: Self.pixelFormat)
+                    built[PipelineKey(effect: effect, format: Self.pixelFormat.rawValue)] =
+                        try await device.makeRenderPipelineState(descriptor: descriptor)
+                }
+                guard let function = library.makeFunction(name: LidShaders.downsampleFunction) else {
+                    throw LidRenderError.shader("no \(LidShaders.downsampleFunction)")
+                }
+                let kernel = try await device.makeComputePipelineState(function: function)
+                self?.install(library: library, pipelines: built, downsample: kernel)
+            } catch {
+                Self.log.error("lid shader warm-up failed: \(String(describing: error), privacy: .public)")
+            }
+            self?.finishWarmUp()
+        }
+    }
+
+    /// Waits for a running warm-up, then builds whatever is still missing synchronously.
+    public func prepare() async throws {
+        if let task = runningWarmUp() { await task.value }
+        try prepareNow()
+    }
+
+    private func runningWarmUp() -> Task<Void, Never>? {
+        lock.lock()
+        defer { lock.unlock() }
+        return warmUpTask
+    }
+
+    /// Builds the library, the implemented effects' pipelines and the kernel synchronously, if
+    /// not built yet. The compile runs outside the lock.
+    public func prepareNow() throws {
+        if isPrepared { return }
+        do {
+            lock.lock()
+            let existing = library
+            lock.unlock()
+            let library = try existing ?? device.makeLibrary(source: LidShaders.source, options: nil)
+            var built: [PipelineKey: MTLRenderPipelineState] = [:]
+            for effect in Self.implementedEffects {
+                let function = try library.makeFunction(name: LidShaders.fragmentFunction,
+                                                        constantValues: Self.constants(effect))
+                let descriptor = Self.pipelineDescriptor(library, fragment: function, format: Self.pixelFormat)
+                built[PipelineKey(effect: effect, format: Self.pixelFormat.rawValue)] =
+                    try device.makeRenderPipelineState(descriptor: descriptor)
+            }
+            guard let function = library.makeFunction(name: LidShaders.downsampleFunction) else {
+                throw LidRenderError.shader("no \(LidShaders.downsampleFunction)")
+            }
+            let kernel = try device.makeComputePipelineState(function: function)
+            install(library: library, pipelines: built, downsample: kernel)
+        } catch let error as LidRenderError {
+            throw error
+        } catch {
+            throw LidRenderError.shader(String(describing: error))
+        }
+    }
+
+    /// The pipeline that draws `effect` into `pixelFormat` targets (fade's for unimplemented
+    /// effects). Pipelines for other formats than `pixelFormat` (offscreen tests) are built on
+    /// first use. Nil until the library is compiled.
+    public func pipelineState(for effect: LidEffect, pixelFormat: MTLPixelFormat) -> MTLRenderPipelineState? {
+        let shaderEffect = Self.shaderEffect(for: effect)
+        let key = PipelineKey(effect: shaderEffect, format: pixelFormat.rawValue)
+        lock.lock()
+        if shaderEffect != effect, !loggedFallbacks.contains(effect) {
+            loggedFallbacks.insert(effect)
+            Self.log.log("lid effect \(effect.name, privacy: .public) isn't implemented yet; drawing fade")
+        }
+        if let pipeline = pipelines[key] {
+            lock.unlock()
+            return pipeline
+        }
+        let library = self.library
+        lock.unlock()
+        guard let library,
+              let function = try? library.makeFunction(name: LidShaders.fragmentFunction,
+                                                       constantValues: Self.constants(shaderEffect)),
+              let pipeline = try? device.makeRenderPipelineState(
+                descriptor: Self.pipelineDescriptor(library, fragment: function, format: pixelFormat)) else {
+            return nil
+        }
+        lock.lock()
+        pipelines[key] = pipeline
+        lock.unlock()
+        return pipeline
+    }
+
+    private func install(library: MTLLibrary, pipelines built: [PipelineKey: MTLRenderPipelineState],
+                         downsample kernel: MTLComputePipelineState) {
+        lock.lock()
+        if self.library == nil { self.library = library }
+        for (key, pipeline) in built where pipelines[key] == nil { pipelines[key] = pipeline }
+        if downsample == nil { downsample = kernel }
+        lock.unlock()
+    }
+
+    private func finishWarmUp() {
+        lock.lock()
+        warmUpTask = nil
+        lock.unlock()
+    }
+
+    private static func constants(_ effect: LidEffect) -> MTLFunctionConstantValues {
+        let values = MTLFunctionConstantValues()
+        var index = UInt32(effect.rawValue)
+        values.setConstantValue(&index, type: .uint, index: LidShaders.effectIndexConstant)
+        return values
+    }
+
+    private static func pipelineDescriptor(_ library: MTLLibrary, effect: LidEffect,
+                                           format: MTLPixelFormat) async throws -> MTLRenderPipelineDescriptor {
+        let function = try await library.makeFunction(name: LidShaders.fragmentFunction, constantValues: constants(effect))
+        return pipelineDescriptor(library, fragment: function, format: format)
+    }
+
+    private static func pipelineDescriptor(_ library: MTLLibrary, fragment: MTLFunction,
+                                           format: MTLPixelFormat) -> MTLRenderPipelineDescriptor {
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.label = "Tesseract lid"
+        descriptor.vertexFunction = library.makeFunction(name: LidShaders.vertexFunction)
+        descriptor.fragmentFunction = fragment
+        descriptor.colorAttachments[0].pixelFormat = format
+        return descriptor
+    }
+
+    // MARK: - Drawing
+
+    /// Encodes one frame of `effect` from `source` into `target` (a full overwrite). Builds the
+    /// blur pyramid first when the effect reads it and the source changed (or it has none yet).
+    /// Returns false, encoding nothing, when the pipeline isn't built.
+    @discardableResult
+    public func encode(into commandBuffer: MTLCommandBuffer, source: MTLTexture, sourceChanged: Bool,
+                       target: MTLTexture, effect: LidEffect, uniforms: LidUniforms,
+                       scratch: LidRenderScratch) -> Bool {
+        guard let pipeline = pipelineState(for: effect, pixelFormat: target.pixelFormat) else { return false }
+        if sourceChanged { scratch.markStale() }
+        var pyramid = source
+        if uniforms.progress > 0, uniforms.progress < 1, Self.usesPyramid(effect, blur: uniforms.blur) {
+            lock.lock()
+            let kernel = downsample
+            lock.unlock()
+            if let kernel, let built = scratch.pyramid(for: source, commandBuffer: commandBuffer, device: device,
+                                                       downsample: kernel) {
+                pyramid = built
+            }
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        var shaderUniforms = uniforms
+        encoder.label = "Tesseract lid \(effect.name)"
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentTexture(source, index: 0)
+        encoder.setFragmentTexture(pyramid, index: 1)
+        encoder.setFragmentBytes(&shaderUniforms, length: MemoryLayout<LidUniforms>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        return true
+    }
+
+    /// Renders one frame offscreen and waits for it (tests, `--render-lid-frames`). The result is
+    /// CPU-readable. `blur` uses `blurSoftness`.
+    public func renderOffscreen(source: MTLTexture, effect: LidEffect, progress: Double, blur: Bool,
+                                time: Float = 0, width: Int, height: Int,
+                                pixelFormat: MTLPixelFormat = LidRenderer.pixelFormat) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat, width: width,
+                                                                  height: height, mipmapped: false)
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        guard let target = device.makeTexture(descriptor: descriptor),
+              let commandBuffer = queue.makeCommandBuffer() else { throw LidRenderError.encode }
+        let uniforms = LidUniforms(progress: Float(min(max(progress, 0), 1)), blur: blur ? Self.blurSoftness : 0,
+                                   time: time, resolution: SIMD2(Float(width), Float(height)),
+                                   sourceSize: SIMD2(Float(source.width), Float(source.height)))
+        guard encode(into: commandBuffer, source: source, sourceChanged: true, target: target, effect: effect,
+                     uniforms: uniforms, scratch: LidRenderScratch()) else { throw LidRenderError.encode }
+        if target.storageMode == .managed, let blit = commandBuffer.makeBlitCommandEncoder() {
+            blit.synchronize(resource: target)
+            blit.endEncoding()
+        }
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        if let error = commandBuffer.error { throw LidRenderError.shader(String(describing: error)) }
+        return target
+    }
+
+    // MARK: - Reflection (tests)
+
+    /// The fragment stage's `LidUniforms` members and their offsets, as the compiler laid them out.
+    func reflectedUniformMembers() throws -> [String: Int] {
+        guard let type = try reflectedUniformType() else { return [:] }
+        return Dictionary(uniqueKeysWithValues: type.members.map { ($0.name, $0.offset) })
+    }
+
+    func reflectedUniformSize() throws -> Int {
+        try reflectedUniformBinding()?.bufferDataSize ?? 0
+    }
+
+    private func reflectedUniformType() throws -> MTLStructType? {
+        try reflectedUniformBinding()?.bufferStructType
+    }
+
+    private func reflectedUniformBinding() throws -> MTLBufferBinding? {
+        try prepareNow()
+        lock.lock()
+        let library = self.library
+        lock.unlock()
+        guard let library else { return nil }
+        let function = try library.makeFunction(name: LidShaders.fragmentFunction, constantValues: Self.constants(.duo))
+        var reflection: MTLRenderPipelineReflection?
+        _ = try device.makeRenderPipelineState(
+            descriptor: Self.pipelineDescriptor(library, fragment: function, format: Self.pixelFormat),
+            options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+        return reflection?.fragmentBindings.compactMap { $0 as? MTLBufferBinding }.first { $0.index == 0 }
+    }
+}
+
+/// Per-caller GPU scratch: the blur pyramid. Not thread-safe; one per surface (or per offscreen
+/// render). `release()` drops it.
+///
+/// The pyramid follows Mac Duo's `prepareBlur`: level 0 is the source (here downscaled to at most
+/// `LidRenderer.maxPyramidDimension` px), and each further level halves the one above with
+/// `lid_downsample`'s binomial filter. Measured against a blit `generateMipmaps` (a 2×2 box), the
+/// box levels show blocky, doubled edges once bilinear sampling magnifies them; the binomial
+/// levels blur smoothly, as in Mac Duo's recording, for a few extra tiny dispatches.
+public final class LidRenderScratch {
+    private var pyramid: MTLTexture?
+    private var levels: [MTLTexture] = []
+    private var stale = true
+
+    public init() {}
+
+    func markStale() { stale = true }
+
+    public func release() {
+        pyramid = nil
+        levels = []
+        stale = true
+    }
+
+    /// The pyramid for `source`, rebuilt (encoded into `commandBuffer`) when stale or resized.
+    func pyramid(for source: MTLTexture, commandBuffer: MTLCommandBuffer, device: MTLDevice,
+                 downsample: MTLComputePipelineState) -> MTLTexture? {
+        let longSide = max(source.width, source.height)
+        let scale = min(1, Double(LidRenderer.maxPyramidDimension) / Double(max(longSide, 1)))
+        let width = max(1, Int((Double(source.width) * scale).rounded()))
+        let height = max(1, Int((Double(source.height) * scale).rounded()))
+        let format = source.pixelFormat
+        if let pyramid, pyramid.width == width, pyramid.height == height, pyramid.pixelFormat == format {
+            if !stale { return pyramid }
+        } else {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width,
+                                                                      height: height, mipmapped: true)
+            descriptor.mipmapLevelCount = min(LidRenderer.pyramidLevels, descriptor.mipmapLevelCount)
+            descriptor.usage = [.shaderRead, .shaderWrite, .pixelFormatView]
+            descriptor.storageMode = .private
+            guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+            texture.label = "Tesseract lid pyramid"
+            var views: [MTLTexture] = []
+            for level in 0..<texture.mipmapLevelCount {
+                guard let view = texture.makeTextureView(pixelFormat: format, textureType: .type2D,
+                                                         levels: level..<(level + 1), slices: 0..<1) else { return nil }
+                views.append(view)
+            }
+            pyramid = texture
+            levels = views
+        }
+        guard let pyramid, let first = levels.first else { return nil }
+        if width == source.width, height == source.height {
+            guard let blit = commandBuffer.makeBlitCommandEncoder() else { return nil }
+            blit.copy(from: source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                      sourceSize: MTLSize(width: width, height: height, depth: 1),
+                      to: pyramid, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+            blit.endEncoding()
+        } else if !encodeDownsample(from: source, to: first, commandBuffer: commandBuffer, kernel: downsample) {
+            return nil
+        }
+        for level in levels.indices.dropFirst() {
+            // One encoder per level orders each write before the next level reads it.
+            guard encodeDownsample(from: levels[level - 1], to: levels[level], commandBuffer: commandBuffer,
+                                   kernel: downsample) else { return nil }
+        }
+        stale = false
+        return pyramid
+    }
+
+    private func encodeDownsample(from source: MTLTexture, to target: MTLTexture, commandBuffer: MTLCommandBuffer,
+                                  kernel: MTLComputePipelineState) -> Bool {
+        guard let compute = commandBuffer.makeComputeCommandEncoder() else { return false }
+        compute.setComputePipelineState(kernel)
+        compute.setTexture(source, index: 0)
+        compute.setTexture(target, index: 1)
+        compute.dispatchThreads(MTLSize(width: target.width, height: target.height, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        compute.endEncoding()
+        return true
+    }
+}
