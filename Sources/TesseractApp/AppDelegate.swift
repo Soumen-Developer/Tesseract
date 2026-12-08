@@ -161,8 +161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         next.target = self
         menu.addItem(next)
 
-        // Hidden on Macs without the lid-angle sensor (see updateMenu).
-        let lid = NSMenuItem(title: "Lid Effects Off", action: #selector(toggleLidEffects), keyEquivalent: "")
+        // Hidden on Macs without the lid-angle sensor; checked while on (see updateMenu).
+        let lid = NSMenuItem(title: "Lid Effects", action: #selector(toggleLidEffects), keyEquivalent: "")
         lid.target = self
         menu.addItem(lid)
 
@@ -199,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         nextItem?.isEnabled = state.settings.wallpaperEnabled && state.library.items.count > 1
         let lidOn = state.settings.lid.enabled
         lidItem?.isHidden = !state.lidSensorAvailable
-        lidItem?.title = lidOn ? "Lid Effects On" : "Lid Effects Off"
+        lidItem?.state = lidOn ? .on : .off
         lidItem?.toolTip = lidOn ? "Click to turn lid effects off." : "Click to turn lid effects on."
     }
 

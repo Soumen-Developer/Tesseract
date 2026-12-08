@@ -203,7 +203,7 @@ struct LidPage: View {
                 ? "Plays the effect for 3 seconds over your built-in screen."
                 : "Until Screen Recording is allowed, this plays the wallpaper effect (\(lid.wallpaperPreset.title)). \(stepAside)"
         }
-        return "Plays on your wallpaper. \(stepAside)"
+        return "Plays on your built-in screen's wallpaper. \(stepAside)"
     }
 
     private var presetColumns: [GridItem] {
