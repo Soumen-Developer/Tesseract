@@ -28,8 +28,9 @@ struct FoldShaderUniforms {
 ///   picture grows from the bottom edge; colour darkened by (1 - 0.5 p).
 /// - 1 fade: colour mixed toward black by p.
 /// - 2 iris: a circle centred at UV (0.5, 0.6) (40 % of the height from the bottom, like the
-///   wallpaper-only iris) with radius (1 - p) x half the diagonal, measured in pixels so it stays a
-///   circle, with a soft edge of about 1.5 px; black outside.
+///   wallpaper-only iris) with radius (1 - p) x the distance from the centre to the farthest
+///   screen corner, measured in pixels so it stays a circle (no corner clips near p = 0), with a
+///   soft edge of about 1.5 px; black outside.
 enum FoldShader {
     static let vertexFunction = "fold_vertex"
     static let fragmentFunction = "fold_fragment"
@@ -79,7 +80,8 @@ enum FoldShader {
         }
         float2 pixel = uv * u.resolution;
         float2 center = float2(0.5, 0.6) * u.resolution;
-        float radius = (1.0 - p) * 0.5 * length(u.resolution);
+        float2 farthestCorner = max(center, u.resolution - center);
+        float radius = (1.0 - p) * length(farthestCorner);
         float inside = 1.0 - smoothstep(radius - 0.75, radius + 0.75, distance(pixel, center));
         float3 color = source.sample(linearSampler, uv).rgb * inside;
         return float4(color, 1.0);

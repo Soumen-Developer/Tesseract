@@ -8,7 +8,9 @@ import TesseractCore
 final class LidDesktopModeTests: XCTestCase {
     private final class FakeOverlay: DesktopFoldOverlayDriving {
         var onFailure: ((Error) -> Void)?
+        var onEnded: (() -> Void)?
         var status: DesktopOverlayStatus = .idle
+        var warmUps = 0
         var beginCalls: [(preset: DesktopLidPreset, blur: Bool)] = []
         var updates: [Double] = []
         var endCalls = 0
@@ -24,6 +26,8 @@ final class LidDesktopModeTests: XCTestCase {
             if let error { throw error }
             events.append("begun")
         }
+
+        func warmUp() { warmUps += 1 }
 
         func update(progress: Double) {
             updates.append(progress)
@@ -174,5 +178,45 @@ final class LidDesktopModeTests: XCTestCase {
         XCTAssertEqual(failures.count, 1)
         XCTAssertTrue(outputs[failedAt...].allSatisfy { $0.mode == .wallpaperOnly })
         XCTAssertEqual(fake.beginCalls.count, 1)
+    }
+
+    func testOverlayEndingItselfIsBegunAgainByTheNextActiveOutput() async throws {
+        let fake = FakeOverlay()
+        let controller = makeController(fake)
+        controller.apply(settings(mode: .fullDesktop), screenCaptureAllowed: true)
+
+        controller.runDemo(duration: 2)
+        try await waitUntil(timeout: 5) { fake.events.contains("begun") && fake.updates.count > 3 }
+        // The overlay ended itself (watchdog or screens asleep) while the lid is still active.
+        fake.onEnded?()
+        try await waitUntil(timeout: 5) { fake.beginCalls.count == 2 }
+        XCTAssertEqual(fake.endCalls, 0, "the controller doesn't end an overlay that ended itself")
+        controller.stop()
+        try await waitUntil(timeout: 5) { fake.endCalls == 1 }
+    }
+
+    func testShaderWarmsUpOnlyWhenTheEffectiveModeIsFullDesktop() throws {
+        try XCTSkipUnless(LidSensor.isAvailable(), "apply only arms lid effects with a sensor present")
+        let fake = FakeOverlay()
+        var created = 0
+        let controller = makeController(fake) { created += 1 }
+        var s = settings(mode: .fullDesktop)
+        s.enabled = true
+
+        controller.apply(s, screenCaptureAllowed: false)
+        XCTAssertEqual(created, 0, "no permission: wallpaper-only, nothing to warm up")
+
+        controller.apply(s, screenCaptureAllowed: true)
+        XCTAssertEqual(fake.warmUps, 1)
+        controller.stop()
+    }
+
+    func testFullDesktopDemoWarmsUp() async throws {
+        let fake = FakeOverlay()
+        let controller = makeController(fake)
+        controller.apply(settings(mode: .wallpaperOnly), screenCaptureAllowed: true)
+        controller.runDemo(duration: 1, mode: .fullDesktop)
+        XCTAssertEqual(fake.warmUps, 1)
+        controller.stop()
     }
 }

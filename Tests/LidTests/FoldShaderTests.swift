@@ -19,7 +19,18 @@ final class FoldShaderTests: XCTestCase {
     func testShaderCompilesAndPipelineBuilds() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         let renderer = try FoldRenderer(device: device)
-        XCTAssertNoThrow(try renderer.prepare())
-        XCTAssertNoThrow(try renderer.prepare(), "a second prepare reuses the pipeline")
+        XCTAssertNoThrow(try renderer.prepareNow())
+        XCTAssertTrue(renderer.isPrepared)
+        XCTAssertNoThrow(try renderer.prepareNow(), "a second prepare reuses the pipeline")
+    }
+
+    func testWarmUpCompilesInTheBackground() async throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try FoldRenderer(device: device)
+        renderer.warmUp()
+        XCTAssertFalse(renderer.isPrepared, "the warm-up doesn't block the caller")
+        try await waitUntil(timeout: 10) { renderer.isPrepared }
+        try await renderer.prepare()
+        XCTAssertTrue(renderer.isPrepared)
     }
 }

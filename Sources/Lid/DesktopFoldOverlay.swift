@@ -31,20 +31,47 @@ public struct DesktopOverlayStatus: Equatable {
 protocol DesktopFoldOverlayDriving: AnyObject {
     /// Called on the main thread when a running overlay fails by itself (the stream stopped).
     var onFailure: ((Error) -> Void)? { get set }
+    /// Called on the main thread when the overlay ended by itself (watchdog or screens asleep),
+    /// after it is fully torn down. The next active output should `begin` again.
+    var onEnded: (() -> Void)? { get set }
     var status: DesktopOverlayStatus { get }
+    /// Compiles the shader in the background so the first `begin` doesn't stall the main thread.
+    func warmUp()
+    /// `preset` and `blur` are read here, once per lid session: a change mid-session applies to
+    /// the next session.
     func begin(preset: DesktopLidPreset, blur: Bool) async throws
     func update(progress: Double)
     func end()
 }
 
+/// What the overlay needs from the outside world, injectable so the state machine can be tested
+/// without Screen Recording permission or a real stream.
+@MainActor
+struct DesktopFoldEnvironment {
+    var screenCaptureAllowed: () -> Bool
+    var builtInScreen: () -> (screen: NSScreen, displayID: CGDirectDisplayID)?
+    /// A capture for one stream, writing into `mailbox` under `generation`.
+    var makeCapture: (_ mailbox: FrameMailbox, _ generation: Int) -> DesktopCapturing
+
+    static var live: DesktopFoldEnvironment {
+        DesktopFoldEnvironment(
+            screenCaptureAllowed: { CGPreflightScreenCaptureAccess() },
+            builtInScreen: { FoldOverlayWindow.builtInScreen() },
+            makeCapture: { DesktopCapture(mailbox: $0, generation: $1) }
+        )
+    }
+}
+
 /// The full-desktop lid effect: a ScreenCaptureKit stream of the built-in display drawn through
 /// `FoldShader` into a click-through overlay window above everything on the built-in screen.
 ///
-/// Lifecycle: `begin` starts the stream and shows the window; `update` sets the progress and
+/// Lifecycle: `begin` shows the (still empty) window, then starts the stream with only that
+/// window excluded, so Tesseract's live wallpaper is captured; `update` sets the progress and
 /// redraws; `end` animates the progress to 0 on the latest frame, then orders the window out,
 /// releases it with the textures, and stops the stream. Nothing exists between `end` and the next
 /// `begin` except the renderer's compiled pipeline. `end` also runs when the screens sleep and
-/// when no `update` arrived for 3 s (a watchdog, so the overlay can never get stuck on screen).
+/// when no `update` arrived for 3 s (a watchdog, so the overlay can never get stuck on screen);
+/// those two report `onEnded` once torn down.
 /// A `begin` during the clear animation reuses the running stream and window; a `begin` while the
 /// previous stream is still stopping waits for it, so there are never two streams.
 @MainActor
@@ -58,9 +85,15 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
     private enum Phase { case idle, starting, running, clearing }
 
     var onFailure: ((Error) -> Void)?
+    var onEnded: (() -> Void)?
 
+    private let environment: DesktopFoldEnvironment
     private var phase = Phase.idle
     private var endRequestedWhileStarting = false
+    /// The stream stopped by itself while `begin` was still starting it; `begin` throws this.
+    private var failureWhileStarting: Error?
+    /// The current end was started by the overlay itself (watchdog, sleep): report `onEnded`.
+    private var endedBySelf = false
     private var preset: DesktopLidPreset = .duo
     private var blur = true
     private var progress: Double = 0
@@ -68,7 +101,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
     private var renderer: FoldRenderer?
     private var window: FoldOverlayWindow?
     private var view: MTKView?
-    private var capture: DesktopCapture?
+    private var capture: DesktopCapturing?
     private var stopTask: Task<Void, Never>?
     private var stopToken = 0
 
@@ -79,7 +112,18 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
     private var lastUpdate: TimeInterval = 0
     private var sleepObserver: NSObjectProtocol?
 
-    init() {}
+    init(environment: DesktopFoldEnvironment) {
+        self.environment = environment
+    }
+
+    convenience init() {
+        self.init(environment: .live)
+    }
+
+    func warmUp() {
+        if renderer == nil { renderer = try? Self.makeRenderer() }
+        renderer?.warmUp()
+    }
 
     var status: DesktopOverlayStatus {
         DesktopOverlayStatus(
@@ -99,6 +143,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         case .clearing:
             // Reuse the stream and window that are still up.
             cancelClear()
+            endedBySelf = false
             phase = .running
             lastUpdate = Self.now()
             startWatchdog()
@@ -109,6 +154,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         }
         phase = .starting
         endRequestedWhileStarting = false
+        failureWhileStarting = nil
         do {
             // Never two streams: wait for the previous one to finish stopping.
             if let stopTask { await stopTask.value }
@@ -117,40 +163,52 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
                 return
             }
             // Never ask for the permission here; the caller checked it, but it can be revoked.
-            guard CGPreflightScreenCaptureAccess() else { throw DesktopFoldError.permissionDenied }
-            guard let builtIn = FoldOverlayWindow.builtInScreen() else {
-                throw DesktopFoldError.noBuiltInScreen
-            }
+            guard environment.screenCaptureAllowed() else { throw DesktopFoldError.permissionDenied }
+            guard let builtIn = environment.builtInScreen() else { throw DesktopFoldError.noBuiltInScreen }
             let (screen, displayID) = builtIn
             let renderer = try self.renderer ?? Self.makeRenderer()
             self.renderer = renderer
-            try renderer.prepare()
+            try await renderer.prepare()
+            if endRequestedWhileStarting {
+                finishEnd()
+                return
+            }
 
             let generation = renderer.mailbox.open { [weak self] in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { self?.frameArrived() }
                 }
             }
-            let capture = DesktopCapture(mailbox: renderer.mailbox, generation: generation)
+            // The window first (it draws nothing until a frame arrives), so the stream can
+            // exclude exactly this window and still capture the live wallpaper.
+            let window = showWindow(on: screen, renderer: renderer)
+            let capture = environment.makeCapture(renderer.mailbox, generation)
             capture.onUnexpectedStop = { [weak self, weak capture] error in
                 guard let self, let capture, capture === self.capture else { return }
+                if self.phase == .starting {
+                    // `begin` reports it (once) when the start returns.
+                    self.failureWhileStarting = error
+                    return
+                }
                 self.finishEnd()
                 self.onFailure?(error)
             }
             self.capture = capture
-            try await capture.start(displayID: displayID)
-
+            try await capture.start(displayID: displayID, excludingWindowID: CGWindowID(window.windowNumber))
+            // Belt and braces only: ScreenCaptureKit does not reliably honour this, and setting it
+            // before the filter is built could hide the window from SCShareableContent.
+            window.sharingType = .none
+            if let failureWhileStarting { throw failureWhileStarting }
             if endRequestedWhileStarting {
                 finishEnd()
                 return
             }
-            showWindow(on: screen, renderer: renderer)
             phase = .running
             lastUpdate = Self.now()
             startWatchdog()
             observeSleep()
             redraw()
-            Self.log.log("lid overlay shown preset=\(preset.rawValue, privacy: .public) level=\(NSWindow.Level.screenSaver.rawValue, privacy: .public)")
+            Self.log.log("lid overlay shown preset=\(preset.rawValue, privacy: .public) level=\(window.level.rawValue, privacy: .public)")
         } catch {
             finishEnd()
             throw error
@@ -197,7 +255,8 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         return try FoldRenderer(device: device)
     }
 
-    private func showWindow(on screen: NSScreen, renderer: FoldRenderer) {
+    @discardableResult
+    private func showWindow(on screen: NSScreen, renderer: FoldRenderer) -> FoldOverlayWindow {
         let window = FoldOverlayWindow(screen: screen)
         let view = MTKView(frame: NSRect(origin: .zero, size: screen.frame.size), device: renderer.device)
         view.colorPixelFormat = FoldRenderer.pixelFormat
@@ -205,12 +264,14 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         view.isPaused = true
         view.enableSetNeedsDisplay = true
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        view.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         view.layer?.isOpaque = false
         view.delegate = renderer
         window.contentView = view
         self.window = window
         self.view = view
         window.orderFrontRegardless()
+        return window
     }
 
     private func redraw() {
@@ -258,6 +319,8 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         renderer?.releaseTextures()
         progress = 0
         phase = .idle
+        let notify = endedBySelf
+        endedBySelf = false
         if let capture {
             self.capture = nil
             stopToken += 1
@@ -268,6 +331,14 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
             }
         }
         if wasShown { Self.log.log("lid overlay removed") }
+        if notify { onEnded?() }
+    }
+
+    /// The overlay ends itself (watchdog, screens asleep) and reports `onEnded` once torn down.
+    private func endBySelf() {
+        guard phase == .running else { return }
+        endedBySelf = true
+        end()
     }
 
     private func startWatchdog() {
@@ -278,7 +349,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
                 guard let self, self.phase == .running else { return }
                 if Self.now() - self.lastUpdate > Self.watchdogTimeout {
                     Self.log.error("lid overlay: no update for \(Self.watchdogTimeout, privacy: .public) s, ending")
-                    self.end()
+                    self.endBySelf()
                 }
             }
         }
@@ -297,7 +368,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.end() }
+            MainActor.assumeIsolated { self?.endBySelf() }
         }
     }
 

@@ -30,6 +30,14 @@ public final class WallpaperWindow: NSWindow {
     /// shader expresses the same point as (0.5, 0.6) in top-left-origin UV.
     private static let irisCenter = CGPoint(x: 0.5, y: 0.4)
 
+    /// The iris radius at fraction 1: the distance from the centre to the farthest corner of
+    /// `bounds`, so no corner is clipped while the iris is nearly open. Same rule as the shader.
+    static func irisFullRadius(in bounds: CGRect) -> CGFloat {
+        let cx = bounds.width * irisCenter.x
+        let cy = bounds.height * irisCenter.y
+        return hypot(max(cx, bounds.width - cx), max(cy, bounds.height - cy))
+    }
+
     /// A window playing `player`.
     public init(screen: NSScreen, player: AVPlayer, fit: FitMode) {
         let layer = AVPlayerLayer(player: player)
@@ -157,7 +165,7 @@ public final class WallpaperWindow: NSWindow {
             let mask = (lidLayer.mask as? CAShapeLayer) ?? CAShapeLayer()
             let bounds = lidLayer.bounds
             mask.frame = bounds
-            let radius = CGFloat(max(t.irisFraction, 0)) * hypot(bounds.width, bounds.height) / 2
+            let radius = CGFloat(max(t.irisFraction, 0)) * Self.irisFullRadius(in: bounds)
             let center = CGPoint(x: bounds.width * Self.irisCenter.x, y: bounds.height * Self.irisCenter.y)
             mask.path = CGPath(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
                                                  width: radius * 2, height: radius * 2), transform: nil)
@@ -210,7 +218,7 @@ public final class WallpaperWindow: NSWindow {
         let blur = filters.isEmpty ? 0 : (lidLayer.value(forKeyPath: Self.blurRadiusKeyPath) as? NSNumber)?.doubleValue ?? 0
         var iris = 1.0
         if let mask = lidLayer.mask as? CAShapeLayer, let path = mask.path {
-            let full = hypot(lidLayer.bounds.width, lidLayer.bounds.height) / 2
+            let full = Self.irisFullRadius(in: lidLayer.bounds)
             if full > 0 { iris = Double(path.boundingBoxOfPath.width / 2 / full) }
         }
         return LidLayerReadback(rotationXDegrees: rotation, scale: scale, opacity: Double(lidLayer.opacity),

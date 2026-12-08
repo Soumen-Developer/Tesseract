@@ -2,6 +2,7 @@ import CoreVideo
 import Metal
 import MetalKit
 import MetalPerformanceShaders
+import os
 import TesseractCore
 
 /// Draws the newest captured frame through `FoldShader` into an `MTKView` (main thread). The view
@@ -26,6 +27,9 @@ final class FoldRenderer: NSObject, MTKViewDelegate {
     private var textureCache: CVMetalTextureCache?
     private var intermediate: MTLTexture?
     private var blurKernels: [Float: MPSImageGaussianBlur] = [:]
+    private var warmUpTask: Task<Void, Never>?
+
+    private static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
 
     init(device: MTLDevice) throws {
         guard let queue = device.makeCommandQueue() else { throw DesktopFoldError.noMetal }
@@ -34,21 +38,54 @@ final class FoldRenderer: NSObject, MTKViewDelegate {
         super.init()
     }
 
-    /// Compiles the shader and builds the pipeline the first time; later calls do nothing.
-    func prepare() throws {
+    /// Compiles the shader and builds the pipeline in the background (Metal's asynchronous
+    /// compile), so the first `prepare` finds them ready. Does nothing if already built or running.
+    func warmUp() {
+        guard pipeline == nil, warmUpTask == nil else { return }
+        let device = self.device
+        warmUpTask = Task { @MainActor [weak self] in
+            do {
+                let library = try await device.makeLibrary(source: FoldShader.source, options: nil)
+                let pipeline = try await device.makeRenderPipelineState(descriptor: Self.pipelineDescriptor(library))
+                if let self, self.pipeline == nil {
+                    self.library = library
+                    self.pipeline = pipeline
+                }
+            } catch {
+                Self.log.error("lid fold shader warm-up failed: \(String(describing: error), privacy: .public)")
+            }
+            self?.warmUpTask = nil
+        }
+    }
+
+    /// Waits for a running warm-up, then compiles synchronously if the pipeline still isn't built
+    /// (no warm-up ran, or it failed); later calls do nothing.
+    func prepare() async throws {
+        if let warmUpTask { await warmUpTask.value }
+        try prepareNow()
+    }
+
+    /// The synchronous compile (the fallback when no warm-up ran).
+    func prepareNow() throws {
         guard pipeline == nil else { return }
         do {
             let library = try self.library ?? device.makeLibrary(source: FoldShader.source, options: nil)
             self.library = library
-            let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.label = "Tesseract fold"
-            descriptor.vertexFunction = library.makeFunction(name: FoldShader.vertexFunction)
-            descriptor.fragmentFunction = library.makeFunction(name: FoldShader.fragmentFunction)
-            descriptor.colorAttachments[0].pixelFormat = Self.pixelFormat
-            pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+            pipeline = try device.makeRenderPipelineState(descriptor: Self.pipelineDescriptor(library))
         } catch {
             throw DesktopFoldError.shader(String(describing: error))
         }
+    }
+
+    var isPrepared: Bool { pipeline != nil }
+
+    private static func pipelineDescriptor(_ library: MTLLibrary) -> MTLRenderPipelineDescriptor {
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.label = "Tesseract fold"
+        descriptor.vertexFunction = library.makeFunction(name: FoldShader.vertexFunction)
+        descriptor.fragmentFunction = library.makeFunction(name: FoldShader.fragmentFunction)
+        descriptor.colorAttachments[0].pixelFormat = pixelFormat
+        return descriptor
     }
 
     /// Drops the current frame (and ignores the stream's later frames), the cached textures and
@@ -102,6 +139,9 @@ final class FoldRenderer: NSObject, MTKViewDelegate {
     // MARK: - Textures
 
     private func makeTexture(from pixelBuffer: CVPixelBuffer) -> (CVMetalTexture, MTLTexture)? {
+        // Once per draw: lets the cache let go of surfaces it no longer needs, so the
+        // ScreenCaptureKit surface pool (queue depth 3) can't stall.
+        if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
         if textureCache == nil {
             var cache: CVMetalTextureCache?
             CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)

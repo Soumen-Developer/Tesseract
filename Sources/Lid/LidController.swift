@@ -28,8 +28,12 @@ public struct LidOutput: Equatable {
 ///
 /// In full-desktop mode the controller also drives the desktop fold overlay: `begin` when the
 /// output turns active, `update` on every output after that, `end` when it turns inactive. The
-/// overlay (stream and window) exists only during that span. If `begin` fails, the rest of that
-/// lid session is emitted as wallpaper-only and `onCaptureFailure` explains why.
+/// overlay (stream and window) exists only during that span. The full-desktop preset and the blur
+/// setting are read at `begin`, so changing them mid-session applies from the next lid session.
+/// If `begin` fails, the rest of that lid session is emitted as wallpaper-only and
+/// `onCaptureFailure` explains why. If the overlay ends itself (watchdog, screens asleep), the next
+/// active output begins it again. Whenever the effective mode is full desktop, the shader is
+/// compiled ahead in the background.
 @MainActor
 public final class LidController {
     /// Emitted on every animation tick, once when the animation settles, and once (progress 0,
@@ -120,6 +124,7 @@ public final class LidController {
             return
         }
         startSensorIfNeeded()
+        if mode == .fullDesktop { overlayInstance().warmUp() }
         if mode != oldMode, animationTimer == nil, currentOutput.active || progress > 0 {
             emit()
         }
@@ -146,6 +151,7 @@ public final class LidController {
         cancelDemoTimer()
         demoMode = mode
         demoDesktopPreset = desktopPreset
+        if mode == .fullDesktop { overlayInstance().warmUp() }
         stopSensor()
         policy = LidPollingPolicy()
         engine = LidEngine()
@@ -296,16 +302,25 @@ public final class LidController {
         }
     }
 
+    /// The overlay, created (with its callbacks) on first use.
+    private func overlayInstance() -> DesktopFoldOverlayDriving {
+        if let overlay { return overlay }
+        let overlay = makeOverlay()
+        overlay.onFailure = { [weak self] error in self?.captureFailed(error) }
+        overlay.onEnded = { [weak self] in self?.overlayEndedBySelf() }
+        self.overlay = overlay
+        return overlay
+    }
+
+    /// The overlay ended itself (watchdog, screens asleep): the next active output begins again.
+    private func overlayEndedBySelf() {
+        guard !overlayStarting else { return }
+        overlayWanted = false
+    }
+
     private func beginOverlay() {
         guard !overlayStarting else { return }
-        let overlay: DesktopFoldOverlayDriving
-        if let existing = self.overlay {
-            overlay = existing
-        } else {
-            overlay = makeOverlay()
-            overlay.onFailure = { [weak self] error in self?.captureFailed(error) }
-            self.overlay = overlay
-        }
+        let overlay = overlayInstance()
         overlayStarting = true
         let preset = desktopPreset
         let blur = settings.blur
