@@ -26,6 +26,11 @@ public struct LidOutput: Equatable {
 /// below the threshold. When the timer stops it emits one final output, then nothing until the
 /// state changes. Disabled means no sensor, no timers.
 ///
+/// The sensor runs only while lid effects are on, the sensor exists and a built-in screen is
+/// present: in clamshell mode (lid closed on an external display) nothing polls. The app calls
+/// `screenParametersChanged()` when the screens change (which re-arms the sensor when the built-in
+/// screen comes back) and `systemDidWake()` after sleep.
+///
 /// In full-desktop mode the controller also drives the desktop fold overlay: `begin` when the
 /// output turns active, `update` on every output after that, `end` when it turns inactive. The
 /// overlay (stream and window) exists only during that span. The full-desktop preset and the blur
@@ -68,8 +73,10 @@ public final class LidController {
     /// The engine's latest target progress.
     public var target: Double { frame.target }
 
-    /// True if this Mac has a working lid-angle sensor (probed once per process).
-    public var isSensorAvailable: Bool { LidSensor.isAvailable() }
+    /// True if this Mac has a working lid-angle sensor. A positive probe is cached for the
+    /// process; a negative one is probed again by `refreshSensorAvailability()` and
+    /// `screenParametersChanged()`.
+    public var isSensorAvailable: Bool { sensorAvailability(false) }
 
     private static let idleFrame = LidFrame(target: 0, isMoving: false, isCleared: false)
     private static let tickInterval: DispatchTimeInterval = .nanoseconds(1_000_000_000 / 60)
@@ -96,6 +103,17 @@ public final class LidController {
     private static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
     /// Creates the full-desktop overlay on first use (tests inject a fake).
     var makeOverlay: () -> DesktopFoldOverlayDriving = { DesktopFoldOverlay() }
+    /// Whether a built-in screen is present (`NSScreen.screens`); false in clamshell mode. Tests
+    /// inject their own.
+    var builtInScreenPresent: () -> Bool = { FoldOverlayWindow.builtInScreen() != nil }
+    /// Whether the window server still has the built-in display active. Read only to tell a
+    /// capture failure caused by the display going away (benign) from a real one; it can change a
+    /// moment before `NSScreen.screens` does. Tests inject their own.
+    var builtInDisplayActive: () -> Bool = { LidController.windowServerHasActiveBuiltInDisplay() }
+    /// The sensor probe: `true` re-probes a negative answer (tests inject their own).
+    var sensorAvailability: (_ reprobe: Bool) -> Bool = { $0 ? LidSensor.reprobe() : LidSensor.isAvailable() }
+    /// Creates the sensor on first use (tests inject one with a fake reader).
+    var makeSensor: () -> LidSensor = { LidSensor() }
     private var overlay: DesktopFoldOverlayDriving?
     /// True from the first active full-desktop output until the output turns inactive (or leaves
     /// full-desktop mode).
@@ -109,8 +127,9 @@ public final class LidController {
 
     // MARK: - Public API
 
-    /// Applies new settings. Enabled starts the sensor at 4 Hz (if present); disabled stops the
-    /// sensor and every timer and, if the last emitted output was active, emits one final
+    /// Applies new settings. Enabled starts the sensor at 4 Hz (if the sensor exists and a
+    /// built-in screen is present); disabled, or no built-in screen, stops the sensor and every
+    /// timer and, if the last emitted output was active, emits one final
     /// `LidOutput(progress: 0, active: false)`. During a demo the settings are stored and take
     /// effect when the demo ends.
     public func apply(_ settings: LidSettings, screenCaptureAllowed: Bool) {
@@ -119,15 +138,35 @@ public final class LidController {
         mode = LidModeResolver.effectiveMode(requested: settings.mode, screenCaptureAllowed: screenCaptureAllowed)
         if demoTimer != nil { return }
 
-        guard settings.enabled, isSensorAvailable else {
-            shutDown()
-            return
-        }
-        startSensorIfNeeded()
-        if mode == .fullDesktop { overlayInstance().warmUp() }
+        guard arm() else { return }
         if mode != oldMode, animationTimer == nil, currentOutput.active || progress > 0 {
             emit()
         }
+    }
+
+    /// The screens changed (`NSApplication.didChangeScreenParametersNotification`): stops the
+    /// sensor when the built-in screen is gone (clamshell mode), and starts it again (re-probing a
+    /// sensor that wasn't found) when it is back and lid effects are on.
+    public func screenParametersChanged() {
+        reevaluate(reprobe: true)
+    }
+
+    /// Probes the sensor again if it wasn't found before (the Lid Effects page calls this when it
+    /// opens), then re-arms. A one-shot open and close; nothing polls.
+    public func refreshSensorAvailability() {
+        reevaluate(reprobe: true)
+    }
+
+    /// The Mac woke from sleep: resets the engine and the polling policy, reopens the sensor (if
+    /// lid effects are on and a built-in screen is present) and emits progress 0, so nothing shows
+    /// a fold left over from before the sleep. A running demo finishes by itself.
+    public func systemDidWake() {
+        guard demoTimer == nil else { return }
+        stopSensor()
+        stopAnimationTimer()
+        resetPipeline()
+        emit()
+        arm()
     }
 
     /// Stops the sensor, the demo and every timer; resets the pipeline. Emits one final zero
@@ -170,9 +209,35 @@ public final class LidController {
 
     // MARK: - Sensor pipeline
 
+    /// True when the sensor should run: lid effects on, a built-in screen present (checked first,
+    /// so clamshell mode never even probes) and a sensor found.
+    private var sensorWanted: Bool {
+        settings.enabled && builtInScreenPresent() && isSensorAvailable
+    }
+
+    /// Starts the sensor (and warms the shader in full-desktop mode) if it is wanted; otherwise
+    /// shuts everything down. Returns whether it is armed.
+    @discardableResult
+    private func arm() -> Bool {
+        guard sensorWanted else {
+            shutDown()
+            return false
+        }
+        startSensorIfNeeded()
+        if mode == .fullDesktop { overlayInstance().warmUp() }
+        return true
+    }
+
+    private func reevaluate(reprobe: Bool) {
+        // A demo re-arms from the current screens when it finishes.
+        guard demoTimer == nil else { return }
+        if reprobe, settings.enabled, builtInScreenPresent() { _ = sensorAvailability(true) }
+        arm()
+    }
+
     private func startSensorIfNeeded() {
         guard !sensorRunning else { return }
-        let sensor = self.sensor ?? LidSensor()
+        let sensor = self.sensor ?? makeSensor()
         self.sensor = sensor
         sensor.onReading = { [weak self] angle in
             MainActor.assumeIsolated { self?.handle(angle) }
@@ -209,13 +274,17 @@ public final class LidController {
     private func shutDown() {
         stopSensor()
         stopAnimationTimer()
+        resetPipeline()
+        if lastEmitted?.active == true { emit() }
+        endOverlay()
+    }
+
+    private func resetPipeline() {
         policy = LidPollingPolicy()
         engine = LidEngine()
         frame = Self.idleFrame
         lastAngle = nil
         progress = 0
-        if lastEmitted?.active == true { emit() }
-        endOverlay()
     }
 
     // MARK: - Animation
@@ -352,17 +421,37 @@ public final class LidController {
     }
 
     /// `begin` threw or the stream stopped: log once, fall back to wallpaper-only for the rest of
-    /// this lid session (if it is still going), and tell the app.
+    /// this lid session (if it is still going), and tell the app. If the built-in screen is gone
+    /// (lid closed on an external display, or opened before the display is back), that is no
+    /// failure: the session ends quietly, with no `onCaptureFailure`.
     private func captureFailed(_ error: Error) {
-        let denied: Bool
-        if case DesktopFoldError.permissionDenied = error { denied = true } else { denied = !CGPreflightScreenCaptureAccess() }
-        Self.log.error("full-desktop lid effect failed: \(String(describing: error), privacy: .public)")
         if overlayWanted {
             overlayWanted = false
             captureFailedThisSession = true
             if lastEmitted?.active == true { emit() }
         }
+        if Self.isNoBuiltInScreen(error) || !builtInScreenPresent() || !builtInDisplayActive() {
+            Self.log.log("full-desktop lid effect ended: the built-in screen is gone (\(String(describing: error), privacy: .public))")
+            return
+        }
+        let denied: Bool
+        if case DesktopFoldError.permissionDenied = error { denied = true } else { denied = !CGPreflightScreenCaptureAccess() }
+        Self.log.error("full-desktop lid effect failed: \(String(describing: error), privacy: .public)")
         onCaptureFailure?(denied ? Self.screenRecordingMessage : Self.captureErrorMessage)
+    }
+
+    private static func isNoBuiltInScreen(_ error: Error) -> Bool {
+        if case DesktopFoldError.noBuiltInScreen = error { return true }
+        return false
+    }
+
+    /// True if the window server's active display list holds a built-in display.
+    static func windowServerHasActiveBuiltInDisplay() -> Bool {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 }
     }
 
     private func clearDemoOverrides() {
@@ -400,8 +489,9 @@ public final class LidController {
         policy = LidPollingPolicy()
         engine = LidEngine()
         frame = Self.idleFrame
-        if settings.enabled, isSensorAvailable {
+        if sensorWanted {
             startSensorIfNeeded()
+            if mode == .fullDesktop { overlayInstance().warmUp() }
             updateAnimation()
         } else {
             shutDown()

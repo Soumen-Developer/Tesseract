@@ -198,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pauseItem?.isEnabled = state.settings.wallpaperEnabled
         nextItem?.isEnabled = state.settings.wallpaperEnabled && state.library.items.count > 1
         let lidOn = state.settings.lid.enabled
-        lidItem?.isHidden = !state.lid.isSensorAvailable
+        lidItem?.isHidden = !state.lidSensorAvailable
         lidItem?.title = lidOn ? "Lid Effects On" : "Lid Effects Off"
         lidItem?.toolTip = lidOn ? "Click to turn lid effects off." : "Click to turn lid effects on."
     }

@@ -34,7 +34,7 @@ struct LidPage: View {
 
     static let screenRecordingURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
 
-    private var sensorAvailable: Bool { assumeLidSensor || state.lid.isSensorAvailable }
+    private var sensorAvailable: Bool { assumeLidSensor || state.lidSensorAvailable }
     private var lid: LidSettings { state.settings.lid }
     /// Everything below the main switch is dimmed and locked while lid effects are off ("Try it"
     /// stays available, so an effect can be previewed before switching on).
@@ -50,6 +50,8 @@ struct LidPage: View {
                 noSensorCard
             }
         }
+        // A "no sensor" answer may be stale (probed in clamshell mode): ask again.
+        .onAppear { state.refreshLidSensor() }
     }
 
     // MARK: No sensor

@@ -30,6 +30,9 @@ final class AppState: ObservableObject {
     /// Why the last full-desktop session fell back to wallpaper-only; dropped once it no longer
     /// applies (see `LidBanner.keepsFailure`). Only the Lid Effects page shows it.
     @Published private(set) var lidCaptureFailure: LidCaptureFailure?
+    /// Whether this Mac's lid-angle sensor was found. A "not found" is probed again when the
+    /// screens change and when the Lid Effects page opens (`refreshLidSensor()`).
+    @Published private(set) var lidSensorAvailable = false
 
     /// What the Lid Effects page warns about right now.
     var lidBanner: LidBanner {
@@ -70,6 +73,7 @@ final class AppState: ObservableObject {
     private var lockScreenGeneration = 0
     private var screenObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
     /// Bumped per "Try it" demo, so a stale fallback reset can't end a newer demo.
     private var lidDemoGeneration = 0
 
@@ -86,6 +90,7 @@ final class AppState: ObservableObject {
     deinit {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
     }
 
     /// Starts showing the wallpaper. `startPaused` (the `--start-paused` launch argument) pauses this
@@ -100,20 +105,32 @@ final class AppState: ObservableObject {
         started = true
         applyWallpaper()
         applyLid()
+        lidSensorAvailable = lid.isSensorAvailable
         // Back from System Settings: a Screen Recording grant takes effect without a relaunch.
         activeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshScreenCaptureAccess() }
         }
-        // Screens plugged in or rearranged: re-match the lock screen (the controller rebuilds its own windows).
+        // Screens plugged in or rearranged: the lid sensor stops in clamshell mode and starts again
+        // when the built-in screen is back; re-match the lock screen (the controller rebuilds its
+        // own windows).
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.lockScreenActive(self.settings) else { return }
+                guard let self else { return }
+                self.lid.screenParametersChanged()
+                self.lidSensorAvailable = self.lid.isSensorAvailable
+                guard self.lockScreenActive(self.settings) else { return }
                 self.enqueueLockScreenSync()
             }
+        }
+        // After sleep: no fold left over from before it, and a freshly opened sensor.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lid.systemDidWake() }
         }
         if lockScreenActive(settings) {
             enqueueLockScreenSync()
@@ -259,6 +276,14 @@ final class AppState: ObservableObject {
     private func lidCaptureFailed(_ message: String) {
         Self.lidLog.log("lid capture failure: \(message, privacy: .public)")
         lidCaptureFailure = message == LidController.screenRecordingMessage ? .permission : .error
+    }
+
+    /// Probes the lid sensor again if it wasn't found (the Lid Effects page calls this when it
+    /// opens). A one-shot check, never a poll.
+    func refreshLidSensor() {
+        guard started else { return }
+        lid.refreshSensorAvailability()
+        lidSensorAvailable = lid.isSensorAvailable
     }
 
     /// The Lid Effects page's dismiss button on a capture failure.

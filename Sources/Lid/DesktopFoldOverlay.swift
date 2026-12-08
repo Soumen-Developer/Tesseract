@@ -69,10 +69,13 @@ struct DesktopFoldEnvironment {
 /// window excluded, so Tesseract's live wallpaper is captured; `update` sets the progress and
 /// redraws; `end` animates the progress to 0 on the latest frame, then orders the window out,
 /// releases it with the textures, and stops the stream. Nothing exists between `end` and the next
-/// `begin` except the renderer's compiled pipeline. `end` also runs when the screens sleep and
-/// when no `update` arrived for 6 s (a watchdog, so the overlay can never get stuck on screen;
-/// above the longest "clear after holding still" time, 5 s, so a held lid never trips it);
-/// those two report `onEnded` once torn down.
+/// `begin` except the renderer's compiled pipeline. `end` also runs when the screens sleep and when no `update` arrived for 6 s (a
+/// watchdog, so the overlay can never get stuck on screen; above the longest "clear after holding
+/// still" time, 5 s, so a held lid never trips it); the overlay is torn down at once when the
+/// built-in screen goes away (clamshell). Those three report `onEnded` once torn down.
+/// ScreenCaptureKit gets `beginTimeout` (3 s) to start the stream (and to finish stopping the
+/// previous one); past that, `begin` tears down and throws `DesktopFoldError.timedOut`, so a hung
+/// capture service never leaves an invisible window up.
 /// A `begin` during the clear animation reuses the running stream and window; a `begin` while the
 /// previous stream is still stopping waits for it, so there are never two streams.
 @MainActor
@@ -84,6 +87,8 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
     /// clear time (`LidSettings.clearRange`, 5 s) plus a margin, so a lid held still while the
     /// effect waits to clear (no new outputs) never trips it.
     private static let watchdogTimeout: TimeInterval = 6
+    /// Seconds ScreenCaptureKit gets in `begin` (tests shorten it).
+    var beginTimeout: TimeInterval = 3
 
     private enum Phase { case idle, starting, running, clearing }
 
@@ -114,6 +119,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
     private var watchdog: DispatchSourceTimer?
     private var lastUpdate: TimeInterval = 0
     private var sleepObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
 
     init(environment: DesktopFoldEnvironment) {
         self.environment = environment
@@ -160,7 +166,9 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         failureWhileStarting = nil
         do {
             // Never two streams: wait for the previous one to finish stopping.
-            if let stopTask { await stopTask.value }
+            if let stopTask {
+                try await withTimeout(beginTimeout) { await stopTask.value }
+            }
             if endRequestedWhileStarting {
                 phase = .idle
                 return
@@ -197,7 +205,12 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
                 self.onFailure?(error)
             }
             self.capture = capture
-            try await capture.start(displayID: displayID, excludingWindowID: CGWindowID(window.windowNumber))
+            let windowID = CGWindowID(window.windowNumber)
+            // On a timeout the start keeps going in the background; `finishEnd` (in the catch
+            // below) stops the capture, which then stops whatever stream it still starts.
+            try await withTimeout(beginTimeout) {
+                try await capture.start(displayID: displayID, excludingWindowID: windowID)
+            }
             // Belt and braces only: ScreenCaptureKit does not reliably honour this, and setting it
             // before the filter is built could hide the window from SCShareableContent.
             window.sharingType = .none
@@ -210,6 +223,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
             lastUpdate = Self.now()
             startWatchdog()
             observeSleep()
+            observeScreens()
             redraw()
             Self.log.log("lid overlay shown preset=\(preset.rawValue, privacy: .public) level=\(window.level.rawValue, privacy: .public)")
         } catch {
@@ -283,6 +297,27 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         view.needsDisplay = true
     }
 
+    /// Runs `operation`, throwing `DesktopFoldError.timedOut` if it hasn't finished after
+    /// `seconds`. The operation is not cancelled (ScreenCaptureKit calls can't be); it finishes in
+    /// the background and its result is dropped.
+    private func withTimeout(_ seconds: TimeInterval,
+                             _ operation: @escaping @MainActor () async throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let gate = ResumeOnce(continuation)
+            Task { @MainActor in
+                do {
+                    try await operation()
+                    gate.resume(.success(()))
+                } catch {
+                    gate.resume(.failure(error))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                MainActor.assumeIsolated { gate.resume(.failure(DesktopFoldError.timedOut)) }
+            }
+        }
+    }
+
     /// A frame arrived (main thread, hopped from the capture queue).
     private func frameArrived() {
         renderer?.mailbox.signalHandled()
@@ -311,6 +346,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         cancelClear()
         stopWatchdog()
         stopObservingSleep()
+        stopObservingScreens()
         if let view {
             view.delegate = nil
             view.releaseDrawables()
@@ -380,7 +416,46 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         sleepObserver = nil
     }
 
+    /// The built-in screen went away (lid closed on an external display): tear down at once (no
+    /// clear animation on a screen that is gone) and report `onEnded`.
+    private func observeScreens() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screensChanged() }
+        }
+    }
+
+    private func stopObservingScreens() {
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        screenObserver = nil
+    }
+
+    private func screensChanged() {
+        guard phase == .running || phase == .clearing, environment.builtInScreen() == nil else { return }
+        Self.log.log("lid overlay: the built-in screen is gone, ending")
+        endedBySelf = true
+        finishEnd()
+    }
+
     private static func now() -> TimeInterval {
         ProcessInfo.processInfo.systemUptime
+    }
+}
+
+/// Resumes a continuation once; later results are dropped (main thread).
+@MainActor
+private final class ResumeOnce {
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    init(_ continuation: CheckedContinuation<Void, Error>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ result: Result<Void, Error>) {
+        guard let continuation else { return }
+        self.continuation = nil
+        continuation.resume(with: result)
     }
 }

@@ -80,6 +80,8 @@ enum DesktopFoldError: Error, CustomStringConvertible {
     case nothingToExclude
     case noMetal
     case shader(String)
+    /// ScreenCaptureKit didn't answer in time (`DesktopFoldOverlay.beginTimeout`).
+    case timedOut
 
     var description: String {
         switch self {
@@ -89,6 +91,7 @@ enum DesktopFoldError: Error, CustomStringConvertible {
         case .nothingToExclude: return "neither the overlay window nor Tesseract is in SCShareableContent"
         case .noMetal: return "no Metal device"
         case .shader(let message): return "fold shader: \(message)"
+        case .timedOut: return "screen capture did not start in time"
         }
     }
 }

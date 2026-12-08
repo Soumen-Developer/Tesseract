@@ -21,7 +21,7 @@ public final class LidSensor {
     public var onReading: ((Double?) -> Void)?
 
     static let failureLimit = 15
-    private static let availability: Bool = probe()
+    private static let availability = AvailabilityCache(probe: { LidSensor.probe() })
 
     private let queue = DispatchQueue(label: "io.github.soumen-developer.tesseract.lid-sensor", qos: .utility)
     /// Test seam: returns a raw feature report. Nil means the real HID device.
@@ -58,9 +58,16 @@ public final class LidSensor {
         connection?.close()
     }
 
-    /// True if a lid-angle sensor is present and returns a valid report. Probed once (it opens the
-    /// device briefly), then cached for the life of the process.
-    public static func isAvailable() -> Bool { availability }
+    /// True if a lid-angle sensor is present and returns a valid report. The first call probes (it
+    /// opens the device briefly and closes it again); a positive answer is cached for the life of
+    /// the process, a negative one until `reprobe()`.
+    public static func isAvailable() -> Bool { availability.value(reprobe: false) }
+
+    /// Probes again if the last answer was negative (the sensor may not answer in clamshell mode,
+    /// or right after the built-in screen comes back); a positive answer is kept. A one-shot open
+    /// and close, never a poll. Returns the current answer.
+    @discardableResult
+    public static func reprobe() -> Bool { availability.value(reprobe: true) }
 
     /// Opens the device and starts reading at `hz`. If already running, only changes the rate.
     public func start(hz: Int) {
@@ -165,6 +172,26 @@ public final class LidSensor {
         guard let connection = Connection.open() else { return false }
         connection.close()
         return true
+    }
+
+    /// Caches only a positive probe; a negative one is probed again on `value(reprobe: true)`.
+    final class AvailabilityCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private let probe: () -> Bool
+        private var known: Bool?
+
+        init(probe: @escaping () -> Bool) {
+            self.probe = probe
+        }
+
+        func value(reprobe: Bool) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if let known, known || !reprobe { return known }
+            let found = probe()
+            known = found
+            return found
+        }
     }
 
     // MARK: - HID connection

@@ -102,7 +102,7 @@ struct OnboardingView: View {
     }
 
     /// Lid effects are offered only on Macs with the lid-angle sensor (screenshots assume one).
-    private var lidSensorAvailable: Bool { assumeLidSensor || state.lid.isSensorAvailable }
+    private var lidSensorAvailable: Bool { assumeLidSensor || state.lidSensorAvailable }
 
     var body: some View {
         ZStack {

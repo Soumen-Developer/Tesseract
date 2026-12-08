@@ -43,6 +43,8 @@ final class DesktopFoldOverlayTests: XCTestCase {
     private struct TestError: Error {}
 
     private var recorder = Recorder()
+    /// The fake environment's built-in screen is there while this is true.
+    private var builtInPresent = true
 
     /// An overlay on the first screen, with captures configured by `configure`.
     private func makeOverlay(_ configure: @escaping (FakeCapture) -> Void = { _ in }) throws -> DesktopFoldOverlay {
@@ -55,7 +57,9 @@ final class DesktopFoldOverlayTests: XCTestCase {
         self.recorder = recorder
         let environment = DesktopFoldEnvironment(
             screenCaptureAllowed: { true },
-            builtInScreen: { (screen, CGDirectDisplayID(number.uint32Value)) },
+            builtInScreen: { [unowned self] in
+                self.builtInPresent ? (screen, CGDirectDisplayID(number.uint32Value)) : nil
+            },
             makeCapture: { _, _ in
                 recorder.captures += 1
                 let capture = FakeCapture(recorder: recorder)
@@ -158,6 +162,44 @@ final class DesktopFoldOverlayTests: XCTestCase {
         XCTAssertEqual(failures, 1)
         XCTAssertEqual(ended, 0, "a failure is not a self-end")
         XCTAssertNil(overlay.status.windowLevel)
+        try await waitUntil(timeout: 5) { self.recorder.events.last == "stopped" }
+    }
+
+    func testHungCaptureStartTimesOutAndTearsDown() async throws {
+        let overlay = try makeOverlay { $0.startDelay = 2_000_000_000 }
+        overlay.beginTimeout = 0.2
+        let started = Date()
+        do {
+            try await overlay.begin(preset: .duo, blur: true)
+            XCTFail("begin should time out")
+        } catch DesktopFoldError.timedOut {}
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        XCTAssertNil(overlay.status.windowLevel, "no invisible window left up")
+        // The hung capture is told to stop (from the background stop task).
+        try await waitUntil(timeout: 5) { self.recorder.events.contains("stop") }
+        try await waitUntil(timeout: 5) { self.recorder.events.contains("started") && self.recorder.events.contains("stopped") }
+        XCTAssertNil(overlay.status.windowLevel)
+    }
+
+    func testBuiltInScreenGoingAwayEndsTheOverlay() async throws {
+        let overlay = try makeOverlay()
+        var ended = 0
+        var failures = 0
+        overlay.onEnded = { ended += 1 }
+        overlay.onFailure = { _ in failures += 1 }
+        try await overlay.begin(preset: .iris, blur: true)
+        overlay.update(progress: 0.7)
+
+        // A screen change that keeps the built-in screen changes nothing.
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertNotNil(overlay.status.windowLevel)
+        XCTAssertEqual(ended, 0)
+
+        builtInPresent = false
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        XCTAssertNil(overlay.status.windowLevel, "torn down at once, no clear animation")
+        XCTAssertEqual(ended, 1)
+        XCTAssertEqual(failures, 0, "the screen going away is not a failure")
         try await waitUntil(timeout: 5) { self.recorder.events.last == "stopped" }
     }
 }
