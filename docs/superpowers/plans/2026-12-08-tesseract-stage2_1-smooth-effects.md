@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** finish v0.2.0 with lid effects that are smooth in both modes. That covers four things:
+**Goal:** finish v0.2.0 with lid effects that are smooth in both modes (20 effects in total, including four ports of Mac Duo's Ghost, Roll, Shutter and Flex). That covers four things:
 - the stutter fix (display-link rendering plus an angle estimate that removes the whole-degree steps);
 - the corrected Duo (zooms out toward the hinge, screen stays in place);
 - 16 effects in total, each working in Wallpaper-only and Whole-desktop modes;
@@ -66,6 +66,10 @@
   | ripple | 13 |
   | shatter | 14 |
   | curtain | 15 |
+  | ghost | 16 |
+  | roll | 17 |
+  | shutter | 18 |
+  | flex | 19 |
 
 - **Iris:** keep the earlier ruling: centre (0.5, 0.6) in top-left UV, radius to the farthest corner.
 - **Settings:**
@@ -138,7 +142,7 @@ Tests/LidTests/            controller, clock, renderer (Metal-guarded) tests
     - A jump over 10° snaps the estimate to the new reading and resets velocity.
 - Produces: `public enum LidEffect: Int, CaseIterable, Codable`. The raw values are the index contract and the Codable form is a String name (keep it stable).
   - `title`, `symbol`, `summary`, and `group: LidEffectGroup` (`.classic`, `.sciFi`, `.playful`).
-  - **classic:** duo, fade, iris, tilt, glassPlane, curtain, blinds
+  - **classic:** duo, ghost, roll, shutter, flex, fade, iris, tilt, glassPlane, curtain, blinds
   - **sciFi:** warp, hologram, eventHorizon, tesseractFold, matrixRain
   - **playful:** pixelDissolve, melt, ripple, shatter
   - Summaries are one beginner sentence each. Duo's is "Your desktop shrinks into the hinge as the lid closes."
@@ -151,7 +155,7 @@ Tests/LidTests/            controller, clock, renderer (Metal-guarded) tests
   - `testStillLidSettlesToReading()`
   - `testLargeJumpSnapsWithoutOvershoot()`: 120 → 90 at once gives an estimate in 89.5…90.5 on the next frame, with no value below 89.5.
   - `testReversalDoesNotOvershootPastWindow()`
-  - `LidEffectTests`: there are 16 cases; the indices are 0…15 in contract order; every case has a non-empty title, summary and symbol; each group has the listed members.
+  - `LidEffectTests`: there are 20 cases; the indices are 0…19 in contract order; every case has a non-empty title, summary and symbol; each group has the listed members.
   - `SettingsTests.testLidEffectMigration()`:
     - `{"lid":{"wallpaperPreset":"iris"}}` gives `.iris`;
     - `{"lid":{"desktopPreset":"fade"}}` gives `.fade`;
@@ -311,6 +315,30 @@ Tests/LidTests/            controller, clock, renderer (Metal-guarded) tests
 - [ ] **Step 3:** Run a live demo of each of the six in both modes (R3). Read back the `lid-demo` lines.
 - [ ] **Step 4:** Commit: `feat(render): warp, hologram, blinds, event horizon, tesseract fold, glass plane`.
 
+### Task 5b: Mac Duo ports: Ghost, Roll, Shutter, Flex
+
+**Reference (MIT):** the copies of Mac Duo's sources in `.superpowers/sdd/2026-12-08-tesseract-stage2_1-smooth-effects/macduo-ref/`:
+- `Shader.swift`: `foldGhost`, `foldRoll`, `foldShutter`, `foldFlex`, `foldSample`, and the 4 % seam onset;
+- `FoldVisualAnimation.swift`: the defocus curve, plus tilt and `referenceAngle` for Ghost;
+- `LICENSE`.
+
+Port these four functions faithfully into `LidShaders.swift`, adapting only:
+- the uniform names, to `LidUniforms`, adding the fields they need (`defocus`, `tilt`, `referenceAngle`, `perspective`, `shadow`, `soft`);
+- the sampler and mip-pyramid helper, to the LidRender pyramid.
+
+Also port the `FoldVisualState.at(angle:reference:)` defocus and tilt curves into Core (`LidVisualState`), with tests copied from the behaviour in the reference. Put Mac Duo's MIT notice in a header comment on the ported code and in `ATTRIBUTION.md`.
+
+The owner checked these against Mac Duo's site videos (`https://macduo.dhananjaytech.app/assets/{ghost,roll,shutter,flex}.mp4`):
+- **Ghost:** the desktop becomes a plane tilting away behind the lid. It narrows at the top, forming a trapezoid, and defocuses.
+- **Roll:** the sheet curls into a cylinder that travels down to the hinge, with black above.
+- **Shutter:** horizontal panels slide and stack into the hinge.
+- **Flex:** the display bows, with its top edge curving, and squashes down onto the hinge.
+
+- [ ] **Step 1:** Extend `testAllPipelinesBuild`, `testEveryEffectIsIdentityAtZero` and `testEffectsChangeOutputAtHalf` to cover the four ports.
+- [ ] **Step 2:** Port, build, run the GPU benchmark (≤ 4 ms each), and run a live demo of each in both modes (R3).
+- [ ] **Step 3:** Use the browser to capture frames from the reference videos at 0 %, 15 %, 30 %, 40 % and 50 % of their duration. Compare them side by side with `--lid-demo <effect>` frames rendered offscreen (the `--render-lid-frames <effect> <dir>` debug flag writes PNGs at p = 0, 0.25, 0.5, 0.75 and 0.9 from a still test image). Note any visible mismatch and fix it.
+- [ ] **Step 4:** Commit: `feat(render): ghost, roll, shutter, flex (ported from Mac Duo, MIT)`.
+
 ### Task 6: Effects B: Matrix Rain, Pixel Dissolve, Melt, Ripple, Shatter, Curtain
 
 **Files:** `Sources/LidRender/LidShaders.swift`.
@@ -341,12 +369,12 @@ Tests/LidTests/            controller, clock, renderer (Metal-guarded) tests
   - Fabric folds: the shade is multiplied by `0.85 + 0.15·cos(x·40)`, weighted by `p`.
   - Outer areas black.
 
-- [ ] **Step 1:** Extend the same three tests to cover all 16 effects.
+- [ ] **Step 1:** Extend the same three tests to cover all 20 effects.
 - [ ] **Step 2:** Implement. Run the GPU benchmark: every effect ≤ 4 ms.
 - [ ] **Step 3:** Run a live demo of each of the six in both modes (R3).
 - [ ] **Step 4:** Commit: `feat(render): matrix rain, pixel dissolve, melt, ripple, shatter, curtain`.
 
-### Task 7: UI for 16 effects, plus earlier carry-overs
+### Task 7: UI for 20 effects, plus earlier carry-overs
 
 **Files:** `UI/LidPage.swift`, `UI/OnboardingView.swift` (only if it shows effects), `UI/SettingsWindow.swift` (screenshots), `AppState.swift`, `AppDelegate.swift`, `README.md`, and the test for carry-over C3.
 
@@ -365,7 +393,7 @@ Tests/LidTests/            controller, clock, renderer (Metal-guarded) tests
 
 - [ ] **Step 1:** Implement, build, and run the full suite.
 - [ ] **Step 2:** Render the screenshots and view `lid.png`, `lid-effects.png` and `lid-finetune.png`. Iterate on clarity.
-- [ ] **Step 3:** Commit: `feat(ui): 16 lid effects grid; lidless-Mac copy; test clock`.
+- [ ] **Step 3:** Commit: `feat(ui): 20 lid effects grid; lidless-Mac copy; test clock`.
 
 ### Task 8: `--lid-perf`, smoothness acceptance, docs
 
@@ -390,7 +418,7 @@ Tests/LidTests/            controller, clock, renderer (Metal-guarded) tests
 - [ ] **Step 1:** Implement `--lid-perf` and the script.
 - [ ] **Step 2: Acceptance.**
   - Install with `scripts/install.sh --from-source` (R3).
-  - For each mode, run `--lid-demo duo --lid-demo-duration 10 --lid-perf`, then the same for warp, matrixRain and shatter.
+  - For each mode, run `--lid-demo duo --lid-demo-duration 10 --lid-perf`, then the same for ghost, warp, matrixRain and shatter.
   - Every run: velCV < 0.15, stalls ≤ 1 % of frames, mainBlockedPct < 5, gpuMs p95 ≤ 4.
   - Record the table in the report and the README.
   - Then measure idle CPU with lid effects ON and the lid still: ≤ 0.5 % above paused, as before.
