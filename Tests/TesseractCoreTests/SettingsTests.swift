@@ -108,6 +108,8 @@ final class SettingsTests: XCTestCase {
         let l = TesseractSettings().lid
         XCTAssertFalse(l.enabled)
         XCTAssertEqual(l.mode, .wallpaperOnly)
+        XCTAssertEqual(l.effect, .duo)
+        XCTAssertFalse(l.useFixedStart)
         XCTAssertEqual(l.wallpaperPreset, .duo)
         XCTAssertEqual(l.desktopPreset, .duo)
         XCTAssertEqual(l.thresholdDegrees, 100)
@@ -126,5 +128,57 @@ final class SettingsTests: XCTestCase {
         var l = LidSettings()
         l.thresholdDegrees = 10
         XCTAssertEqual(l.thresholdDegrees, 60)
+    }
+
+    private func decodeLid(_ json: String) -> LidSettings? {
+        try? JSONDecoder().decode(TesseractSettings.self, from: Data(json.utf8)).lid
+    }
+
+    func testLidEffectMigration() {
+        XCTAssertEqual(decodeLid(#"{"lid":{"wallpaperPreset":"iris"}}"#)?.effect, .iris)
+        XCTAssertEqual(decodeLid(#"{"lid":{"desktopPreset":"fade"}}"#)?.effect, .fade)
+        XCTAssertEqual(decodeLid(#"{"lid":{"effect":"warp","wallpaperPreset":"iris"}}"#)?.effect, .warp)
+        XCTAssertEqual(decodeLid(#"{"lid":{"effect":"zzz","wallpaperPreset":7,"desktopPreset":"nope"}}"#)?.effect, .duo)
+        XCTAssertEqual(decodeLid(#"{"lid":{"effect":12}}"#)?.effect, .duo)
+        // An unknown wallpaper preset falls through to the desktop one.
+        XCTAssertEqual(decodeLid(#"{"lid":{"wallpaperPreset":"warp","desktopPreset":"iris"}}"#)?.effect, .iris)
+        // An unknown effect falls back to the legacy fields.
+        XCTAssertEqual(decodeLid(#"{"lid":{"effect":"zzz","wallpaperPreset":"tilt"}}"#)?.effect, .tilt)
+        // Other fields still decode beside the migration.
+        let l = decodeLid(#"{"lid":{"enabled":true,"wallpaperPreset":"fade","useFixedStart":true}}"#)
+        XCTAssertEqual(l?.enabled, true)
+        XCTAssertEqual(l?.useFixedStart, true)
+        XCTAssertEqual(decodeLid(#"{"lid":{"useFixedStart":"yes"}}"#)?.useFixedStart, false)
+    }
+
+    func testLidEncodesEffectNotLegacyPresets() throws {
+        var l = LidSettings()
+        l.effect = .eventHorizon
+        l.useFixedStart = true
+        let data = try JSONEncoder().encode(l)
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        XCTAssertEqual(object?["effect"] as? String, "eventHorizon")
+        XCTAssertEqual(object?["useFixedStart"] as? Bool, true)
+        XCTAssertNil(object?["wallpaperPreset"])
+        XCTAssertNil(object?["desktopPreset"])
+        XCTAssertEqual(try JSONDecoder().decode(LidSettings.self, from: data), l)
+
+        let store = makeStore()
+        var s = TesseractSettings()
+        s.lid = l
+        store.save(s)
+        XCTAssertEqual(store.load().lid.effect, .eventHorizon)
+    }
+
+    func testLegacyPresetAccessorsShareTheEffect() {
+        var l = LidSettings()
+        l.desktopPreset = .iris
+        XCTAssertEqual(l.effect, .iris)
+        XCTAssertEqual(l.wallpaperPreset, .iris)
+        l.wallpaperPreset = .tilt
+        XCTAssertEqual(l.effect, .tilt)
+        XCTAssertEqual(l.desktopPreset, .duo, "tilt has no Whole-desktop preset yet")
+        l.effect = .warp
+        XCTAssertEqual(l.wallpaperPreset, .duo)
     }
 }

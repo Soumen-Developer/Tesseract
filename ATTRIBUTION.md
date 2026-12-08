@@ -4,8 +4,8 @@ Tesseract is licensed under the [GNU General Public License v3.0 only](LICENSE)
 (`GPL-3.0-only`). It learns from, and in later stages may build on, the open-source projects
 below. Thank you to their authors.
 
-> **Tesseract contains no code copied from any of these projects** (v0.1 live wallpapers and
-> v0.2 lid effects alike). Mac Duo and LidAngleSensor are the references for the lid effects
+> **Tesseract contains no code copied from these projects, except the Mac Duo ports named in its
+> row below** (MIT; each ported file keeps Mac Duo's notice in its header). Mac Duo and LidAngleSensor are the references for the lid effects
 > that ship in v0.2; Atoll, DynamicNotch and mediaremote-adapter are listed because they shape
 > the notch island planned for v0.3. When code from one of them is brought in, the copied files
 > keep their original copyright and licence headers, and the entry below is updated to name
@@ -13,7 +13,7 @@ below. Thank you to their authors.
 
 | Project | Author | Licence | How Tesseract uses it | Stage |
 |---|---|---|---|---|
-| [Mac Duo](https://github.com/DhananjayBhosale/MacDuo) | Dhananjay Bhosale | MIT | **Reference for the shipped lid effects** (v0.2): the approach of capturing the screen and animating it as the lid closes, a progress curve driven by the lid angle, clearing the screen once the lid holds still (with hysteresis so slow motion doesn't count as still), and a Metal shader compiled at runtime. Tesseract's effects (`Sources/Lid/`, `Sources/TesseractCore/Lid/`, the wallpaper lid layer) and its shader (`Sources/Lid/FoldShader.swift`) are written fresh; no code was copied. | 2 (lid effects, shipped) |
+| [Mac Duo](https://github.com/DhananjayBhosale/MacDuo) | Dhananjay Bhosale | MIT | **Reference for the shipped lid effects** (v0.2): the approach of capturing the screen and animating it as the lid closes, a progress curve driven by the lid angle, clearing the screen once the lid holds still (with hysteresis so slow motion doesn't count as still), and a Metal shader compiled at runtime. Tesseract's effects (`Sources/Lid/`, `Sources/TesseractCore/Lid/`, the wallpaper lid layer) and its shader (`Sources/Lid/FoldShader.swift`) are written fresh. **Ported (stage 2.1):** `Sources/TesseractCore/Lid/LidRestingReference.swift` (`LidRestingReference` and `LidMath.restProgress`) adapts `LidMotionReference.swift` and the span rule of `FoldVisualState.at(angle:reference:)` in `FoldVisualAnimation.swift`: the effect starts from the angle the lid last rested at. | 2 (lid effects, shipped) |
 | [LidAngleSensor](https://github.com/samhenrigold/LidAngleSensor) | Sam Henri Gold | Apache-2.0 | **Reference for the shipped sensor reader** (v0.2): his documentation of the MacBook lid-angle HID sensor (usage page `0x20`, usage `0x8A`, feature report 1, the angle as a little-endian value in bytes 1–2). `LidSensor` (`Sources/Lid/LidSensor.swift`) and `LidMath.decodeReport` are written for Tesseract from that documented layout; no code was copied. | 2 (lid effects, shipped) |
 | [Atoll](https://github.com/Ebullioscopic/Atoll) | Ebullioscopic | GPL-3.0 | Reference for the notch island: window placement, states and activities. Pieces may be borrowed, with credit. | 3 (notch island, planned) |
 | [DynamicNotch](https://github.com/jackson-storm/DynamicNotch) | jackson-storm | GPL-3.0 | Reference for the notch island's shape and animation. Pieces may be borrowed, with credit. | 3 (notch island, planned) |

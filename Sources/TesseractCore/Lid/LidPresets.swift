@@ -18,6 +18,8 @@ public enum LidMode: String, Codable, CaseIterable {
     }
 }
 
+/// Legacy (stage 2): kept so older settings decode into `LidEffect`, and for the CA transform
+/// path until it moves to LidRender. `LidSettings` no longer stores it.
 public enum WallpaperLidPreset: String, Codable, CaseIterable {
     case duo, fade, tilt, iris
 
@@ -40,6 +42,8 @@ public enum WallpaperLidPreset: String, Codable, CaseIterable {
     }
 }
 
+/// Legacy (stage 2): kept so older settings decode into `LidEffect`, and for the Whole-desktop
+/// shader until it moves to LidRender. `LidSettings` no longer stores it.
 public enum DesktopLidPreset: String, Codable, CaseIterable {
     case duo, fade, iris
 

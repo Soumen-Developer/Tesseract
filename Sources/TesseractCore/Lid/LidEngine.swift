@@ -14,20 +14,36 @@ public struct LidFrame: Equatable {
 
 public struct LidEngine {
     private var stillness = LidStillness()
+    /// Where the effect starts when `useFixedStart` is off.
+    public private(set) var restingReference = LidRestingReference()
 
     public init() {}
 
     public mutating func observe(angle: Double?, at now: TimeInterval, settings: LidSettings) -> LidFrame {
         guard let angle else {
             stillness = LidStillness()
+            restingReference.reset()
             return LidFrame(target: 0, isMoving: false, isCleared: false)
         }
         stillness.observe(angle: angle, at: now, delay: settings.clearSeconds)
+        restingReference.observe(angle: angle, isStill: stillness.isStill)
         if stillness.isStill {
             return LidFrame(target: 0, isMoving: false, isCleared: true)
         }
-        let target = LidMath.progress(angle: angle, threshold: settings.thresholdDegrees)
-        return LidFrame(target: min(max(target, 0), 1), isMoving: true, isCleared: false)
+        return LidFrame(target: progress(angle: angle, settings: settings), isMoving: true, isCleared: false)
+    }
+
+    /// Progress for `angle` (for example an estimate between readings) against the current
+    /// start: the resting angle, or the fixed threshold when `useFixedStart` is on. Before the lid
+    /// has rested anywhere the threshold is the start in both cases.
+    public func progress(angle: Double, settings: LidSettings) -> Double {
+        let p: Double
+        if settings.useFixedStart {
+            p = LidMath.progress(angle: angle, threshold: settings.thresholdDegrees)
+        } else {
+            p = LidMath.restProgress(angle: angle, rest: restingReference.reference(fallback: settings.thresholdDegrees))
+        }
+        return min(max(p, 0), 1)
     }
 }
 

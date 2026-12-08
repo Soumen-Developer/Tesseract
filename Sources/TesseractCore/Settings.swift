@@ -52,8 +52,10 @@ public struct LidSettings: Codable, Equatable {
 
     public var enabled = false
     public var mode: LidMode = .wallpaperOnly
-    public var wallpaperPreset: WallpaperLidPreset = .duo
-    public var desktopPreset: DesktopLidPreset = .duo
+    /// The one effect, shared by both modes.
+    public var effect: LidEffect = .duo
+    /// Off: the effect starts from the angle the lid last rested at. On: from `thresholdDegrees`.
+    public var useFixedStart = false
     public var thresholdDegrees: Double = 100 {
         didSet {
             let c = min(max(thresholdDegrees, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
@@ -68,19 +70,58 @@ public struct LidSettings: Codable, Equatable {
     }
     public var blur = true
 
+    /// Legacy bridge onto `effect` for code not yet moved to `LidEffect`. Effects without a
+    /// wallpaper preset read as `.duo`. Not stored: only `effect` is encoded.
+    public var wallpaperPreset: WallpaperLidPreset {
+        get { WallpaperLidPreset(rawValue: effect.name) ?? .duo }
+        set { effect = LidEffect(newValue) }
+    }
+
+    /// Legacy bridge onto `effect`, as `wallpaperPreset`. Effects without a desktop preset read as `.duo`.
+    public var desktopPreset: DesktopLidPreset {
+        get { DesktopLidPreset(rawValue: effect.name) ?? .duo }
+        set { effect = LidEffect(newValue) }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, mode, effect, useFixedStart, thresholdDegrees, clearSeconds, blur
+        // Decode-only: settings saved before the single effect.
+        case wallpaperPreset, desktopPreset
+    }
+
     public init() {}
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
         mode = (try? c.decodeIfPresent(LidMode.self, forKey: .mode)) ?? .wallpaperOnly
-        wallpaperPreset = (try? c.decodeIfPresent(WallpaperLidPreset.self, forKey: .wallpaperPreset)) ?? .duo
-        desktopPreset = (try? c.decodeIfPresent(DesktopLidPreset.self, forKey: .desktopPreset)) ?? .duo
+        // `effect` if it is known, else migrate from `wallpaperPreset`, else `desktopPreset`, else Duo.
+        if let effect = try? c.decodeIfPresent(LidEffect.self, forKey: .effect) {
+            self.effect = effect
+        } else if let legacy = try? c.decodeIfPresent(WallpaperLidPreset.self, forKey: .wallpaperPreset) {
+            effect = LidEffect(legacy)
+        } else if let legacy = try? c.decodeIfPresent(DesktopLidPreset.self, forKey: .desktopPreset) {
+            effect = LidEffect(legacy)
+        } else {
+            effect = .duo
+        }
+        useFixedStart = (try? c.decodeIfPresent(Bool.self, forKey: .useFixedStart)) ?? false
         let rawThreshold = (try? c.decodeIfPresent(Double.self, forKey: .thresholdDegrees)) ?? 100
         thresholdDegrees = min(max(rawThreshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
         let rawClear = (try? c.decodeIfPresent(Double.self, forKey: .clearSeconds)) ?? 2
         clearSeconds = min(max(rawClear, Self.clearRange.lowerBound), Self.clearRange.upperBound)
         blur = (try? c.decodeIfPresent(Bool.self, forKey: .blur)) ?? true
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(mode, forKey: .mode)
+        try c.encode(effect, forKey: .effect)
+        try c.encode(useFixedStart, forKey: .useFixedStart)
+        try c.encode(thresholdDegrees, forKey: .thresholdDegrees)
+        try c.encode(clearSeconds, forKey: .clearSeconds)
+        try c.encode(blur, forKey: .blur)
     }
 }
 

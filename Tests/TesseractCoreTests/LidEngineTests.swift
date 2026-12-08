@@ -27,11 +27,27 @@ final class LidEngineTests: XCTestCase {
     }
 
     func testMoveAfterClearResumes() {
+        // Fixed start: any move off the clear resumes the effect measured from the threshold.
+        var fixed = s
+        fixed.useFixedStart = true
         var e = LidEngine()
-        for i in 0...21 { _ = e.observe(angle: 50, at: Double(i) * 0.1, settings: s) }
-        let f = e.observe(angle: 53, at: 2.2, settings: s)
+        for i in 0...21 { _ = e.observe(angle: 50, at: Double(i) * 0.1, settings: fixed) }
+        let f = e.observe(angle: 53, at: 2.2, settings: fixed)
         XCTAssertFalse(f.isCleared)
         XCTAssertGreaterThan(f.target, 0)
+
+        // Resting start (default): the clear at 50 becomes the start, so closing further resumes
+        // and opening above it shows nothing.
+        var r = LidEngine()
+        for i in 0...21 { _ = r.observe(angle: 50, at: Double(i) * 0.1, settings: s) }
+        let closing = r.observe(angle: 47, at: 2.2, settings: s)
+        XCTAssertFalse(closing.isCleared)
+        XCTAssertGreaterThan(closing.target, 0)
+        var o = LidEngine()
+        for i in 0...21 { _ = o.observe(angle: 50, at: Double(i) * 0.1, settings: s) }
+        let opening = o.observe(angle: 53, at: 2.2, settings: s)
+        XCTAssertFalse(opening.isCleared)
+        XCTAssertEqual(opening.target, 0)
     }
 
     func testNilReadingClears() {
@@ -75,5 +91,68 @@ final class LidTargetsTests: XCTestCase {
     }
     func testFirstBuiltIn() {
         XCTAssertEqual(LidTargets.builtInKey([("ext", false), ("a", true), ("b", true)]), "a")
+    }
+}
+
+final class LidRestingReferenceTests: XCTestCase {
+    func testRestingReferenceStartsImmediately() {
+        XCTAssertGreaterThan(LidMath.restProgress(angle: 130, rest: 132), 0)
+        XCTAssertEqual(LidMath.restProgress(angle: 132, rest: 132), 0)
+        XCTAssertEqual(LidMath.restProgress(angle: 140, rest: 132), 0)
+        XCTAssertEqual(LidMath.restProgress(angle: 5, rest: 132), 1)
+        // A low resting angle keeps a 20 degree span instead of compressing the effect.
+        XCTAssertEqual(LidMath.restProgress(angle: 10, rest: 20), 0.5, accuracy: 1e-12)
+
+        // Through the engine: hold at 132 until it clears, then close by 2 degrees.
+        var e = LidEngine()
+        let s = LidSettings()
+        var f = LidFrame(target: 0, isMoving: false, isCleared: false)
+        for i in 0...21 { f = e.observe(angle: 132, at: Double(i) * 0.1, settings: s) }
+        XCTAssertTrue(f.isCleared)
+        XCTAssertEqual(e.restingReference.restingAngle, 132)
+        f = e.observe(angle: 130, at: 2.2, settings: s)
+        XCTAssertTrue(f.isMoving)
+        XCTAssertGreaterThan(f.target, 0)
+        XCTAssertEqual(f.target, LidMath.restProgress(angle: 130, rest: 132), accuracy: 1e-12)
+    }
+
+    func testFixedStartStillWorks() {
+        var e = LidEngine()
+        var s = LidSettings()
+        s.useFixedStart = true
+        s.thresholdDegrees = 100
+        for i in 0...21 { _ = e.observe(angle: 132, at: Double(i) * 0.1, settings: s) }
+        let f = e.observe(angle: 130, at: 2.2, settings: s)
+        XCTAssertEqual(f.target, 0)
+        let g = e.observe(angle: 50, at: 2.3, settings: s)
+        XCTAssertEqual(g.target, LidMath.progress(angle: 50, threshold: 100), accuracy: 1e-12)
+    }
+
+    func testReferenceCapsAndFallsBack() {
+        var r = LidRestingReference()
+        XCTAssertNil(r.restingAngle)
+        XCTAssertEqual(r.reference(fallback: 100), 100)
+        r.observe(angle: 150, isStill: false)
+        XCTAssertNil(r.restingAngle)
+        r.observe(angle: 150, isStill: true)
+        XCTAssertEqual(r.restingAngle, 140)
+        XCTAssertEqual(r.reference(fallback: 100), 140)
+        // Jitter while still never walks the anchor; a new dwell replaces it in either direction.
+        r.observe(angle: 139, isStill: true)
+        XCTAssertEqual(r.restingAngle, 140)
+        r.observe(angle: 90, isStill: false)
+        r.observe(angle: 90, isStill: true)
+        XCTAssertEqual(r.restingAngle, 90)
+        r.observe(angle: nil, isStill: false)
+        XCTAssertNil(r.restingAngle)
+    }
+
+    func testEngineProgressHelperMatchesTarget() {
+        var e = LidEngine()
+        let s = LidSettings()
+        for i in 0...21 { _ = e.observe(angle: 120, at: Double(i) * 0.1, settings: s) }
+        let f = e.observe(angle: 80, at: 2.2, settings: s)
+        XCTAssertEqual(e.progress(angle: 80, settings: s), f.target, accuracy: 1e-12)
+        XCTAssertEqual(e.progress(angle: 79.4, settings: s), LidMath.restProgress(angle: 79.4, rest: 120), accuracy: 1e-12)
     }
 }
