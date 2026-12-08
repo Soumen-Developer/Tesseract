@@ -9,8 +9,10 @@ public struct LidOutput: Equatable {
     public var progress: Double
     /// The effective mode (full desktop falls back to wallpaper-only without Screen Recording).
     public var mode: LidMode
-    /// True while there is something to show below the threshold: progress above zero, or the lid
-    /// moving with a target above zero. Screen capture runs only while this is true.
+    /// True while there is something to show below the threshold: progress above 0.0005 (smaller
+    /// progress with nothing left to animate toward is snapped to 0), or the lid moving with a
+    /// target above zero. Screen capture runs only while this is true. Each lid session ends with
+    /// exactly one inactive output.
     public var active: Bool
 
     public init(progress: Double, mode: LidMode, active: Bool) {
@@ -22,9 +24,10 @@ public struct LidOutput: Equatable {
 
 /// Drives the lid effect: sensor readings go through `LidPollingPolicy` (sensor rate) and
 /// `LidEngine` (target); a 60 Hz main-thread animation timer smooths progress toward the target
-/// and emits `onOutput`, but only while progress differs from the target or the lid is moving
-/// below the threshold. When the timer stops it emits one final output, then nothing until the
-/// state changes. Disabled means no sensor, no timers.
+/// and emits `onOutput`, but only while progress differs from the target (a lid held still below
+/// the threshold ticks nothing). When the timer stops it emits one final output; with the timer
+/// stopped, an output is emitted only when it changes while active (e.g. the lid starts moving
+/// below the threshold). Disabled means no sensor, no timers.
 ///
 /// The sensor runs only while lid effects are on, the sensor exists and a built-in screen is
 /// present: in clamshell mode (lid closed on an external display) nothing polls. The app calls
@@ -79,6 +82,9 @@ public final class LidController {
     public var isSensorAvailable: Bool { sensorAvailability(false) }
 
     private static let idleFrame = LidFrame(target: 0, isMoving: false, isCleared: false)
+    /// Progress at or below this counts as nothing shown: with nothing left to animate toward, it
+    /// is snapped to 0, so a session ends with exactly one inactive output.
+    static let activeEpsilon = 0.0005
     private static let tickInterval: DispatchTimeInterval = .nanoseconds(1_000_000_000 / 60)
 
     private var settings = LidSettings()
@@ -289,9 +295,19 @@ public final class LidController {
 
     // MARK: - Animation
 
-    private var needsAnimation: Bool {
-        abs(progress - frame.target) > 0.0001 || (frame.isMoving && frame.target > 0)
+    /// The target the animation heads for: a target at or below `activeEpsilon` counts as 0.
+    private var animationTarget: Double {
+        frame.target > Self.activeEpsilon ? frame.target : 0
     }
+
+    /// Only a gap between progress and target needs the 60 Hz timer; a lid held still below the
+    /// threshold (moving per the engine, but with progress already at the target) needs none.
+    private var needsAnimation: Bool {
+        abs(progress - animationTarget) > 0.0001
+    }
+
+    /// For tests: the 60 Hz animation timer is running.
+    var isAnimating: Bool { animationTimer != nil }
 
     /// The mode outputs carry: the demo override or the applied mode, with full desktop falling
     /// back to wallpaper-only for the rest of a lid session whose capture failed.
@@ -306,12 +322,13 @@ public final class LidController {
         LidOutput(
             progress: progress,
             mode: outputMode,
-            active: progress > 0.0005 || (frame.isMoving && frame.target > 0)
+            active: progress > Self.activeEpsilon || (frame.isMoving && frame.target > 0)
         )
     }
 
     /// Starts the animation timer when there is something to animate; stops it (with one final
-    /// output) when there isn't.
+    /// output) when there isn't. With the timer stopped, emits only an output that changed while
+    /// active (or that turns inactive), so a still lid emits nothing.
     private func updateAnimation() {
         if needsAnimation {
             guard animationTimer == nil else { return }
@@ -326,6 +343,10 @@ public final class LidController {
         } else if animationTimer != nil {
             stopAnimationTimer()
             emit()
+        } else {
+            let output = currentOutput
+            let previous = lastEmitted ?? LidOutput(progress: 0, mode: output.mode, active: false)
+            if output != previous, output.active || previous.active { emit() }
         }
     }
 
@@ -333,7 +354,9 @@ public final class LidController {
         let now = Self.now()
         let dt = min(max(now - lastTick, 0), 0.1)
         lastTick = now
-        progress = LidMath.smooth(current: progress, target: frame.target, dt: dt)
+        let target = animationTarget
+        progress = LidMath.smooth(current: progress, target: target, dt: dt)
+        if target == 0, progress <= Self.activeEpsilon { progress = 0 }
         if !needsAnimation { stopAnimationTimer() }
         // While running this is the per-tick output; on the last tick it is the final one.
         emit()

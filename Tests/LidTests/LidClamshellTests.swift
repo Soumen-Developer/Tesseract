@@ -28,7 +28,7 @@ private final class FakeLidReport: @unchecked Sendable {
     }
 }
 
-/// Clamshell mode (no built-in screen), sensor re-probing, wake and the benign
+/// Clamshell mode (no built-in screen), sensor re-probing, wake, idle ticking and the benign
 /// "no built-in screen" capture errors, with an injected screen check, sensor and overlay.
 @MainActor
 final class LidClamshellTests: XCTestCase {
@@ -170,6 +170,23 @@ final class LidClamshellTests: XCTestCase {
         builtInPresent = false
         controller.systemDidWake()
         XCTAssertEqual(controller.currentRate, 0)
+    }
+
+    func testLidHeldStillBelowTheThresholdStopsTicking() async throws {
+        let report = FakeLidReport(angle: 40)
+        let controller = makeController(report: report)
+        var outputs: [LidOutput] = []
+        controller.onOutput = { outputs.append($0) }
+        controller.apply(enabled(), screenCaptureAllowed: false)
+
+        try await waitUntil(timeout: 5) { (outputs.last?.progress ?? 0) > 0.5 && !controller.isAnimating }
+        XCTAssertTrue(controller.frame.isMoving, "still before the clear time: the engine counts it as moving")
+        XCTAssertTrue(outputs.last?.active ?? false)
+        let count = outputs.count
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(outputs.count, count, "no 60 Hz outputs while the progress sits at its target")
+        XCTAssertFalse(controller.isAnimating)
+        controller.stop()
     }
 
     func testNoBuiltInScreenDuringBeginIsNotAFailure() async throws {

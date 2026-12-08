@@ -165,6 +165,37 @@ final class DesktopFoldOverlayTests: XCTestCase {
         try await waitUntil(timeout: 5) { self.recorder.events.last == "stopped" }
     }
 
+    func testWindowFadesInOverTheFirstFivePercent() async throws {
+        let overlay = try makeOverlay()
+        try await overlay.begin(preset: .duo, blur: true)
+        XCTAssertEqual(overlay.windowAlpha ?? -1, 0, accuracy: 1e-6, "invisible at progress 0")
+        overlay.update(progress: 0.025)
+        XCTAssertEqual(overlay.windowAlpha ?? -1, 0.5, accuracy: 1e-3)
+        overlay.update(progress: 0.05)
+        XCTAssertEqual(overlay.windowAlpha ?? -1, 1, accuracy: 1e-6)
+        overlay.update(progress: 0.6)
+        XCTAssertEqual(overlay.windowAlpha ?? -1, 1, accuracy: 1e-6)
+        overlay.update(progress: 0)
+        overlay.end()
+        try await waitUntil(timeout: 5) { self.recorder.events.last == "stopped" }
+    }
+
+    func testUnchangedUniformsDoNotRedraw() async throws {
+        let overlay = try makeOverlay()
+        try await overlay.begin(preset: .fade, blur: false)
+        let afterBegin = overlay.redrawCount
+        overlay.update(progress: 0.4)
+        XCTAssertEqual(overlay.redrawCount, afterBegin + 1)
+        overlay.update(progress: 0.4)
+        overlay.update(progress: 0.4)
+        XCTAssertEqual(overlay.redrawCount, afterBegin + 1, "same uniforms: no redraw")
+        overlay.update(progress: 0.5)
+        XCTAssertEqual(overlay.redrawCount, afterBegin + 2)
+        overlay.update(progress: 0)
+        overlay.end()
+        try await waitUntil(timeout: 5) { self.recorder.events.last == "stopped" }
+    }
+
     func testHungCaptureStartTimesOutAndTearsDown() async throws {
         let overlay = try makeOverlay { $0.startDelay = 2_000_000_000 }
         overlay.beginTimeout = 0.2

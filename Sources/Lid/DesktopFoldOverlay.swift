@@ -65,11 +65,14 @@ struct DesktopFoldEnvironment {
 /// The full-desktop lid effect: a ScreenCaptureKit stream of the built-in display drawn through
 /// `FoldShader` into a click-through overlay window above everything on the built-in screen.
 ///
-/// Lifecycle: `begin` shows the (still empty) window, then starts the stream with only that
-/// window excluded, so Tesseract's live wallpaper is captured; `update` sets the progress and
-/// redraws; `end` animates the progress to 0 on the latest frame, then orders the window out,
-/// releases it with the textures, and stops the stream. Nothing exists between `end` and the next
-/// `begin` except the renderer's compiled pipeline. `end` also runs when the screens sleep and when no `update` arrived for 6 s (a
+/// Lifecycle: `begin` shows the (still empty, fully transparent) window, then starts the stream
+/// with only that window excluded, so Tesseract's live wallpaper is captured; `update` sets the
+/// progress and redraws (only when the uniforms changed); `end` animates the progress to 0 on the
+/// latest frame, then orders the window out, releases it with the textures, and stops the stream.
+/// Nothing exists between `end` and the next `begin` except the renderer's compiled pipeline.
+/// The window fades in over the first 5 % of progress (and out over the last 5 % of the clear),
+/// so a small nudge past the threshold doesn't swap the crisp desktop for the half-resolution
+/// capture. `end` also runs when the screens sleep and when no `update` arrived for 6 s (a
 /// watchdog, so the overlay can never get stuck on screen; above the longest "clear after holding
 /// still" time, 5 s, so a held lid never trips it); the overlay is torn down at once when the
 /// built-in screen goes away (clamshell). Those three report `onEnded` once torn down.
@@ -87,8 +90,15 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
     /// clear time (`LidSettings.clearRange`, 5 s) plus a margin, so a lid held still while the
     /// effect waits to clear (no new outputs) never trips it.
     private static let watchdogTimeout: TimeInterval = 6
+    /// The window's alpha ramps 0 → 1 over this much progress.
+    static let fadeInProgress = 0.05
+
     /// Seconds ScreenCaptureKit gets in `begin` (tests shorten it).
     var beginTimeout: TimeInterval = 3
+    /// For tests: how many redraws were actually requested from the view.
+    private(set) var redrawCount = 0
+    /// For tests: the overlay window's alpha, or nil without a window.
+    var windowAlpha: CGFloat? { window?.alphaValue }
 
     private enum Phase { case idle, starting, running, clearing }
 
@@ -156,7 +166,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
             phase = .running
             lastUpdate = Self.now()
             startWatchdog()
-            redraw()
+            redraw(force: true)
             return
         case .idle:
             break
@@ -224,7 +234,7 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
             startWatchdog()
             observeSleep()
             observeScreens()
-            redraw()
+            redraw(force: true)
             Self.log.log("lid overlay shown preset=\(preset.rawValue, privacy: .public) level=\(window.level.rawValue, privacy: .public)")
         } catch {
             finishEnd()
@@ -285,15 +295,21 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
         view.layer?.isOpaque = false
         view.delegate = renderer
         window.contentView = view
+        window.alphaValue = 0   // fades in with progress (see `redraw`)
         self.window = window
         self.view = view
         window.orderFrontRegardless()
         return window
     }
 
-    private func redraw() {
+    /// Sets the window's fade and, if the uniforms changed (or `force`), asks for a draw.
+    private func redraw(force: Bool = false) {
         guard let renderer, let view else { return }
-        renderer.uniforms = DesktopFoldUniforms.make(preset, progress: progress, blur: blur)
+        window?.alphaValue = CGFloat(min(max(progress / Self.fadeInProgress, 0), 1))
+        let uniforms = DesktopFoldUniforms.make(preset, progress: progress, blur: blur)
+        guard force || uniforms != renderer.uniforms else { return }
+        renderer.uniforms = uniforms
+        redrawCount += 1
         view.needsDisplay = true
     }
 
