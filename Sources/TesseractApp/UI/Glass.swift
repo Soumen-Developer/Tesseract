@@ -139,6 +139,23 @@ struct TesseractBackdrop: View {
     }
 }
 
+// MARK: - SF Symbols
+
+/// SF Symbols newer than macOS 13, swapped for an older look-alike there. Checked against the
+/// system's `name_availability.plist`: `macbook` and `gauge.with.dots.needle.67percent` are
+/// SF Symbols 5 (macOS 14); `laptopcomputer` and `speedometer` are macOS 11.
+enum SymbolCompat {
+    private static let macOS13Fallbacks = [
+        "macbook": "laptopcomputer",
+        "gauge.with.dots.needle.67percent": "speedometer",
+    ]
+
+    static func resolve(_ name: String) -> String {
+        if #available(macOS 14, *) { return name }
+        return macOS13Fallbacks[name] ?? name
+    }
+}
+
 // MARK: - Page structure
 
 /// The top of every page: a coloured symbol tile, a title and one plain sentence.

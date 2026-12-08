@@ -112,7 +112,7 @@ struct WallpaperPage: View {
                 .fixedSize()
             }
             RowDivider()
-            SettingRow(symbol: "gauge.with.dots.needle.67percent", tint: Color(red: 0.95, green: 0.55, blue: 0.15),
+            SettingRow(symbol: SymbolCompat.resolve("gauge.with.dots.needle.67percent"), tint: Color(red: 0.95, green: 0.55, blue: 0.15),
                        title: "Speed", detail: "Slow the video down or speed it up.") {
                 HStack(spacing: 12) {
                     VStack(spacing: 2) {

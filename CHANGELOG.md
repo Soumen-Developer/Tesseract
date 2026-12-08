@@ -15,7 +15,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   see a short explanation instead.
 - **Lid Effects On/Off** in the menu-bar menu (hidden without the sensor), and a lid effects
   switch in the first-run guide (on by default on Macs with the sensor).
-- `--render-screenshots` also writes `lid.png` and `onboarding-features.png`.
+- `--render-screenshots` also writes `lid.png`, `lid-finetune.png` and `onboarding-features.png`.
 
 ## [0.1.0] - 2026-12-07
 

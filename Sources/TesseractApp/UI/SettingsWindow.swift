@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import TesseractCore
 
@@ -24,7 +25,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape.fill"
         case .wallpaper: return "play.rectangle.fill"
-        case .lid: return LidSymbol.resolve("macbook")
+        case .lid: return SymbolCompat.resolve("macbook")
         case .advanced: return "slider.horizontal.3"
         case .about: return "info.circle.fill"
         }
@@ -46,6 +47,8 @@ final class SettingsNavigation: ObservableObject {
     @Published var page: SettingsPage? = .general
     /// True while the window is in the Dock: pages stop any live sampling.
     @Published var isMiniaturized = false
+    /// `--render-screenshots` only: an anchor for the Lid Effects page to scroll to.
+    @Published var lidScrollTarget: String?
 }
 
 /// What the wallpaper is doing right now, in one word: shared by the sidebar footer and General.
@@ -164,6 +167,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let state: AppState
     private let showOnboarding: () -> Void
     private let snapshotMode: Bool
+    private var stepAsideSubscription: AnyCancellable?
+    /// True while the window is faded out for a wallpaper-only "Try it" demo.
+    private var steppedAside = false
 
     init(state: AppState, showOnboarding: @escaping () -> Void, snapshotMode: Bool = false) {
         self.state = state
@@ -174,11 +180,41 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if !snapshotMode { window.setFrameAutosaveName("TesseractSettings") }
         super.init(window: window)
         window.delegate = self
+        stepAsideSubscription = state.$settingsStepsAside
+            .removeDuplicates()
+            .sink { [weak self] aside in self?.stepAside(aside) }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    /// Fades the window out (and lets clicks through) while a wallpaper-only "Try it" demo plays,
+    /// then fades it back in and makes it key again.
+    private func stepAside(_ aside: Bool) {
+        guard let window else { return }
+        if aside {
+            guard window.isVisible, !window.isMiniaturized else { return }
+            steppedAside = true
+            window.ignoresMouseEvents = true
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2
+                window.animator().alphaValue = 0
+            }
+        } else {
+            guard steppedAside else { return }
+            steppedAside = false
+            window.ignoresMouseEvents = false
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2
+                window.animator().alphaValue = 1
+            }
+            if window.isVisible {
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
     }
 
     /// Brings the window to the front, optionally on `page`.
@@ -221,6 +257,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if steppedAside {   // closed mid-demo: come back at full opacity next time
+            steppedAside = false
+            window?.alphaValue = 1
+            window?.ignoresMouseEvents = false
+        }
         // Tear the SwiftUI tree down once the window is gone (onDisappear stops any timers).
         DispatchQueue.main.async { [weak self] in
             guard let window = self?.window, !window.isVisible else { return }
@@ -344,18 +385,25 @@ struct SettingsRootView: View {
 }
 
 /// Scrollable page body with consistent margins (and room for the transparent titlebar).
+/// `scrollTarget` (an `.id` inside the content) scrolls there when it is set.
 struct PageScroll<Content: View>: View {
+    var scrollTarget: String?
     @ViewBuilder var content: Content
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                content
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    content
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 34)
+                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 34)
-            .padding(.bottom, 28)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .onChange(of: scrollTarget) { target in
+                if let target { proxy.scrollTo(target, anchor: .top) }
+            }
         }
     }
 }
@@ -363,7 +411,8 @@ struct PageScroll<Content: View>: View {
 // MARK: - Screenshots (--render-screenshots <dir>)
 
 /// Draws each settings page into `<dir>/<page>.png` and the first and features steps of the guide
-/// into `onboarding.png` and `onboarding-features.png`, at 2×, using a throwaway demo library and
+/// into `onboarding.png` and `onboarding-features.png` (plus `lid-finetune.png`, the Lid Effects
+/// page scrolled to Fine-tune), at 2×, using a throwaway demo library and
 /// settings domain, then quits. Never starts playback or touches the system wallpaper. The lid
 /// controls are drawn as if the Mac had the lid-angle sensor (`assumeLidSensor`).
 @MainActor
@@ -402,6 +451,13 @@ enum ScreenshotRenderer {
                 // The Advanced page needs a few one-second samples for its numbers and sparklines.
                 try await Task.sleep(nanoseconds: page == .advanced ? 3_200_000_000 : 700_000_000)
                 try capture(settings.window, to: dir.appendingPathComponent("\(page.rawValue).png"))
+                if page == .lid {
+                    // The lower half of the page: the sliders and Soft blur.
+                    settings.navigation.lidScrollTarget = LidPage.fineTuneAnchor
+                    try await Task.sleep(nanoseconds: 700_000_000)
+                    try capture(settings.window, to: dir.appendingPathComponent("lid-finetune.png"))
+                    settings.navigation.lidScrollTarget = nil
+                }
             }
             settings.close()
 

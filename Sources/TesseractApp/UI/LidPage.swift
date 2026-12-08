@@ -20,18 +20,13 @@ extension EnvironmentValues {
     }
 }
 
-/// SF Symbols newer than macOS 13, swapped for an older look-alike there (`macbook` is
-/// SF Symbols 5, macOS 14; `laptopcomputer` is macOS 11). Every lid symbol shown goes through it.
-enum LidSymbol {
-    static func resolve(_ name: String) -> String {
-        if #available(macOS 14, *) { return name }
-        return name == "macbook" ? "laptopcomputer" : name
-    }
-}
-
 struct LidPage: View {
     @EnvironmentObject private var state: AppState
+    @EnvironmentObject private var navigation: SettingsNavigation
     @Environment(\.assumeLidSensor) private var assumeLidSensor
+
+    /// The Fine-tune section's scroll anchor (used by `--render-screenshots`).
+    static let fineTuneAnchor = "lid.fineTune"
 
     /// The knob's value while a slider is dragged (written to the settings on release).
     @State private var draftThreshold: Double?
@@ -41,11 +36,12 @@ struct LidPage: View {
 
     private var sensorAvailable: Bool { assumeLidSensor || state.lid.isSensorAvailable }
     private var lid: LidSettings { state.settings.lid }
-    /// Whole desktop was chosen but Screen Recording isn't allowed (yet).
-    private var waitingForPermission: Bool { lid.mode == .fullDesktop && !state.screenCaptureAllowed }
+    /// Everything below the main switch is dimmed and locked while lid effects are off ("Try it"
+    /// stays available, so an effect can be previewed before switching on).
+    private var dimmed: Bool { !lid.enabled }
 
     var body: some View {
-        PageScroll {
+        PageScroll(scrollTarget: navigation.lidScrollTarget) {
             PageHeader(symbol: SettingsPage.lid.symbol, tint: SettingsPage.lid.tint, title: "Lid Effects",
                        subtitle: "Your desktop reacts as you close your MacBook's lid.")
             if sensorAvailable {
@@ -89,16 +85,13 @@ struct LidPage: View {
             }
         }
 
-        if let error = state.lastError, Self.lidMessages.contains(error), !waitingForPermission {
-            ErrorBanner(message: error) { state.lastError = nil }
-        }
-
         modeSection
         presetSection
         fineTuneSection
+            .id(Self.fineTuneAnchor)
+            .disabled(dimmed)
+            .opacity(dimmed ? 0.45 : 1)
     }
-
-    private static let lidMessages = [LidController.screenRecordingMessage, LidController.captureErrorMessage]
 
     // MARK: Mode
 
@@ -106,14 +99,14 @@ struct LidPage: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Where it shows")
             HStack(spacing: 14) {
-                ModeCard(symbol: LidSymbol.resolve(LidMode.wallpaperOnly.symbol), title: LidMode.wallpaperOnly.title,
+                ModeCard(symbol: SymbolCompat.resolve(LidMode.wallpaperOnly.symbol), title: LidMode.wallpaperOnly.title,
                          badge: "No permission needed",
                          detail: "Only your wallpaper moves. Your windows stay put.",
                          selected: lid.mode == .wallpaperOnly) {
                     state.settings.lid.mode = .wallpaperOnly
                 }
                 .accessibilityLabel("Wallpaper only — no permission needed")
-                ModeCard(symbol: LidSymbol.resolve(LidMode.fullDesktop.symbol), title: LidMode.fullDesktop.title,
+                ModeCard(symbol: SymbolCompat.resolve(LidMode.fullDesktop.symbol), title: LidMode.fullDesktop.title,
                          badge: "Needs Screen Recording",
                          detail: "Everything on the built-in screen folds away, windows too.",
                          selected: lid.mode == .fullDesktop) {
@@ -121,14 +114,23 @@ struct LidPage: View {
                 }
                 .accessibilityLabel("Whole desktop — needs Screen Recording")
             }
-            if waitingForPermission {
+            .disabled(dimmed)
+            .opacity(dimmed ? 0.45 : 1)
+            switch state.lidBanner {
+            case .none:
+                EmptyView()
+            case .needsScreenRecording:
                 permissionBanner
+            case .captureFailed:
+                ErrorBanner(message: LidController.captureErrorMessage) { state.dismissLidCaptureFailure() }
             }
         }
     }
 
-    /// The only place Screen Recording is ever requested: the user just picked Whole desktop.
+    /// The only place Screen Recording is ever requested: the user just switched to Whole desktop
+    /// (a click on the already selected card asks nothing; the banner's Open Settings is the way on).
     private func chooseWholeDesktop() {
+        guard lid.mode != .fullDesktop else { return }
         state.settings.lid.mode = .fullDesktop   // kept even if access is denied
         state.requestScreenCapture()
     }
@@ -142,6 +144,10 @@ struct LidPage: View {
                 Text("Using wallpaper only until Screen Recording is allowed.")
                     .font(.system(size: 12.5, weight: .semibold))
                 Text("Turn on Tesseract in System Settings → Privacy & Security → Screen Recording.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("If it still says wallpaper only after you allow it, quit and reopen Tesseract.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -162,6 +168,8 @@ struct LidPage: View {
             sectionTitle("Effect")
             VStack(alignment: .leading, spacing: 14) {
                 presetGrid
+                    .disabled(dimmed)
+                    .opacity(dimmed ? 0.45 : 1)
                 HStack(spacing: 12) {
                     Text(tryItHint)
                         .font(.system(size: 11.5))
@@ -184,14 +192,16 @@ struct LidPage: View {
     }
 
     /// Says what "Try it" will play: it previews the effective mode, so while Whole desktop waits
-    /// for permission it plays the wallpaper preset, and says which.
+    /// for permission it plays the wallpaper preset, and says which. Wallpaper-only previews fade
+    /// Settings out for the demo (see `AppState.settingsStepsAside`).
     private var tryItHint: String {
+        let stepAside = "Settings steps aside for 3 seconds so you can watch."
         if lid.mode == .fullDesktop {
             return state.screenCaptureAllowed
                 ? "Plays the effect for 3 seconds over your built-in screen."
-                : "Until Screen Recording is allowed, this plays the wallpaper effect (\(lid.wallpaperPreset.title)) for 3 seconds."
+                : "Until Screen Recording is allowed, this plays the wallpaper effect (\(lid.wallpaperPreset.title)). \(stepAside)"
         }
-        return "Plays the effect for 3 seconds on your built-in screen's wallpaper."
+        return "Plays on your wallpaper. \(stepAside)"
     }
 
     private var presetColumns: [GridItem] {
@@ -205,14 +215,14 @@ struct LidPage: View {
         LazyVGrid(columns: presetColumns, alignment: .leading, spacing: 12) {
             if lid.mode == .fullDesktop {
                 ForEach(DesktopLidPreset.allCases, id: \.self) { preset in
-                    PresetTile(symbol: LidSymbol.resolve(preset.symbol), title: preset.title, summary: Self.summary(preset),
+                    PresetTile(symbol: SymbolCompat.resolve(preset.symbol), title: preset.title, summary: Self.summary(preset),
                                selected: lid.desktopPreset == preset) {
                         state.settings.lid.desktopPreset = preset
                     }
                 }
             } else {
                 ForEach(WallpaperLidPreset.allCases, id: \.self) { preset in
-                    PresetTile(symbol: LidSymbol.resolve(preset.symbol), title: preset.title, summary: Self.summary(preset),
+                    PresetTile(symbol: SymbolCompat.resolve(preset.symbol), title: preset.title, summary: Self.summary(preset),
                                selected: lid.wallpaperPreset == preset) {
                         state.settings.lid.wallpaperPreset = preset
                     }

@@ -24,6 +24,17 @@ final class AppState: ObservableObject {
     @Published private(set) var screenCaptureAllowed = false
     /// True while the Lid Effects page's "Try it" demo plays.
     @Published private(set) var isLidDemoRunning = false
+    /// True while a wallpaper-only "Try it" demo plays: the Settings window steps aside so the
+    /// wallpaper can be seen. Cleared when the demo ends, or after 6 s at the latest.
+    @Published private(set) var settingsStepsAside = false
+    /// Why the last full-desktop session fell back to wallpaper-only; dropped once it no longer
+    /// applies (see `LidBanner.keepsFailure`). Only the Lid Effects page shows it.
+    @Published private(set) var lidCaptureFailure: LidCaptureFailure?
+
+    /// What the Lid Effects page warns about right now.
+    var lidBanner: LidBanner {
+        LidBanner.make(requested: settings.lid.mode, screenCaptureAllowed: screenCaptureAllowed, failure: lidCaptureFailure)
+    }
 
     @Published var isPlaying = false
     /// Overall progress (0...1) of the running `addVideos` batch; nil when idle.
@@ -236,16 +247,23 @@ final class AppState: ObservableObject {
                 lidDemoSawActive = false
                 lidDemoDesktop = false
                 isLidDemoRunning = false
+                settingsStepsAside = false
             } else if output.active {
                 lidDemoSawActive = true
             }
         }
     }
 
-    /// The full-desktop effect failed (or can't run): log it and show the message.
+    /// The full-desktop effect failed (or can't run): log it and keep the reason for the Lid
+    /// Effects page (never the shared `lastError`, which other pages show).
     private func lidCaptureFailed(_ message: String) {
         Self.lidLog.log("lid capture failure: \(message, privacy: .public)")
-        lastError = message
+        lidCaptureFailure = message == LidController.screenRecordingMessage ? .permission : .error
+    }
+
+    /// The Lid Effects page's dismiss button on a capture failure.
+    func dismissLidCaptureFailure() {
+        lidCaptureFailure = nil
     }
 
     /// Hands the stored lid settings to the controller with the current Screen Recording state
@@ -253,7 +271,11 @@ final class AppState: ObservableObject {
     /// permission changes.
     private func applyLid() {
         guard started else { return }
+        let wasAllowed = screenCaptureAllowed
         screenCaptureAllowed = CGPreflightScreenCaptureAccess()
+        if !LidBanner.keepsFailure(requested: settings.lid.mode, wasAllowed: wasAllowed, isAllowed: screenCaptureAllowed) {
+            lidCaptureFailure = nil
+        }
         lid.apply(settings.lid, screenCaptureAllowed: screenCaptureAllowed)
     }
 
@@ -288,14 +310,18 @@ final class AppState: ObservableObject {
         isLidDemoRunning = true
         lidDemoGeneration += 1
         let generation = lidDemoGeneration
-        runLidDemo(preset: settings.lid.wallpaperPreset,
-                   desktopPreset: mode == .fullDesktop ? settings.lid.desktopPreset : nil) { _ in }
-        // The demo ends with its effect (see lidOutputChanged); this only re-enables the button if
-        // that end never arrives.
+        let played = runLidDemo(preset: settings.lid.wallpaperPreset,
+                                desktopPreset: mode == .fullDesktop ? settings.lid.desktopPreset : nil) { _ in }
+        // The wallpaper sits behind Settings: step aside while it plays. (The full-desktop overlay
+        // is above every window, so it needs nothing.)
+        settingsStepsAside = played == .wallpaperOnly
+        // The demo ends with its effect (see lidOutputChanged); this is the safety net that brings
+        // Settings back and re-enables the button if that end never arrives.
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard let self, self.lidDemoGeneration == generation else { return }
             self.isLidDemoRunning = false
+            self.settingsStepsAside = false
         }
     }
 
