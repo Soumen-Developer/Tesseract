@@ -222,6 +222,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         installContentIfNeeded()
         if let page { navigation.page = page }
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        // Always come back visible and clickable: a window closed during the "Try it" fade-out can
+        // finish that animation at alpha 0. The zero-length animation replaces any fade still running.
+        if let window {
+            steppedAside = false
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                window.animator().alphaValue = 1
+            }
+            window.alphaValue = 1
+            window.ignoresMouseEvents = false
+        }
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
