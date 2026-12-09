@@ -342,7 +342,7 @@ Handy launch arguments for scripting and testing:
 | `--render-lid-frames <effect> <dir> [image]` | Draw a test picture (or `image`) through a lid effect (`duo`, `fade`, `iris`, `tilt`, …) at progress 0, 0.25, 0.5, 0.75 and 0.9 into `<dir>/<effect>-<p>.png`, then quit. For checking an effect by eye; never touches your library or wallpaper. |
 | `--lid-diagnostics` | Print the lid angle, how often the sensor is read, and the effect's progress for 10 seconds, then quit. Prints `lid sensor: not available` on Macs without the sensor. |
 | `--lid-demo [duo\|fade\|tilt\|iris]` | Start normally, then play a 3-second lid effect on the wallpaper without moving the lid. Saved settings are left alone. |
-| `--lid-demo-mode desktop` | With `--lid-demo duo`, `fade` or `iris`: play the demo on the whole desktop instead (needs Screen Recording already allowed; otherwise it falls back to the wallpaper). |
+| `--lid-demo-mode desktop` | With `--lid-demo <effect>` (`duo`, `fade`, `iris`, `tilt`, …): play the demo on the whole desktop instead (needs Screen Recording already allowed; otherwise it falls back to the wallpaper). |
 
 The demo writes what it did to the macOS log. Read it with
 `log show --last 2m --style compact --predicate 'subsystem == "io.github.soumen-developer.tesseract"'`.

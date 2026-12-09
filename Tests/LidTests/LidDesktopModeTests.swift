@@ -1,3 +1,5 @@
+import LidRender
+import QuartzCore
 import XCTest
 @testable import Lid
 import TesseractCore
@@ -11,16 +13,19 @@ final class LidDesktopModeTests: XCTestCase {
         var onEnded: (() -> Void)?
         var status: DesktopOverlayStatus = .idle
         var warmUps = 0
-        var beginCalls: [(preset: DesktopLidPreset, blur: Bool)] = []
-        var updates: [Double] = []
+        /// The snapshot each `begin` saw first, and its motion provider.
+        var beginCalls: [(effect: LidEffect, blur: Bool)] = []
+        var motion: (@Sendable () -> LidMotionSnapshot)?
         var endCalls = 0
         var error: Error?
         var beginDelayNanoseconds: UInt64 = 0
-        /// Events in order: "begin", "begun", "update", "end".
+        /// Events in order: "begin", "begun", "end".
         var events: [String] = []
 
-        func begin(preset: DesktopLidPreset, blur: Bool) async throws {
-            beginCalls.append((preset, blur))
+        func begin(motion: @escaping @Sendable () -> LidMotionSnapshot) async throws {
+            let snapshot = motion()
+            beginCalls.append((snapshot.effect, snapshot.blur))
+            self.motion = motion
             events.append("begin")
             if beginDelayNanoseconds > 0 { try? await Task.sleep(nanoseconds: beginDelayNanoseconds) }
             if let error { throw error }
@@ -29,22 +34,17 @@ final class LidDesktopModeTests: XCTestCase {
 
         func warmUp() { warmUps += 1 }
 
-        func update(progress: Double) {
-            updates.append(progress)
-            if events.last != "update" { events.append("update") }
-        }
-
         func end() {
             endCalls += 1
             events.append("end")
         }
     }
 
-    private func settings(mode: LidMode, preset: DesktopLidPreset = .duo) -> LidSettings {
+    private func settings(mode: LidMode, effect: LidEffect = .duo) -> LidSettings {
         var s = LidSettings()
         s.enabled = false
         s.mode = mode
-        s.desktopPreset = preset
+        s.effect = effect
         return s
     }
 
@@ -76,7 +76,7 @@ final class LidDesktopModeTests: XCTestCase {
         XCTAssertTrue(failures.isEmpty, "a resolved fallback is not a capture failure")
     }
 
-    func testFullDesktopDemoDrivesOverlayBeginUpdateEnd() async throws {
+    func testFullDesktopDemoDrivesOverlayBeginAndEnd() async throws {
         let fake = FakeOverlay()
         let controller = makeController(fake)
         var outputs: [LidOutput] = []
@@ -85,18 +85,24 @@ final class LidDesktopModeTests: XCTestCase {
         controller.onCaptureFailure = { failures.append($0) }
         controller.apply(settings(mode: .wallpaperOnly), screenCaptureAllowed: true)
 
-        controller.runDemo(duration: 1, mode: .fullDesktop, desktopPreset: .iris)
-        try await waitUntil(timeout: 5) { outputs.last.map { !$0.active } ?? false }
+        controller.runDemo(duration: 1, mode: .fullDesktop, effect: .iris)
+        var peak = 0.0
+        let deadline = Date().addingTimeInterval(5)
+        while outputs.last?.active != false, Date() < deadline {
+            if let motion = fake.motion { peak = max(peak, motion().progressAt(CACurrentMediaTime())) }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
 
+        XCTAssertEqual(outputs.map(\.active), [true, false], "one session: one active, one inactive output")
         XCTAssertTrue(outputs.allSatisfy { $0.mode == .fullDesktop })
         XCTAssertEqual(fake.beginCalls.count, 1, "one begin per lid session")
-        XCTAssertEqual(fake.beginCalls.first?.preset, .iris)
+        XCTAssertEqual(fake.beginCalls.first?.effect, .iris)
         XCTAssertEqual(fake.beginCalls.first?.blur, true)
-        XCTAssertGreaterThan(fake.updates.count, 10)
-        XCTAssertEqual(fake.updates.max() ?? 0, 0.933, accuracy: 0.02)
+        XCTAssertGreaterThan(peak, 0.92, "the overlay reads the sweep from the snapshot (0.933 at 20°)")
+        XCTAssertLessThan(peak, 0.98)
         XCTAssertEqual(fake.endCalls, 1)
-        XCTAssertEqual(fake.events.first, "begin")
-        XCTAssertEqual(fake.events.last, "end")
+        XCTAssertEqual(fake.events, ["begin", "begun", "end"])
+        XCTAssertEqual(fake.motion?().active, false, "the snapshot reads inactive after the session")
         XCTAssertTrue(failures.isEmpty)
 
         // The override is gone once the demo settled: a plain demo uses the applied mode again.
@@ -152,8 +158,7 @@ final class LidDesktopModeTests: XCTestCase {
         controller.stop()
         XCTAssertEqual(fake.endCalls, 0, "end waits for the running begin")
         try await waitUntil(timeout: 5) { fake.endCalls == 1 }
-        XCTAssertEqual(fake.events.filter { $0 != "update" }, ["begin", "begun", "end"], "no second begin")
-        XCTAssertEqual(fake.events.last, "end", "no update after stop")
+        XCTAssertEqual(fake.events, ["begin", "begun", "end"], "no second begin")
         XCTAssertEqual(outputs.last, LidOutput(progress: 0, mode: .fullDesktop, active: false))
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(fake.endCalls, 1)
@@ -170,7 +175,7 @@ final class LidDesktopModeTests: XCTestCase {
         controller.apply(settings(mode: .fullDesktop), screenCaptureAllowed: true)
 
         controller.runDemo(duration: 2)
-        try await waitUntil(timeout: 5) { fake.updates.count > 3 }
+        try await waitUntil(timeout: 5) { fake.events.contains("begun") && controller.progress > 0.1 }
         fake.onFailure?(DesktopFoldError.displayNotShareable)
         let failedAt = outputs.count
         try await waitUntil(timeout: 5) { outputs.last.map { !$0.active } ?? false }
@@ -186,8 +191,9 @@ final class LidDesktopModeTests: XCTestCase {
         controller.apply(settings(mode: .fullDesktop), screenCaptureAllowed: true)
 
         controller.runDemo(duration: 2)
-        try await waitUntil(timeout: 5) { fake.events.contains("begun") && fake.updates.count > 3 }
-        // The overlay ended itself (watchdog or screens asleep) while the lid is still active.
+        try await waitUntil(timeout: 5) { fake.events.contains("begun") && controller.progress > 0.1 }
+        // The overlay ended itself (watchdog or screens asleep) while the lid is still active: the
+        // next reading begins it again.
         fake.onEnded?()
         try await waitUntil(timeout: 5) { fake.beginCalls.count == 2 }
         XCTAssertEqual(fake.endCalls, 0, "the controller doesn't end an overlay that ended itself")

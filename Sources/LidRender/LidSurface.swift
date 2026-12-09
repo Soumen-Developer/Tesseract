@@ -11,14 +11,19 @@ public struct LidMotionSnapshot: Sendable {
     /// Progress (0...1) at a presentation time (seconds, `CACurrentMediaTime` base). Called on
     /// the clock thread, so it must be thread-safe.
     public var progressAt: @Sendable (CFTimeInterval) -> Double
+    /// The blur's strength (0...1) at a presentation time: Mac Duo's defocus curve
+    /// (`LidVisualState`), which lags the fold. Nil: the shader derives it from the progress
+    /// (`pow(p, 0.7)`). Called on the clock thread, like `progressAt`.
+    public var defocusAt: (@Sendable (CFTimeInterval) -> Double)?
     public var blur: Bool
     /// The host's session is live (diagnostics and the host's watchdog; drawing doesn't use it).
     public var active: Bool
 
     public init(effect: LidEffect, progressAt: @escaping @Sendable (CFTimeInterval) -> Double,
-                blur: Bool, active: Bool) {
+                defocusAt: (@Sendable (CFTimeInterval) -> Double)? = nil, blur: Bool, active: Bool) {
         self.effect = effect
         self.progressAt = progressAt
+        self.defocusAt = defocusAt
         self.blur = blur
         self.active = active
     }
@@ -26,10 +31,15 @@ public struct LidMotionSnapshot: Sendable {
 
 /// What a surface has done in the current (or last) session, for diagnostics and tests.
 public struct LidSurfaceStats: Equatable, Sendable {
+    /// Display-clock ticks seen by the session, drawn or not (the host's watchdog checks that
+    /// this keeps growing).
+    public var ticks = 0
     public var drawnFrames = 0
     public var presentedFrames = 0
     /// The progress of the last frame drawn, nil before the first.
     public var lastProgress: Double?
+    /// The defocus of the last frame drawn, nil before the first or when the snapshot gave none.
+    public var lastDefocus: Double?
     public var lastActive = false
 }
 
@@ -107,6 +117,7 @@ public final class LidSurface: @unchecked Sendable {
         // Clock thread only:
         let scratch = LidRenderScratch()
         var lastDrawn: Double?
+        var lastDefocus: Double?
         var lastFrameIdentity: UInt64?
 
         init(id: Int, clock: LidDisplayClock, cache: CVMetalTextureCache, display: CGDirectDisplayID,
@@ -134,9 +145,9 @@ public final class LidSurface: @unchecked Sendable {
         layer.displaySyncEnabled = true
         layer.allowsNextDrawableTimeout = false
         layer.presentsWithTransaction = false
-        // Transparent until the first frame. Every effect draws opaque pixels, so an opaque layer
-        // could let the compositor skip blending; whether the host can rely on that (and hide the
-        // content underneath) is decided with the overlay in Task 3.
+        // Transparent until the first frame: the Whole-desktop overlay's window must be on screen
+        // before its stream starts (the stream excludes it by window ID), so it shows this layer
+        // before any frame exists. Every effect draws opaque pixels after that.
         layer.isOpaque = false
         self.layer = layer
     }
@@ -267,21 +278,32 @@ public final class LidSurface: @unchecked Sendable {
         lock.unlock()
 
         let snapshot = motion()
-        var p = min(max(snapshot.progressAt(t), 0), 1)
-        if !p.isFinite { p = 0 }
+        var p = snapshot.progressAt(t)
+        p = p.isFinite ? min(max(p, 0), 1) : 0
+        var defocus = snapshot.defocusAt.map { $0(t) }
+        if let d = defocus { defocus = d.isFinite ? min(max(d, 0), 1) : 0 }
         if let ending {
             let ramp = ending.from > 0
                 ? ending.from * (1 - (t - ending.start) / (Self.clearDuration * ending.from)) : 0
-            p = min(p, max(ramp, 0))
-            if p < 1e-4 { p = 0 }
+            let ramped = min(p, max(ramp, 0))
+            // The defocus clears with the progress (as Mac Duo's clear scales both alike).
+            if let d = defocus { defocus = p > 0 ? d * ramped / p : 0 }
+            p = ramped
+            if p < 1e-4 {
+                p = 0
+                if defocus != nil { defocus = 0 }
+            }
         }
         lock.lock()
+        statistics.ticks += 1
         statistics.lastActive = snapshot.active
         lock.unlock()
 
         let finalFrame = ending != nil && p == 0
         let token = ending?.token ?? 0
-        let moved = session.lastDrawn.map { abs(p - $0) > Self.progressEpsilon } ?? true
+        let defocusMoved = defocus.map { d in session.lastDefocus.map { abs(d - $0) > Self.progressEpsilon } ?? true }
+            ?? (session.lastDefocus != nil)
+        let moved = (session.lastDrawn.map { abs(p - $0) > Self.progressEpsilon } ?? true) || defocusMoved
         let changed = moved || source.hasNewFrame || needsRedraw || (finalFrame && session.lastDrawn != 0)
         guard changed else {
             if finalFrame { finish(session, token: token) }
@@ -305,7 +327,7 @@ public final class LidSurface: @unchecked Sendable {
         let target = drawable.texture
         let uniforms = LidUniforms(
             progress: Float(p), blur: snapshot.blur ? LidRenderer.blurSoftness : 0,
-            time: Float(t - session.start),
+            time: Float(t - session.start), defocus: defocus.map { Float($0) } ?? -1,
             resolution: SIMD2(Float(target.width), Float(target.height)),
             sourceSize: SIMD2(Float(frame.texture.width), Float(frame.texture.height)))
         // The pyramid (for effects that read it) is rebuilt only for a picture it hasn't seen.
@@ -326,6 +348,7 @@ public final class LidSurface: @unchecked Sendable {
         lastFrameActivity = CACurrentMediaTime()
         statistics.drawnFrames += 1
         statistics.lastProgress = p
+        statistics.lastDefocus = defocus
         session.needsRedraw = false
         // A `begin` that raced this tick cancelled the clear: this frame is no longer the last.
         let stillEnding = finalFrame && session.ending?.token == token
@@ -341,6 +364,7 @@ public final class LidSurface: @unchecked Sendable {
         commandBuffer.present(drawable)
         commandBuffer.commit()
         session.lastDrawn = p
+        session.lastDefocus = defocus
         if stillEnding {
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.presentFallback) { [weak self] in
                 self?.completeEnd(sessionID: id, token: token)
@@ -441,6 +465,11 @@ public final class LidSurfaceView: NSView {
 
     public override func layout() {
         super.layout()
+        updateDrawableSize()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
         updateDrawableSize()
     }
 

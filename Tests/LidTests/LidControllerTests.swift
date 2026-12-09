@@ -21,16 +21,25 @@ final class LidControllerTests: XCTestCase {
 
         controller.runDemo(duration: 1)
         XCTAssertEqual(controller.currentRate, 0)
-        try await waitUntil(timeout: 5) { outputs.contains { $0.progress > 0.5 } }
-        try await waitUntil(timeout: 5) { outputs.last == LidOutput(progress: 0, mode: .wallpaperOnly, active: false) }
-
-        let peak = outputs.map(\.progress).max() ?? 0
-        XCTAssertEqual(peak, 0.933, accuracy: 0.02, "smoothstep at 20° with a 100° threshold")
+        // Outputs are transitions only: the progress itself is read, not pushed.
+        var peak = 0.0
+        let deadline = Date().addingTimeInterval(5)
+        while outputs.last != LidOutput(progress: 0, mode: .wallpaperOnly, active: false), Date() < deadline {
+            peak = max(peak, controller.progress)
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(outputs.last, LidOutput(progress: 0, mode: .wallpaperOnly, active: false))
+        // Smoothstep at 20° with a 100° threshold is 0.933. The sweep stops dead at 250°/s, where the
+        // estimator may run up to one read interval of travel (≤ 4°) past the reading before it
+        // settles back on it.
+        XCTAssertGreaterThan(peak, 0.92)
+        XCTAssertLessThan(peak, 0.98)
         XCTAssertEqual(outputs.filter { !$0.active }.count, 1, "exactly one inactive (final) output")
         let settledCount = outputs.count
         try await Task.sleep(nanoseconds: 400_000_000)
         XCTAssertEqual(outputs.count, settledCount, "silence after settling")
         XCTAssertEqual(controller.currentRate, 0)
+        XCTAssertFalse(controller.hasScheduledWork)
     }
 
     func testStopDuringDemoEmitsOneZeroThenNothing() async throws {
@@ -39,7 +48,7 @@ final class LidControllerTests: XCTestCase {
         controller.onOutput = { outputs.append($0) }
         controller.apply(disabledSettings(), screenCaptureAllowed: false)
         controller.runDemo(duration: 3)
-        try await waitUntil(timeout: 5) { (outputs.last?.progress ?? 0) > 0.3 }
+        try await waitUntil(timeout: 5) { controller.progress > 0.3 }
 
         let before = outputs.count
         controller.stop()
@@ -64,7 +73,7 @@ final class LidControllerTests: XCTestCase {
             weakController = controller
             try await waitUntil(timeout: 5) { outputs > 0 }
         }
-        XCTAssertNil(weakController, "timer closures must not retain the controller")
+        XCTAssertNil(weakController, "the demo timer must not retain the controller")
         let count = outputs
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(outputs, count, "no ticks after release")

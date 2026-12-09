@@ -285,6 +285,54 @@ final class LidSurfaceTests: XCTestCase {
         wait(for: [ended], timeout: 3)
     }
 
+    func testDefocusPassesThroughAndTicksAreCounted() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = ManualClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.drawableSize = CGSize(width: 16, height: 16)
+        let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16))
+        surface.begin(source: source, display: CGMainDisplayID()) {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.5 }, defocusAt: { _ in 0.3 }, blur: true, active: true)
+        }
+        let start = CACurrentMediaTime()
+        clock.tick(at: start)
+        XCTAssertEqual(surface.stats.lastDefocus ?? -1, 0.3, accuracy: 1e-6, "the snapshot's defocus is drawn")
+        clock.tick(at: start + 0.016)
+        clock.tick(at: start + 0.033)
+        XCTAssertEqual(surface.stats.ticks, 3, "every tick counts, drawn or not")
+        XCTAssertEqual(surface.stats.drawnFrames, 1)
+
+        // The end ramp scales the defocus with the progress.
+        surface.end { _ in }
+        clock.tick(at: CACurrentMediaTime() + LidSurface.clearDuration * 0.5 * 0.5)
+        let stats = surface.stats
+        let p = try XCTUnwrap(stats.lastProgress)
+        XCTAssertLessThan(p, 0.5)
+        XCTAssertEqual(stats.lastDefocus ?? -1, 0.3 * p / 0.5, accuracy: 1e-3)
+        spin(0.6)
+        XCTAssertFalse(surface.isRunning)
+    }
+
+    func testNoDefocusMeansTheShaderFallback() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = ManualClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.drawableSize = CGSize(width: 16, height: 16)
+        let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16))
+        surface.begin(source: source, display: CGMainDisplayID()) {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.5 }, blur: true, active: true)
+        }
+        clock.tick(at: CACurrentMediaTime())
+        XCTAssertNil(surface.stats.lastDefocus)
+        let ended = expectation(description: "ended")
+        surface.end { _ in ended.fulfill() }
+        wait(for: [ended], timeout: 3)
+    }
+
     func testTextureSourcesNeverShareFrameIdentities() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         let a = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 4, height: 4))

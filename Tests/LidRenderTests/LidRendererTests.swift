@@ -7,11 +7,12 @@ import TesseractCore
 /// Duo's hinge-anchored expansion. The Metal tests skip without a device.
 final class LidRendererTests: XCTestCase {
     func testUniformLayoutMatchesShader() throws {
-        // float progress, blur, time, pad; float2 resolution, sourceSize → 32 bytes.
+        // float progress, blur, time, defocus; float2 resolution, sourceSize → 32 bytes.
         XCTAssertEqual(MemoryLayout<LidUniforms>.stride, 32)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.progress), 0)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.blur), 4)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.time), 8)
+        XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.defocus), 12)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.resolution), 16)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.sourceSize), 24)
 
@@ -22,7 +23,7 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(members["progress"], 0)
         XCTAssertEqual(members["blur"], 4)
         XCTAssertEqual(members["time"], 8)
-        XCTAssertEqual(members["pad"], 12)
+        XCTAssertEqual(members["defocus"], 12)
         XCTAssertEqual(members["resolution"], 16)
         XCTAssertEqual(members["sourceSize"], 24)
         XCTAssertEqual(try renderer.reflectedUniformSize(), MemoryLayout<LidUniforms>.stride)
@@ -165,6 +166,68 @@ final class LidRendererTests: XCTestCase {
         _ = try renderer.renderOffscreen(source: small, effect: .duo, progress: 0.5, blur: true,
                                          width: 64, height: 64, scratch: smallScratch)
         XCTAssertEqual(smallScratch.reductionSizes.count, 0)
+    }
+
+    func testEveryEffectFadesInOverTheFirstFivePercent() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let size = 32
+        let pixels = [UInt8](repeating: 200, count: size * size * 4)
+        let source = try makeTexture(device, .bgra8Unorm, size, size, bytes: pixels, bytesPerPixel: 4)
+        // smoothstep(0, 0.05, p) of the effect over the plain capture: at p = 0.002 the effect has
+        // under 1 % strength, so even Duo's black feathered top row is still the picture.
+        for effect in LidEffect.allCases {
+            let output = try renderer.renderOffscreen(source: source, effect: effect, progress: 0.002, blur: true,
+                                                      width: size, height: size)
+            let result = readBytes(output, bytesPerPixel: 4)
+            var worst = 0
+            for i in 0..<result.count where i % 4 != 3 { worst = max(worst, abs(Int(result[i]) - 200)) }
+            XCTAssertLessThanOrEqual(worst, 3, "\(effect.name) at p = 0.002 differs by \(worst)/255")
+        }
+        // Fade mixes 200 toward black by p: at p = 0.05 the full effect (190), halfway in at
+        // p = 0.025 (the effect's 195 at half strength: 197.5).
+        func fade(_ p: Double) throws -> Int {
+            let output = try renderer.renderOffscreen(source: source, effect: .fade, progress: p, blur: false,
+                                                      width: size, height: size)
+            return Int(readBytes(output, bytesPerPixel: 4)[(size * size / 2 + size / 2) * 4 + 1])
+        }
+        XCTAssertEqual(Double(try fade(0.05)), 190, accuracy: 1)
+        XCTAssertEqual(Double(try fade(0.025)), 197.5, accuracy: 1)
+        XCTAssertEqual(Double(try fade(0.5)), 100, accuracy: 1)
+    }
+
+    func testDuoBlurFollowsTheGivenDefocus() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        // Vertical 4 px stripes: sharp, a row spans 0...255; blurred, it flattens.
+        let size = 128
+        var pixels = [UInt8](repeating: 255, count: size * size * 4)
+        for y in 0..<size {
+            for x in 0..<size where (x / 4) % 2 == 0 {
+                let i = (y * size + x) * 4
+                pixels[i] = 0; pixels[i + 1] = 0; pixels[i + 2] = 0
+            }
+        }
+        let source = try makeTexture(device, .bgra8Unorm, size, size, bytes: pixels, bytesPerPixel: 4)
+        func contrast(defocus: Double?) throws -> Int {
+            let output = try renderer.renderOffscreen(source: source, effect: .duo, progress: 0.5, blur: true,
+                                                      defocus: defocus, width: size, height: size)
+            let result = readBytes(output, bytesPerPixel: 4)
+            // A third down, mid-width, where the expansion and the mask leave the pattern visible.
+            let y = size / 3
+            let row = (size / 2 - 8)..<(size / 2 + 8)
+            let values = row.map { Int(result[(y * size + $0) * 4 + 1]) }
+            return (values.max() ?? 0) - (values.min() ?? 0)
+        }
+        let none = try contrast(defocus: 0)
+        let full = try contrast(defocus: 1)
+        let fallback = try contrast(defocus: nil)
+        XCTAssertLessThan(full, none, "more defocus, more blur")
+        XCTAssertLessThan(full, none / 2, "defocus 1 at p = 0.5 is a strong blur")
+        XCTAssertGreaterThan(none, 150, "defocus 0 keeps the stripes sharp")
+        XCTAssertLessThan(fallback, none, "without a defocus the fallback pow(p, 0.7) blurs too")
     }
 
     // MARK: - Helpers

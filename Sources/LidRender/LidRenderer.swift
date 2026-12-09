@@ -12,16 +12,20 @@ public struct LidUniforms: Equatable {
     public var blur: Float
     /// Seconds since the session began (drives animated effects).
     public var time: Float
-    public var pad: Float = 0
+    /// Blur strength 0...1 from Mac Duo's defocus curve (`LidVisualState`); negative means "not
+    /// given", and the shader falls back to `pow(progress, 0.7)`.
+    public var defocus: Float
     /// Output size in pixels.
     public var resolution: SIMD2<Float>
     /// Source size in pixels.
     public var sourceSize: SIMD2<Float>
 
-    public init(progress: Float, blur: Float, time: Float, resolution: SIMD2<Float>, sourceSize: SIMD2<Float>) {
+    public init(progress: Float, blur: Float, time: Float, defocus: Float = -1, resolution: SIMD2<Float>,
+                sourceSize: SIMD2<Float>) {
         self.progress = progress
         self.blur = blur
         self.time = time
+        self.defocus = defocus
         self.resolution = resolution
         self.sourceSize = sourceSize
     }
@@ -290,9 +294,9 @@ public final class LidRenderer: @unchecked Sendable {
     }
 
     /// Renders one frame offscreen and waits for it (tests, `--render-lid-frames`). The result is
-    /// CPU-readable. `blur` uses `blurSoftness`.
+    /// CPU-readable. `blur` uses `blurSoftness`; `defocus` nil means the shader's `pow(p, 0.7)`.
     public func renderOffscreen(source: MTLTexture, effect: LidEffect, progress: Double, blur: Bool,
-                                time: Float = 0, width: Int, height: Int,
+                                defocus: Double? = nil, time: Float = 0, width: Int, height: Int,
                                 pixelFormat: MTLPixelFormat = LidRenderer.pixelFormat,
                                 scratch: LidRenderScratch? = nil) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat, width: width,
@@ -302,7 +306,8 @@ public final class LidRenderer: @unchecked Sendable {
         guard let target = device.makeTexture(descriptor: descriptor),
               let commandBuffer = queue.makeCommandBuffer() else { throw LidRenderError.encode }
         let uniforms = LidUniforms(progress: Float(min(max(progress, 0), 1)), blur: blur ? Self.blurSoftness : 0,
-                                   time: time, resolution: SIMD2(Float(width), Float(height)),
+                                   time: time, defocus: defocus.map { Float(min(max($0, 0), 1)) } ?? -1,
+                                   resolution: SIMD2(Float(width), Float(height)),
                                    sourceSize: SIMD2(Float(source.width), Float(source.height)))
         guard encode(into: commandBuffer, source: source, sourceChanged: true, target: target, effect: effect,
                      uniforms: uniforms, scratch: scratch ?? LidRenderScratch()) else { throw LidRenderError.encode }

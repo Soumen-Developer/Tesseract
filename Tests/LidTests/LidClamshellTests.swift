@@ -1,3 +1,5 @@
+import LidRender
+import QuartzCore
 import XCTest
 @testable import Lid
 import TesseractCore
@@ -38,14 +40,15 @@ final class LidClamshellTests: XCTestCase {
         var status: DesktopOverlayStatus = .idle
         var error: Error?
         var begins = 0
-        var updates = 0
+        var ends = 0
+        var motion: (@Sendable () -> LidMotionSnapshot)?
         func warmUp() {}
-        func begin(preset: DesktopLidPreset, blur: Bool) async throws {
+        func begin(motion: @escaping @Sendable () -> LidMotionSnapshot) async throws {
             begins += 1
+            self.motion = motion
             if let error { throw error }
         }
-        func update(progress: Double) { updates += 1 }
-        func end() {}
+        func end() { ends += 1 }
     }
 
     private var builtInPresent = true
@@ -244,19 +247,22 @@ final class LidClamshellTests: XCTestCase {
     }
 
     func testWakeEmitsZeroAndReopensTheSensor() async throws {
-        let report = FakeLidReport(angle: 120)
+        let report = FakeLidReport(angle: 40)
         let controller = makeController(report: report)
         var outputs: [LidOutput] = []
         controller.onOutput = { outputs.append($0) }
         controller.apply(enabled(), screenCaptureAllowed: false)
-        try await waitUntil(timeout: 5) { controller.lastAngle == 120 }
+        try await waitUntil(timeout: 5) { outputs.last?.active == true }
         let reads = report.readCount
 
         controller.systemDidWake()
-        XCTAssertEqual(outputs.last, LidOutput(progress: 0, mode: .wallpaperOnly, active: false))
+        XCTAssertEqual(outputs.last, LidOutput(progress: 0, mode: .wallpaperOnly, active: false),
+                       "the session showing before the sleep ends at once")
+        XCTAssertEqual(outputs.filter { !$0.active }.count, 1)
         XCTAssertEqual(controller.currentRate, 4)
         XCTAssertEqual(controller.progress, 0)
-        try await waitUntil(timeout: 5) { report.readCount > reads && controller.lastAngle == 120 }
+        XCTAssertFalse(controller.motionSnapshot().active)
+        try await waitUntil(timeout: 5) { report.readCount > reads && controller.lastAngle == 40 }
         controller.stop()
     }
 
@@ -269,20 +275,19 @@ final class LidClamshellTests: XCTestCase {
         XCTAssertEqual(controller.currentRate, 0)
     }
 
-    func testLidHeldStillBelowTheThresholdStopsTicking() async throws {
+    func testLidHeldStillBelowTheThresholdEmitsNothingMore() async throws {
         let report = FakeLidReport(angle: 40)
         let controller = makeController(report: report)
         var outputs: [LidOutput] = []
         controller.onOutput = { outputs.append($0) }
         controller.apply(enabled(), screenCaptureAllowed: false)
 
-        try await waitUntil(timeout: 5) { (outputs.last?.progress ?? 0) > 0.5 && !controller.isAnimating }
+        try await waitUntil(timeout: 5) { outputs.last?.active == true && controller.progress > 0.5 }
         XCTAssertTrue(controller.frame.isMoving, "still before the clear time: the engine counts it as moving")
-        XCTAssertTrue(outputs.last?.active ?? false)
         let count = outputs.count
         try await Task.sleep(nanoseconds: 500_000_000)
-        XCTAssertEqual(outputs.count, count, "no 60 Hz outputs while the progress sits at its target")
-        XCTAssertFalse(controller.isAnimating)
+        XCTAssertEqual(outputs.count, count, "no outputs while the lid holds still")
+        XCTAssertFalse(controller.hasScheduledWork, "no timer: only the 4 Hz sensor runs")
         controller.stop()
     }
 
@@ -315,7 +320,7 @@ final class LidClamshellTests: XCTestCase {
         controller.apply(s, screenCaptureAllowed: true)
 
         controller.runDemo(duration: 2)
-        try await waitUntil(timeout: 5) { overlay.updates > 3 }
+        try await waitUntil(timeout: 5) { overlay.begins == 1 && controller.progress > 0.1 }
         // The window server dropped the built-in display before NSScreen caught up.
         displayActive = false
         overlay.onFailure?(DesktopFoldError.displayNotShareable)
@@ -325,7 +330,7 @@ final class LidClamshellTests: XCTestCase {
         displayActive = true
         controller.stop()
         controller.runDemo(duration: 2)
-        try await waitUntil(timeout: 5) { overlay.begins == 2 && overlay.updates > 6 }
+        try await waitUntil(timeout: 5) { overlay.begins == 2 && controller.progress > 0.1 }
         overlay.onFailure?(DesktopFoldError.displayNotShareable)
         XCTAssertEqual(failures.count, 1)
         controller.stop()
@@ -363,7 +368,7 @@ final class LidClamshellTests: XCTestCase {
         report.set(angle: 40)
         try await waitUntil(timeout: 5) { outputs.last?.active == true && overlay.begins == 1 }
         report.set(angle: 99)
-        try await waitUntil(timeout: 5) { outputs.last?.active == false && !controller.isAnimating }
+        try await waitUntil(timeout: 5) { outputs.last?.active == false }
         try await wiggle(report, controller, between: 101, and: 99)
 
         XCTAssertEqual(outputs.filter { !$0.active }.count, 1, "exactly one inactive output for the session")
@@ -374,9 +379,9 @@ final class LidClamshellTests: XCTestCase {
         controller.stop()
     }
 
-    // MARK: - Watchdog keep-alive
+    // MARK: - The flat region
 
-    func testOverlayIsKeptAliveWhileTheLidMovesInTheFlatRegion() async throws {
+    func testLidMovingInTheFlatRegionNeedsNoOutputsAndKeepsTheOverlay() async throws {
         let overlay = FakeOverlay()
         let report = FakeLidReport(angle: 120)
         let controller = makeController(report: report, overlay: overlay)
@@ -385,14 +390,16 @@ final class LidClamshellTests: XCTestCase {
         controller.apply(enabled(.fullDesktop), screenCaptureAllowed: true)
         try await waitUntil(timeout: 5) { controller.lastAngle == 120 }
 
-        // At 5° and below the progress is 1: moving there changes nothing to draw.
+        // At 5° and below the progress is 1: moving there changes nothing to show.
         report.set(angle: 3)
-        try await waitUntil(timeout: 5) { controller.progress == 1 && !controller.isAnimating && overlay.begins == 1 }
+        try await waitUntil(timeout: 5) { controller.progress == 1 && overlay.begins == 1 }
         let outputCount = outputs.count
-        let updates = overlay.updates
         try await wiggle(report, controller, between: 5, and: 3)
         XCTAssertEqual(outputs.count, outputCount, "no new outputs: nothing changed")
-        XCTAssertGreaterThanOrEqual(overlay.updates - updates, 8, "one keep-alive update per reading")
+        XCTAssertEqual(overlay.begins, 1)
+        XCTAssertEqual(overlay.ends, 0, "the overlay stays: its watchdog reads the active snapshot")
+        XCTAssertEqual(overlay.motion?().active, true)
+        XCTAssertEqual(overlay.motion?().progressAt(CACurrentMediaTime()), 1)
         controller.stop()
     }
 }

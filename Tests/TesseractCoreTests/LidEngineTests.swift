@@ -168,4 +168,37 @@ final class LidRestingReferenceTests: XCTestCase {
         XCTAssertEqual(e.progress(angle: 80, settings: s), f.target, accuracy: 1e-12)
         XCTAssertEqual(e.progress(angle: 79.4, settings: s), LidMath.restProgress(angle: 79.4, rest: 120), accuracy: 1e-12)
     }
+
+    private let s = LidSettings()
+
+    // MARK: - Visual state (progress + Mac Duo defocus)
+
+    func testVisualStateProgressMatchesProgressInBothModes() {
+        var fixed = s
+        fixed.useFixedStart = true
+        fixed.thresholdDegrees = 120
+        var rested = LidEngine()
+        for i in 0...21 { _ = rested.observe(angle: 110, at: Double(i) * 0.1, settings: s) }
+        for angle in stride(from: 0.0, through: 140, by: 1.5) {
+            let e = LidEngine()
+            XCTAssertEqual(e.visualState(angle: angle, settings: s).progress, e.progress(angle: angle, settings: s),
+                           accuracy: 1e-12, "no rest yet: from the threshold")
+            XCTAssertEqual(e.visualState(angle: angle, settings: fixed).progress,
+                           e.progress(angle: angle, settings: fixed), accuracy: 1e-12, "fixed start")
+            XCTAssertEqual(rested.visualState(angle: angle, settings: s).progress,
+                           rested.progress(angle: angle, settings: s), accuracy: 1e-12, "resting start")
+        }
+    }
+
+    func testVisualStateDefocusIsMeasuredFromTheStart() {
+        // Resting start: Δ from the resting angle.
+        var rested = LidEngine()
+        for i in 0...21 { _ = rested.observe(angle: 110, at: Double(i) * 0.1, settings: s) }
+        XCTAssertEqual(rested.visualState(angle: 90, settings: s), LidVisualState.at(angle: 90, reference: 110))
+        // Fixed start: Δ from the threshold (clamped to the slider's 60...140, as LidMath.progress).
+        var fixed = s
+        fixed.useFixedStart = true
+        fixed.thresholdDegrees = 120
+        XCTAssertEqual(rested.visualState(angle: 90, settings: fixed), LidVisualState.at(angle: 90, reference: 120))
+    }
 }

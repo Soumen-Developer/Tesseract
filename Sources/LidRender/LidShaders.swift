@@ -2,12 +2,13 @@
 // kernel (`lid_downsample`) below are ported from Mac Duo's `Sources/MacDuo/Shader.swift`: the
 // default (Duo) branch of `foldEffectPixel`, `foldSample` and `foldDownsample`.
 // Changes for Tesseract: renamed; Duo's Perspective is fixed at 0.5 and its Shadow at 1 (the
-// owner's spec: `mix(0.30, 0.66, 0.5)` and shade `1 - 0.12 p^2 height`); defocus follows
-// `pow(p, 0.7)` (Mac Duo's fallback when no separate defocus curve is given) because Tesseract's
-// effects depend on progress only; `lid_sample` also handles a pyramid whose level 0 is smaller
+// owner's spec: `mix(0.30, 0.66, 0.5)` and shade `1 - 0.12 p^2 height`); the defocus comes from
+// the host (Mac Duo's separate curve, `LidVisualState` in TesseractCore) and, when the host gives
+// none (a negative uniform), falls back to `pow(p, 0.7)` as in Mac Duo; `lid_sample` also handles a pyramid whose level 0 is smaller
 // than the source (Tesseract downscales to at most 1600 px first), blending from the sharp source
 // into level 0; the uniforms are Tesseract's `LidUniforms`. The rest of this file (the vertex
-// stage, the helpers and the Fade, Iris and Tilt effects) is Tesseract's own.
+// stage, the helpers, the fade-in in `lid_fragment` and the Fade, Iris and Tilt effects) is
+// Tesseract's own.
 //
 // MIT License
 //
@@ -43,7 +44,10 @@ import Foundation
 /// - `texture(0)` is the source frame (sampled exactly at p = 0), `texture(1)` the blur pyramid:
 ///   a mipmapped copy downscaled to at most `LidRenderer.maxPyramidDimension` px, or the source
 ///   itself when the effect needs no blur.
-/// - Every effect returns the plain source at p = 0, so a session never begins with a pop.
+/// - Every effect returns the plain source at p = 0, so a session never begins with a pop, and
+///   fades in over the first 5 % of progress: `lid_fragment` mixes the plain source into the
+///   effect by `smoothstep(0, 0.05, p)`, so a small nudge past the start never swaps the crisp
+///   desktop for a darkened or feathered capture (and the last pixels of a clear hand back to it).
 /// - Colour math happens on the gamma-encoded values (bgra8Unorm, sRGB layer), as Mac Duo does.
 ///
 /// Effects (index → function): 0 duo (`lid_duo`, the Mac Duo port), 1 fade, 2 iris, 3 tilt;
@@ -63,7 +67,7 @@ public enum LidShaders {
         float progress;     // 0...1
         float blur;         // softness 0...1 (0: blur off)
         float time;         // seconds since the session began
-        float pad;
+        float defocus;      // blur strength 0...1; negative: derive it from the progress
         float2 resolution;  // output size in pixels
         float2 sourceSize;  // source size in pixels
     };
@@ -175,7 +179,7 @@ public enum LidShaders {
 
         // Sigma is measured as a fraction of image height, matching every
         // display size. The hinge stays more focused, but not pin-sharp.
-        float focus = pow(p, 0.7f);
+        float focus = u.defocus >= 0.0f ? min(u.defocus, 1.0f) : pow(p, 0.7f);
         float spread = 0.12f + 0.88f * pow(max(height, 0.0f), 1.15f);
         float softness = clamp(u.blur, 0.0f, 1.0f);
         float sigmaUV = softness * 0.052f * focus * spread;
@@ -243,12 +247,17 @@ public enum LidShaders {
         float p = clamp(u.progress, 0.0f, 1.0f);
         float2 uv = in.uv;
         if (!(p > 0.0f)) return float4(source.sample(s, uv, level(0)).rgb, 1);
+        float4 effect;
         switch (effectIndex) {
-            case 0: return lid_duo(uv, source, pyramid, s, u, p);
-            case 2: return lid_iris(uv, source, s, u, p);
-            case 3: return lid_tilt(uv, source, pyramid, s, u, p);
-            default: return lid_fade(uv, source, s, p);
+            case 0: effect = lid_duo(uv, source, pyramid, s, u, p); break;
+            case 2: effect = lid_iris(uv, source, s, u, p); break;
+            case 3: effect = lid_tilt(uv, source, pyramid, s, u, p); break;
+            default: effect = lid_fade(uv, source, s, p); break;
         }
+        // Fade in over the first 5 % of progress.
+        float strength = smoothstep(0.0f, 0.05f, p);
+        if (strength >= 1.0f) return effect;
+        return float4(mix(source.sample(s, uv, level(0)).rgb, effect.rgb, strength), 1);
     }
     """#
 }

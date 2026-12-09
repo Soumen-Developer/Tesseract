@@ -48,6 +48,19 @@ public struct LidEngine {
         }
         return min(max(p, 0), 1)
     }
+
+    /// Progress and Mac Duo's defocus for `angle`, measured from the same start as
+    /// `progress(angle:settings:)` (whose value `progress` equals): the resting angle, or with
+    /// `useFixedStart` the threshold (clamped to 60...140, as `LidMath.progress` does).
+    public func visualState(angle: Double, settings: LidSettings) -> LidVisualState {
+        let reference: Double
+        if settings.useFixedStart {
+            reference = min(140, max(60, settings.thresholdDegrees))
+        } else {
+            reference = restingReference.reference(fallback: settings.thresholdDegrees)
+        }
+        return LidVisualState.at(angle: angle, reference: reference)
+    }
 }
 
 public enum LidModeResolver {

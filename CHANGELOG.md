@@ -18,6 +18,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a display-linked surface for the coming smooth rendering, and Duo ported from Mac Duo's Duo
   (MIT): the picture grows from the hinge, so the Dock stays put while upper content drifts up
   and out, blurring toward the top inside a dark feathered border, then fades to black.
+- Whole desktop is smooth: the overlay draws off the main thread, once per display refresh, at
+  each frame's presentation time (no 60 Hz timer), from a de-quantized lid angle. Duo's blur
+  follows Mac Duo's separate defocus curve (faint for the first degrees, strong past 15°), every
+  effect fades in over the first 5 % of progress in the shader, and a held lid clears with Mac
+  Duo's 0.6 s eased return.
+- `--lid-demo-mode desktop` accepts any effect name (`tilt` included); its log lines add
+  `clock=… drawn=… presented=…`.
 
 ## [0.2.0] - 2026-12-08
 

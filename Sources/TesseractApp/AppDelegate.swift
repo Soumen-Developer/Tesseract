@@ -30,9 +30,11 @@ import Wallpaper
 ///   `lid-demo p=… rotX=… scale=… opacity=… blur=… iris=… filters=… mask=…` (read back from the
 ///   built-in screen's lid layer) when progress first reaches 0.5, at its peak, and once after the
 ///   effect ends. Tesseract keeps running afterwards.
-/// - `--lid-demo-mode desktop` (with `--lid-demo [duo|fade|iris]`): plays the demo in full-desktop
-///   mode instead, if Screen Recording is already granted (it is never requested here); logs
-///   `lid-demo desktop p=… window=… level=… stream=… frames=…` at the same points, and
+/// - `--lid-demo-mode desktop` (with `--lid-demo <effect>`, any stored effect name: `duo`, `fade`,
+///   `iris`, `tilt`, …): plays the demo in full-desktop mode instead, if Screen Recording is
+///   already granted (it is never requested here); logs
+///   `lid-demo desktop p=… window=… level=… stream=… frames=… clock=… drawn=… presented=…` at the
+///   same points, and
 ///   `lid-demo desktop after-end …` 2 s after the effect ends. Without the permission it logs the
 ///   fallback and the capture-failure message, then plays the wallpaper-only demo.
 ///
@@ -109,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let modeIndex = arguments.firstIndex(of: "--lid-demo-mode")
             let desktop = modeIndex.map { $0 + 1 < arguments.count && arguments[$0 + 1] == "desktop" } ?? false
             runLidDemo(preset: WallpaperLidPreset(rawValue: name) ?? .duo,
-                       desktopPreset: desktop ? (DesktopLidPreset(rawValue: name) ?? .duo) : nil)
+                       desktopEffect: desktop ? (LidEffect(name: name) ?? .duo) : nil)
         }
 
         if !state.settings.onboardingDone {
@@ -246,7 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Plays the lid demo and logs the lid layer's state at the 0.5 crossing, at the peak (the
     /// first output at 0.999 or more, else the highest one), and after the effect ends.
-    private func runLidDemo(preset: WallpaperLidPreset, desktopPreset: DesktopLidPreset?) {
+    private func runLidDemo(preset: WallpaperLidPreset, desktopEffect: LidEffect?) {
         guard let state else { return }
         var loggedHalf = false
         var loggedPeak = false
@@ -256,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var desktop = false
         func desktopLine(_ prefix: String) -> String {
             let s = lid.desktopOverlayStatus
-            return "\(prefix) window=\(s.windowVisible ? "visible" : "hidden") level=\(s.windowLevel.map(String.init) ?? "none") stream=\(s.streamRunning ? "running" : "stopped") frames=\(s.framesReceived)"
+            return "\(prefix) window=\(s.windowVisible ? "visible" : "hidden") level=\(s.windowLevel.map(String.init) ?? "none") stream=\(s.streamRunning ? "running" : "stopped") frames=\(s.framesReceived) clock=\(s.clockRunning ? "running" : "stopped") drawn=\(s.framesDrawn) presented=\(s.framesPresented)"
         }
         func line(_ p: Double) -> String {
             if desktop { return desktopLine(String(format: "lid-demo desktop p=%.3f", p)) }
@@ -269,7 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let log = Self.lidLog
         func emit(_ text: String) { log.log("\(text, privacy: .public)") }
-        let mode = state.runLidDemo(preset: preset, desktopPreset: desktopPreset) { output in
+        let mode = state.runLidDemo(preset: preset, desktopEffect: desktopEffect) { output in
             desktop = output.mode == .fullDesktop
             let p = output.progress
             if output.active {
@@ -307,7 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         // The demo's first output comes on a later tick, so this line still comes first.
-        let shown = mode == .fullDesktop ? (desktopPreset ?? .duo).rawValue : preset.rawValue
+        let shown = mode == .fullDesktop ? (desktopEffect ?? .duo).name : preset.rawValue
         emit("lid-demo start preset=\(shown) mode=\(mode.rawValue)")
     }
 
