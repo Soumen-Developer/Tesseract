@@ -82,7 +82,8 @@ final class WallpaperLidSessionTests: XCTestCase {
 
     private func makeSession() throws -> (WallpaperWindow, WallpaperLidSession, FakeLidSource, ManualClock) {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
-        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        // No window server or no screen (a headless runner): nothing to host a window on.
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { throw XCTSkip("no screen") }
         let renderer = try LidRenderer(device: device)
         try renderer.prepareNow()
         let clock = ManualClock()

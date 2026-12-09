@@ -262,12 +262,16 @@ final class LidSurfaceTests: XCTestCase {
                 DispatchQueue.main.async { centre = pixel }
             }
         }
-        // Duo with blur at p = 0.5 samples the pyramid everywhere above the hinge.
+        // Duo with blur at p = 0.5 samples the pyramid everywhere above the hinge. A first frame
+        // at p = 0 starts the fade at 0, so p = 0.5 is opaque.
+        let progress = LockedValue(0)
         let motion: @Sendable () -> LidMotionSnapshot = {
-            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.5 }, blur: true, active: true)
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in progress.value }, blur: true, active: true)
         }
         surface.begin(source: red, display: CGMainDisplayID(), motion: motion)
         clock.tick(at: CACurrentMediaTime())
+        progress.value = 0.5
+        clock.tick(at: CACurrentMediaTime() + 0.008)
         spin(0.2)
         XCTAssertGreaterThan(centre.count == 4 ? Int(centre[2]) : 0, 100, "source A is red: \(centre)")
         XCTAssertLessThan(centre.count == 4 ? Int(centre[0]) : 255, 20)
@@ -276,7 +280,7 @@ final class LidSurfaceTests: XCTestCase {
         surface.begin(source: blue, display: CGMainDisplayID(), motion: motion)
         clock.tick(at: CACurrentMediaTime() + 0.016)
         spin(0.2)
-        XCTAssertEqual(surface.stats.drawnFrames, 2)
+        XCTAssertEqual(surface.stats.drawnFrames, 3)
         XCTAssertGreaterThan(centre.count == 4 ? Int(centre[0]) : 0, 100, "the output follows source B: \(centre)")
         XCTAssertLessThan(centre.count == 4 ? Int(centre[2]) : 255, 20, "no stale pyramid from source A")
 
@@ -483,18 +487,142 @@ final class LidSurfaceTests: XCTestCase {
                 DispatchQueue.main.async { left = pixel }
             }
         }
-        // Fade at p = 0.05: opaque, 95 % of the source.
+        // A first frame at p = 0 (the fade starts at 0), then fade at p = 0.2: opaque, 80 % of
+        // the source.
+        let progress = LockedValue(0)
         surface.begin(source: source, display: CGMainDisplayID()) {
-            LidMotionSnapshot(effect: .fade, progressAt: { _ in 0.05 }, blur: false, active: true)
+            LidMotionSnapshot(effect: .fade, progressAt: { _ in progress.value }, blur: false, active: true)
         }
         clock.tick(at: CACurrentMediaTime())
+        progress.value = 0.2
+        clock.tick(at: CACurrentMediaTime() + 0.016)
         spin(0.2)
         XCTAssertEqual(left.count, 4)
-        XCTAssertGreaterThan(left.count == 4 ? Int(left[1]) : 0, 200, "the left edge shows the middle (green): \(left)")
+        XCTAssertGreaterThan(left.count == 4 ? Int(left[1]) : 0, 180, "the left edge shows the middle (green): \(left)")
         XCTAssertLessThan(left.count == 4 ? Int(left[2]) : 255, 20, "no red from the cropped-off left: \(left)")
         let ended = expectation(description: "ended")
         surface.end { _ in ended.fulfill() }
         wait(for: [ended], timeout: 3)
+    }
+
+    func testLateFirstFrameStillFadesInFromAlphaZero() throws {
+        // The source has nothing for the first refreshes (a video output's first buffer arrives
+        // about 95 ms late): by then p is 0.09, past the usual [0, 0.05] fade. The fade starts
+        // from the progress of the first frame drawn instead, so nothing pops in.
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = ManualClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.framebufferOnly = false
+        surface.layer.drawableSize = CGSize(width: 16, height: 16)
+        let source = try LateSource(device: device)
+        let progress = LockedValue(0.02)
+        let alpha = LockedValue(-1)
+        surface.frameObserver = { commandBuffer, target in
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: target.pixelFormat, width: target.width,
+                                                                      height: target.height, mipmapped: false)
+            descriptor.storageMode = .shared
+            guard let copy = device.makeTexture(descriptor: descriptor),
+                  let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+            blit.copy(from: target, to: copy)
+            blit.endEncoding()
+            commandBuffer.addCompletedHandler { _ in
+                var pixel = [UInt8](repeating: 0, count: 4)
+                copy.getBytes(&pixel, bytesPerRow: copy.width * 4, from: MTLRegionMake2D(8, 8, 1, 1), mipmapLevel: 0)
+                alpha.value = Double(pixel[3])
+            }
+        }
+        surface.begin(source: source, display: CGMainDisplayID()) {
+            LidMotionSnapshot(effect: .fade, progressAt: { _ in progress.value }, blur: false, active: true)
+        }
+        let start = CACurrentMediaTime()
+        clock.tick(at: start)
+        progress.value = 0.06
+        clock.tick(at: start + 0.016)
+        XCTAssertEqual(surface.stats.drawnFrames, 0, "no frame from the source yet")
+        // The first frame arrives at p = 0.09: drawn fully transparent.
+        source.ready.value = 1
+        progress.value = 0.09
+        clock.tick(at: start + 0.033)
+        spin(0.2)
+        XCTAssertEqual(surface.stats.drawnFrames, 1)
+        XCTAssertEqual(surface.stats.fadeStart ?? -1, 0.09, accuracy: 1e-6, "the fade starts at the first frame's progress")
+        XCTAssertEqual(alpha.value, 0, "the first frame fades in from alpha 0, not at full opacity")
+        // Half-way through its 0.05 fade, then past it.
+        progress.value = 0.115
+        clock.tick(at: start + 0.050)
+        spin(0.2)
+        XCTAssertGreaterThan(alpha.value, 64)
+        XCTAssertLessThan(alpha.value, 192)
+        progress.value = 0.2
+        clock.tick(at: start + 0.066)
+        spin(0.2)
+        XCTAssertEqual(alpha.value, 255)
+        let ended = expectation(description: "ended")
+        surface.end { _ in ended.fulfill() }
+        wait(for: [ended], timeout: 3)
+    }
+
+    func testRotatedSourcePlansFromItsDisplaySize() {
+        // A portrait phone video: 1080 × 1920 buffers shown turned 90° (its preferred transform).
+        let quarter = LidSourceGeometry(a: 0, b: 1, c: -1, d: 0)
+        XCTAssertEqual(LidSourceFitter.displaySize(width: 1080, height: 1920, geometry: quarter).width, 1920)
+        XCTAssertEqual(LidSourceFitter.displaySize(width: 1080, height: 1920, geometry: quarter).height, 1080)
+        let rotated = LidSourceFitter.plan(sourceWidth: 1080, sourceHeight: 1920, geometry: quarter,
+                                           targetWidth: 2940, targetHeight: 1912, gravity: .aspectFill)
+        let landscape = LidSourceFitter.plan(sourceWidth: 1920, sourceHeight: 1080, targetWidth: 2940,
+                                             targetHeight: 1912, gravity: .aspectFill)
+        XCTAssertEqual(rotated?.canvasWidth, landscape?.canvasWidth)
+        XCTAssertEqual(rotated?.canvasHeight, landscape?.canvasHeight)
+        XCTAssertEqual(rotated?.sourceOrigin.x, landscape?.sourceOrigin.x)
+        // Non-square pixels: 1440 × 1080 stored, shown 4:3 wider (pixel aspect 4/3) = 1920 × 1080.
+        let anamorphic = LidSourceGeometry(pixelAspect: 4.0 / 3)
+        XCTAssertEqual(LidSourceFitter.displaySize(width: 1440, height: 1080, geometry: anamorphic).width, 1920)
+        XCTAssertEqual(LidSourceFitter.displaySize(width: 1440, height: 1080, geometry: anamorphic).height, 1080)
+    }
+
+    func testRotatedSourceIsTurnedBeforeDrawing() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        // 4 × 8 buffer: top half red, bottom half blue. Turned 90° clockwise it is 8 × 4 with the
+        // top (red) on the right and the bottom (blue) on the left.
+        let width = 4, height = 8
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height,
+                                                                  mipmapped: false)
+        descriptor.storageMode = .shared
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        var bytes: [UInt8] = []
+        for y in 0..<height { for _ in 0..<width { bytes += y < height / 2 ? [0, 0, 255, 255] : [255, 0, 0, 255] } }
+        bytes.withUnsafeBytes {
+            texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                            withBytes: $0.baseAddress!, bytesPerRow: width * 4)
+        }
+        let frame = LidSourceFrame(texture: texture, keepAlive: texture, identity: 1, gravity: .aspectFill,
+                                   geometry: LidSourceGeometry(a: 0, b: 1, c: -1, d: 0))
+        let fitter = LidSourceFitter()
+        let commandBuffer = try XCTUnwrap(renderer.queue.makeCommandBuffer())
+        let canvas = try XCTUnwrap(fitter.texture(for: frame, targetWidth: 16, targetHeight: 8,
+                                                  commandBuffer: commandBuffer, renderer: renderer))
+        XCTAssertEqual(canvas.width, 8)
+        XCTAssertEqual(canvas.height, 4)
+        let readable = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: canvas.pixelFormat, width: canvas.width,
+                                                                height: canvas.height, mipmapped: false)
+        readable.storageMode = .shared
+        let copy = try XCTUnwrap(device.makeTexture(descriptor: readable))
+        let blit = try XCTUnwrap(commandBuffer.makeBlitCommandEncoder())
+        blit.copy(from: canvas, to: copy)
+        blit.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+            var p = [UInt8](repeating: 0, count: 4)
+            copy.getBytes(&p, bytesPerRow: copy.width * 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+            return p
+        }
+        XCTAssertEqual(pixel(7, 1), [0, 0, 255, 255], "the buffer's top (red) is on the right")
+        XCTAssertEqual(pixel(0, 2), [255, 0, 0, 255], "its bottom (blue) is on the left")
     }
 
     private func makeCache(_ device: MTLDevice) throws -> CVMetalTextureCache {
@@ -611,5 +739,27 @@ private final class StripedSource: LidFrameSource, @unchecked Sendable {
 
     func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidSourceFrame? {
         LidSourceFrame(texture: texture, keepAlive: texture, identity: 1, gravity: gravity)
+    }
+}
+
+/// A solid source with no frame until `ready` is set.
+private final class LateSource: LidFrameSource, @unchecked Sendable {
+    let texture: MTLTexture
+    let ready = LockedValue(0)
+    var hasNewFrame: Bool { ready.value > 0 }
+
+    init(device: MTLDevice) throws {
+        texture = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16)?
+            .frame(forHostTime: 0, cache: try Self.cache(device))?.texture)
+    }
+
+    private static func cache(_ device: MTLDevice) throws -> CVMetalTextureCache {
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
+        return try XCTUnwrap(cache)
+    }
+
+    func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidSourceFrame? {
+        ready.value > 0 ? LidSourceFrame(texture: texture, keepAlive: texture, identity: 1) : nil
     }
 }

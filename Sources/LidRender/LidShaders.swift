@@ -50,6 +50,11 @@ import Foundation
 ///   shows through, and the effect fades in over the first 5 % of progress. A small nudge past
 ///   the start never swaps the crisp Retina desktop for the half-resolution, sRGB capture, and the
 ///   last moments of a clear hand back to the real desktop. Each effect itself draws opaque.
+///   The fade's start is the uniform `fadeStart` (the ramp is `[fadeStart, fadeStart + 0.05]`):
+///   0, unless a session's first picture came late, when `LidSurface` starts it at that frame's
+///   progress so the effect still fades in from alpha 0.
+/// - `lid_fit` turns and scales a source picture (display transform, non-square pixels) into the
+///   surface's canvas before the effect reads it (`LidSourceFitter`).
 /// - Colour math happens on the gamma-encoded values (bgra8Unorm, sRGB layer), as Mac Duo does.
 ///
 /// Effects (index → function): 0 duo (`lid_duo`, the Mac Duo port), 1 fade, 2 iris, 3 tilt;
@@ -58,6 +63,8 @@ public enum LidShaders {
     public static let vertexFunction = "lid_vertex"
     public static let fragmentFunction = "lid_fragment"
     public static let downsampleFunction = "lid_downsample"
+    /// Turns and scales a source picture into the surface's canvas (`LidSourceFitter`).
+    public static let fitFunction = "lid_fit"
     /// The index of the `effectIndex` function constant.
     public static let effectIndexConstant = 0
 
@@ -72,6 +79,7 @@ public enum LidShaders {
         float defocus;      // blur strength 0...1; negative: derive it from the progress
         float2 resolution;  // output size in pixels
         float2 sourceSize;  // source size in pixels
+        float fadeStart;    // the fade-in runs over [fadeStart, fadeStart + 0.05]
     };
 
     constant uint effectIndex [[function_constant(0)]];
@@ -239,6 +247,29 @@ public enum LidShaders {
         return float4(color * edge.x * edge.y * (1.0f - 0.3f * p), 1);
     }
 
+    // ------------------------------------------------------------- Source fitting
+
+    struct LidFitUniforms {
+        float2 displaySize;   // the picture as shown (turned, pixel aspect applied), in pixels
+        float2 offset;        // display pixel = canvas pixel + offset
+        float2 inverse0;      // columns of the inverse display transform (display → stored)
+        float2 inverse1;
+        float2 storedSize;    // the stored picture, pixel aspect applied, in the same units
+    };
+
+    // Draws a turned or non-square-pixel picture into the surface's canvas: each canvas pixel is
+    // mapped back to the stored picture; outside the picture (letterbox bars) it is black.
+    fragment float4 lid_fit(LidVertexOut in [[stage_in]],
+                            texture2d<float> source [[texture(0)]],
+                            constant LidFitUniforms& u [[buffer(0)]]) {
+        constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+        float2 d = in.position.xy + u.offset;
+        if (any(d < 0.0f) || any(d >= u.displaySize)) return float4(0, 0, 0, 1);
+        float2 centred = d - 0.5f * u.displaySize;
+        float2 stored = centred.x * u.inverse0 + centred.y * u.inverse1;
+        return float4(source.sample(s, stored / u.storedSize + 0.5f).rgb, 1);
+    }
+
     // ------------------------------------------------------------------ Dispatch
 
     fragment float4 lid_fragment(LidVertexOut in [[stage_in]],
@@ -256,8 +287,9 @@ public enum LidShaders {
             case 3: effect = lid_tilt(uv, source, pyramid, s, u, p); break;
             default: effect = lid_fade(uv, source, s, p); break;
         }
-        // Fade in over the first 5 % of progress, over whatever lies under the layer.
-        float alpha = smoothstep(0.0f, 0.05f, p);
+        // Fade in over 5 % of progress from where the session's first frame was drawn (0 unless
+        // the source's first picture came late), over whatever lies under the layer.
+        float alpha = smoothstep(u.fadeStart, u.fadeStart + 0.05f, p);
         return float4(effect.rgb * alpha, alpha);
     }
     """#

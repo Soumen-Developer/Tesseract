@@ -28,11 +28,35 @@ public struct WallpaperLidStatus: Equatable {
     public var progress: Double?
     public var drawnFrames: Int
     public var presentedFrames: Int
-    /// The built-in screen's player layer is shown (it never is hidden).
-    public var playerVisible: Bool
+    /// The built-in screen's player layer is shown (it never is hidden); nil when the session's
+    /// window has no player (the still host).
+    public var playerVisible: Bool?
 
     public static let idle = WallpaperLidStatus(running: false, source: nil, effect: nil, progress: nil,
-                                                drawnFrames: 0, presentedFrames: 0, playerVisible: false)
+                                                drawnFrames: 0, presentedFrames: 0, playerVisible: nil)
+}
+
+/// What the wallpaper lid sessions need from the outside world, injectable so the routing can be
+/// tested without a built-in screen, a system wallpaper or a display clock.
+@MainActor
+struct WallpaperLidEnvironment {
+    var builtInScreen: () -> NSScreen?
+    var desktopImageURL: (NSScreen) -> URL?
+    /// Decodes the still (called on a background queue).
+    var loadImage: @Sendable (URL, Int) -> CGImage?
+    var makeVideoSource: (AVPlayer, LidSourceGravity) -> WallpaperLidSource
+    var makeStillSource: (CGImage, MTLDevice) -> WallpaperLidSource?
+    var makeSurface: (LidRenderer) -> LidSurface
+
+    static var live: WallpaperLidEnvironment {
+        WallpaperLidEnvironment(
+            builtInScreen: { WallpaperController.liveBuiltInScreen() },
+            desktopImageURL: { NSWorkspace.shared.desktopImageURL(for: $0) },
+            loadImage: { StillFrameSource.downsampledImage(at: $0, maxPixelSize: $1) },
+            makeVideoSource: { VideoFrameSource(player: $0, gravity: $1) },
+            makeStillSource: { StillFrameSource(image: $0, device: $1) },
+            makeSurface: { LidSurface(renderer: $0) })
+    }
 }
 
 /// Owns the desktop-level wallpaper windows and the looping players behind them, and
@@ -89,6 +113,8 @@ public final class WallpaperController {
     private var stillFailed = false
 
     private static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
+    /// Tests inject their own.
+    var lidEnvironment = WallpaperLidEnvironment.live
 
     public init(library: VideoLibrary) {
         self.library = library
@@ -223,6 +249,10 @@ public final class WallpaperController {
 
     // MARK: - Playback
 
+    /// The built-in screen's player ignores the automatic pause rules: while the lid effect is
+    /// wanted and until its session is removed (its clear included).
+    var lidOverridesPauseRules: Bool { lidMotion != nil || lidSession != nil }
+
     private func evaluatePlayback() {
         guard let s = settings else { setPlaying(false); return }
         let asleep = screensAsleep || sessionInactive || screenLocked
@@ -230,7 +260,7 @@ public final class WallpaperController {
         let rate = Float(s.speed)
         // While the lid effect shows, the built-in screen's video plays regardless of the automatic
         // rules (covered, asleep/locked, Low Power Mode, battery); a user pause still applies.
-        let lidKey = lidMotion == nil ? nil : Self.builtInScreen().map(Self.screenKey)
+        let lidKey = lidOverridesPauseRules ? builtInScreen().map(Self.screenKey) : nil
         var anyPlaying = false
         for (id, p) in players {
             // Visibility is per player: a video whose every screen is covered stops decoding
@@ -266,7 +296,7 @@ public final class WallpaperController {
     /// are never touched; without a built-in screen (clamshell) this does nothing.
     public func setLid(_ state: WallpaperLidState?) {
         let wasActive = lidMotion != nil
-        guard let state, Self.builtInScreen() != nil else {
+        guard let state, builtInScreen() != nil else {
             lidMotion = nil
             if wasActive { hideLid() }
             return
@@ -294,7 +324,7 @@ public final class WallpaperController {
         return WallpaperLidStatus(running: running, source: session.source.kind, effect: session.effect,
                                   progress: stats.lastProgress, drawnFrames: stats.drawnFrames,
                                   presentedFrames: stats.presentedFrames,
-                                  playerVisible: session.window.isPlayerLayerVisible)
+                                  playerVisible: session.window.hasPlayer ? session.window.isPlayerLayerVisible : nil)
     }
 
     private func lidRendererInstance() -> LidRenderer? {
@@ -309,7 +339,7 @@ public final class WallpaperController {
     /// Starts (or continues) the session on the built-in screen's video window, or on a host
     /// window with a still of the system wallpaper when that screen shows no video.
     private func showLid() {
-        guard let motion = lidMotion, let screen = Self.builtInScreen() else { return }
+        guard let motion = lidMotion, let screen = builtInScreen() else { return }
         let key = Self.screenKey(screen)
         if let placedWindow = placed.first(where: { $0.screenKey == key }),
            let player = players[placedWindow.videoID]?.player {
@@ -319,7 +349,7 @@ public final class WallpaperController {
                 return
             }
             lidSession?.tearDownNow()
-            let source = VideoFrameSource(player: player, gravity: placedWindow.window.lidGravity)
+            let source = lidEnvironment.makeVideoSource(player, placedWindow.window.lidGravity)
             startSession(window: placedWindow.window, key: key, screen: screen, source: source, ownsWindow: false,
                          motion: motion)
             return
@@ -340,7 +370,7 @@ public final class WallpaperController {
             return
         }
         let session = WallpaperLidSession(window: window, screenKey: key, displayID: Self.displayID(screen),
-                                          surface: LidSurface(renderer: renderer), source: source,
+                                          surface: lidEnvironment.makeSurface(renderer), source: source,
                                           ownsWindow: ownsWindow)
         session.onRemoved = { [weak self] removed in self?.sessionRemoved(removed) }
         lidSession = session
@@ -354,17 +384,30 @@ public final class WallpaperController {
     private func sessionRemoved(_ session: WallpaperLidSession) {
         let status = status(of: session, running: false)
         lastLidStatus = status
-        if lidSession === session { lidSession = nil }
         let stats = session.surface.stats
-        Self.log.log("lid wallpaper removed source=\(session.source.kind, privacy: .public) ticks=\(stats.ticks, privacy: .public) drawn=\(stats.drawnFrames, privacy: .public) presented=\(stats.presentedFrames, privacy: .public)")
+        Self.log.log("lid wallpaper removed source=\(session.source.kind, privacy: .public) ticks=\(stats.ticks, privacy: .public) drawn=\(stats.drawnFrames, privacy: .public) presented=\(stats.presentedFrames, privacy: .public) fadeStart=\(stats.fadeStart.map { String(format: "%.3f", $0) } ?? "none", privacy: .public)")
+        guard lidSession === session else { return }
+        lidSession = nil
+        // The pause-rule override lasted until now (the clear included).
+        evaluatePlayback()
     }
 
     private func hideLid() {
         cancelStillLoad()
         stillFailed = false
-        // The session stays `lidSession` through its clear, so a new `setLid` can continue it.
-        lidSession?.end()
-        evaluatePlayback()
+        // The session stays `lidSession` through its clear, so a new `setLid` can continue it;
+        // playback is re-evaluated once it is removed.
+        if let session = lidSession {
+            session.end()
+        } else {
+            evaluatePlayback()
+        }
+    }
+
+    /// The system wallpaper can't be shown this session: logged once (no retry until it ends).
+    private func stillUnavailable(_ reason: String) {
+        stillFailed = true
+        Self.log.log("lid wallpaper still unavailable reason=\(reason, privacy: .public)")
     }
 
     /// Loads the built-in screen's system wallpaper off the main thread, downsampled to the
@@ -372,28 +415,34 @@ public final class WallpaperController {
     /// effect still needs it. Once per session.
     private func loadStill(for screen: NSScreen, key: String) {
         guard stillLoading != key, !stillFailed else { return }
-        guard let url = NSWorkspace.shared.desktopImageURL(for: screen) else {
-            stillFailed = true
+        guard let url = lidEnvironment.desktopImageURL(screen) else {
+            stillUnavailable("no-desktop-image-url")
             return
         }
         stillGeneration += 1
         let generation = stillGeneration
         stillLoading = key
         let maxPixels = Int((max(screen.frame.width, screen.frame.height) * screen.backingScaleFactor).rounded())
+        let loadImage = lidEnvironment.loadImage
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let image = StillFrameSource.downsampledImage(at: url, maxPixelSize: maxPixels)
+            let image = loadImage(url, maxPixels)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    // Stale (the effect ended or moved on meanwhile): nothing is made.
                     guard let self, generation == self.stillGeneration else { return }
                     self.stillLoading = nil
-                    guard let image, let renderer = self.lidRendererInstance(),
-                          let source = StillFrameSource(image: image, device: renderer.device) else {
-                        self.stillFailed = true
+                    guard let motion = self.lidMotion, self.lidSession == nil || self.lidSession?.isRemoved == true,
+                          let screen = self.builtInScreen(), Self.screenKey(screen) == key,
+                          !self.placed.contains(where: { $0.screenKey == key }) else { return }
+                    guard let image else {
+                        self.stillUnavailable("decode-failed")
                         return
                     }
-                    guard let motion = self.lidMotion, self.lidSession == nil || self.lidSession?.isRemoved == true,
-                          let screen = Self.builtInScreen(), Self.screenKey(screen) == key,
-                          !self.placed.contains(where: { $0.screenKey == key }) else { return }
+                    guard let renderer = self.lidRendererInstance(),
+                          let source = self.lidEnvironment.makeStillSource(image, renderer.device) else {
+                        self.stillUnavailable("no-texture")
+                        return
+                    }
                     let window = WallpaperWindow(lidHostOn: screen)
                     window.orderFront(nil)
                     self.startSession(window: window, key: key, screen: screen, source: source, ownsWindow: true,
@@ -408,8 +457,13 @@ public final class WallpaperController {
         stillLoading = nil
     }
 
+    /// The built-in screen, as the environment reports it.
+    private func builtInScreen() -> NSScreen? {
+        lidEnvironment.builtInScreen()
+    }
+
     /// The connected built-in display, if any (none in clamshell mode).
-    private static func builtInScreen() -> NSScreen? {
+    static func liveBuiltInScreen() -> NSScreen? {
         let screens = NSScreen.screens
         let entries = screens.map { (key: screenKey($0), isBuiltIn: CGDisplayIsBuiltin(displayID($0)) != 0) }
         guard let key = LidTargets.builtInKey(entries) else { return nil }

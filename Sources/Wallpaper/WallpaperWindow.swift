@@ -71,6 +71,9 @@ public final class WallpaperWindow: NSWindow {
     public override var canBecomeKey: Bool { false }
     public override var canBecomeMain: Bool { false }
 
+    /// The window plays a video (false for a still's host window).
+    public var hasPlayer: Bool { playerLayer != nil }
+
     /// The window has a player layer and it is shown (always, while the window is up).
     public var isPlayerLayerVisible: Bool {
         guard let playerLayer else { return false }

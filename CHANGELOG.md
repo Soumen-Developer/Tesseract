@@ -38,6 +38,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   system wallpaper when the built-in screen shows no video. Every effect looks the same in both
   modes, at the panel's full resolution, cropped or letterboxed like the wallpaper. The Core
   Animation transform path (rotation, blur filter, iris mask, snapshot window) is gone.
+- The effect fades in from the first frame actually drawn, so a picture that arrives late (the
+  video output's first frame, the capture's first frame) never pops in at full opacity.
+- Portrait or rotated videos (imported without optimizing) and videos with non-square pixels are
+  turned and scaled for the lid effect exactly as the wallpaper shows them.
+- During a lid session, the next loop of the video already has its output attached, so the loop
+  boundary doesn't stall.
 - With "Fixed starting angle", a lid already below the threshold at launch or after a wake needs
   to move 2° before the effect starts, as in resting mode.
 - `--lid-demo` accepts any effect name; its log lines now read the lid surface:

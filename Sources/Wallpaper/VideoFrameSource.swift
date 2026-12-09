@@ -29,18 +29,22 @@ protocol WallpaperLidSource: LidFrameSource {
 /// through an `AVPlayerItemVideoOutput` (BGRA, IOSurface-backed, Metal-compatible), so the effect
 /// shows the live video with no second decoder.
 ///
-/// - The output is attached to the player's current item at `start()` and removed at `stop()`;
-///   nothing is attached outside a lid session.
-/// - It follows the player's `currentItem` (an `AVPlayerLooper` swaps in a fresh copy of the
-///   item at each loop, and a new video replaces it): the output moves to the new item, and the
-///   last frame is shown until the new item's first pixel buffer arrives.
+/// - Outputs are attached at `start()` and all removed at `stop()`; nothing is attached outside a
+///   lid session. The session starts when the controller first engages (its 2° activation emits
+///   the active output, which begins the session in the same main-thread turn).
+/// - It follows the player's current item (an `AVPlayerLooper` swaps in a fresh copy at each
+///   loop, and a new video replaces it), and also attaches outputs to an `AVQueuePlayer`'s queued
+///   items ahead of time, so a loop boundary doesn't wait about 95 ms for a fresh output's first
+///   buffer. Until the new current item has a buffer, the last frame is shown.
 /// - `frame(forHostTime:)` asks the output for the item time at the frame's presentation time
 ///   and copies a pixel buffer only when there is a new one, else keeps the last. Each new pixel
 ///   buffer gets the next identity (a counter), so the surface rebuilds its blur pyramid only for
 ///   new pictures. Large videos go to the renderer as they are: its pyramid starts from a copy
 ///   downscaled to at most `LidRenderer.maxPyramidDimension`, and the sharp parts read the
 ///   full-size frame.
-/// - The picture is aspect-filled or aspect-fitted like the player layer (`gravity`).
+/// - Each frame carries how the player layer shows it: the video track's preferred transform
+///   (read with the async `load` API; a portrait phone video's buffers are stored landscape), the
+///   buffer's pixel aspect ratio, and the layer's gravity (fill or fit).
 ///
 /// `start`, `stop` and the player observation run on main; the frame methods run on the display
 /// clock's thread, behind a lock.
@@ -58,6 +62,8 @@ public final class VideoFrameSource: WallpaperLidSource, @unchecked Sendable {
     private var output: VideoPixelOutput?
     private var last: LidSourceFrame?
     private var counter: UInt64 = 0
+    /// The current item's display transform (rotation and flips only).
+    private var transform = LidSourceGeometry.identity
     /// How far ahead of now the clock asks for frames (smoothed), so `hasNewFrame` looks at the
     /// same item time the next frame will.
     private var lead: CFTimeInterval = 1.0 / 60
@@ -65,7 +71,10 @@ public final class VideoFrameSource: WallpaperLidSource, @unchecked Sendable {
     // Main thread:
     private weak var player: AVPlayer?
     private var observation: NSKeyValueObservation?
-    private var attached: (item: AVPlayerItem, output: AVPlayerItemVideoOutput)?
+    /// The outputs attached, by item: the current one and the queued ones.
+    private var attached: [ObjectIdentifier: (item: AVPlayerItem, output: AVPlayerItemVideoOutput)] = [:]
+    /// Each item's display transform, once loaded.
+    private var transforms: [ObjectIdentifier: LidSourceGeometry] = [:]
     private var running = false
 
     /// Frames of `player`'s current item, whichever it is while the session runs.
@@ -82,50 +91,107 @@ public final class VideoFrameSource: WallpaperLidSource, @unchecked Sendable {
 
     deinit {
         observation?.invalidate()
-        if let attached { attached.item.remove(attached.output) }
+        for entry in attached.values { entry.item.remove(entry.output) }
     }
 
     // MARK: - Session (main thread)
 
-    /// Attaches the output to the player's current item and follows item changes.
+    /// Attaches outputs to the player's current and queued items and follows item changes.
     func start() {
-        guard !running, let player else { return }
+        guard !running, player != nil else { return }
         running = true
-        observation = player.observe(\.currentItem, options: [.initial, .new]) { [weak self] player, _ in
-            let item = player.currentItem
+        observation = player?.observe(\.currentItem, options: [.initial, .new]) { [weak self] _, _ in
             if Thread.isMainThread {
-                self?.follow(item)
+                self?.follow()
             } else {
-                DispatchQueue.main.async { self?.follow(item) }
+                DispatchQueue.main.async { self?.follow() }
             }
         }
     }
 
-    /// Detaches the output and drops the last frame.
+    /// Detaches every output and drops the last frame.
     func stop() {
         running = false
         observation?.invalidate()
         observation = nil
-        if let attached { attached.item.remove(attached.output) }
-        attached = nil
+        for entry in attached.values { entry.item.remove(entry.output) }
+        attached = [:]
+        transforms = [:]
         lock.lock()
         output = nil
         last = nil
+        transform = .identity
         lock.unlock()
     }
 
-    private func follow(_ item: AVPlayerItem?) {
-        guard running, item !== attached?.item else { return }
-        if let attached { attached.item.remove(attached.output) }
-        attached = nil
-        guard let item else {
-            replaceOutput(with: nil)
-            return
+    /// Brings the outputs in line with the player now (the item read again here, not the one the
+    /// notification carried, which may be stale by the time it is handled).
+    private func follow() {
+        guard running, let current = sync() else { return }
+        // A looper queues the next copy around the swap: look once more shortly after (once).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.running, self.player?.currentItem === current else { return }
+            _ = self.sync()
         }
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: Self.pixelBufferAttributes)
-        item.add(output)
-        attached = (item, output)
-        replaceOutput(with: output)
+    }
+
+    /// Attaches outputs to the current and queued items and detaches the rest; returns the
+    /// current item.
+    @discardableResult
+    private func sync() -> AVPlayerItem? {
+        guard running, let player else { return nil }
+        let current = player.currentItem
+        var wanted = (player as? AVQueuePlayer)?.items() ?? []
+        if let current, !wanted.contains(where: { $0 === current }) { wanted.insert(current, at: 0) }
+        for (id, entry) in attached where !wanted.contains(where: { $0 === entry.item }) {
+            entry.item.remove(entry.output)
+            attached[id] = nil
+            transforms[id] = nil
+        }
+        for item in wanted where attached[ObjectIdentifier(item)] == nil {
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: Self.pixelBufferAttributes)
+            item.add(output)
+            attached[ObjectIdentifier(item)] = (item, output)
+            loadTransform(of: item)
+        }
+        let currentOutput = current.flatMap { attached[ObjectIdentifier($0)]?.output }
+        replaceOutput(with: currentOutput)
+        if let current, let loaded = transforms[ObjectIdentifier(current)] { setDisplayTransform(loaded) }
+        return current
+    }
+
+    /// Reads the item's video track's preferred transform (async), for the frames of that item.
+    private func loadTransform(of item: AVPlayerItem) {
+        let id = ObjectIdentifier(item)
+        let asset = item.asset
+        Task { @MainActor [weak self] in
+            guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+                  let t = try? await track.load(.preferredTransform) else { return }
+            guard let self, self.running, self.attached[id] != nil else { return }
+            let geometry = LidSourceGeometry(a: t.a, b: t.b, c: t.c, d: t.d)
+            self.transforms[id] = geometry
+            if let current = self.player?.currentItem, ObjectIdentifier(current) == id {
+                self.setDisplayTransform(geometry)
+            }
+        }
+    }
+
+    /// The current item's display transform (its rotation and flips; the translation is ignored).
+    func setDisplayTransform(_ t: CGAffineTransform) {
+        setDisplayTransform(LidSourceGeometry(a: t.a, b: t.b, c: t.c, d: t.d))
+    }
+
+    private func setDisplayTransform(_ geometry: LidSourceGeometry) {
+        lock.lock()
+        transform = geometry
+        lock.unlock()
+    }
+
+    /// The display transform frames carry now (tests).
+    var displayTransform: LidSourceGeometry {
+        lock.lock()
+        defer { lock.unlock() }
+        return transform
     }
 
     /// The item behind the output changed: read `output` from now on, keeping the last frame
@@ -158,8 +224,21 @@ public final class VideoFrameSource: WallpaperLidSource, @unchecked Sendable {
               let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil),
               let made = Self.texture(from: buffer, cache: cache) else { return last }
         counter += 1
-        last = LidSourceFrame(texture: made.texture, keepAlive: made.holder, identity: counter, gravity: gravity)
+        var geometry = transform
+        geometry.pixelAspect = Self.pixelAspect(of: buffer)
+        last = LidSourceFrame(texture: made.texture, keepAlive: made.holder, identity: counter, gravity: gravity,
+                              geometry: geometry)
         return last
+    }
+
+    /// The buffer's pixel aspect ratio (width / height of one pixel), 1 without the attachment.
+    static func pixelAspect(of buffer: CVPixelBuffer) -> Double {
+        guard let value = CVBufferCopyAttachment(buffer, kCVImageBufferPixelAspectRatioKey, nil),
+              let ratio = value as? [CFString: Any],
+              let horizontal = (ratio[kCVImageBufferPixelAspectRatioHorizontalSpacingKey] as? NSNumber)?.doubleValue,
+              let vertical = (ratio[kCVImageBufferPixelAspectRatioVerticalSpacingKey] as? NSNumber)?.doubleValue,
+              horizontal > 0, vertical > 0 else { return 1 }
+        return horizontal / vertical
     }
 
     /// A Metal texture over `buffer`'s IOSurface (no copy), with what keeps it valid.

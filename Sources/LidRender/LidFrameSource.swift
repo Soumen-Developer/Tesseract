@@ -14,6 +14,33 @@ public enum LidSourceGravity: Sendable, Equatable {
     case aspectFit
 }
 
+/// How a frame's pixels are shown: the linear part of a display transform (as
+/// `AVAssetTrack.preferredTransform`'s a, b, c, d, in pixel coordinates with y down, so a portrait
+/// phone video is `a: 0, b: 1, c: -1, d: 0`: turned 90° clockwise) and the pixel aspect ratio
+/// (width / height of one stored pixel). The surface turns and scales the picture before drawing.
+public struct LidSourceGeometry: Equatable, Sendable {
+    public var a: Double
+    public var b: Double
+    public var c: Double
+    public var d: Double
+    public var pixelAspect: Double
+
+    public init(a: Double = 1, b: Double = 0, c: Double = 0, d: Double = 1, pixelAspect: Double = 1) {
+        self.a = a
+        self.b = b
+        self.c = c
+        self.d = d
+        self.pixelAspect = pixelAspect.isFinite && pixelAspect > 0 ? pixelAspect : 1
+    }
+
+    public static let identity = LidSourceGeometry()
+
+    /// Shown as stored: no turn, no flip, square pixels.
+    public var isIdentity: Bool {
+        a == 1 && b == 0 && c == 0 && d == 1 && abs(pixelAspect - 1) < 1e-3
+    }
+}
+
 /// One frame from a `LidFrameSource`.
 public struct LidSourceFrame {
     public var texture: MTLTexture
@@ -24,12 +51,16 @@ public struct LidSourceFrame {
     public var identity: UInt64
     /// How the picture covers the surface (the surface crops or letterboxes it before drawing).
     public var gravity: LidSourceGravity
+    /// How the stored pixels are turned and scaled for display.
+    public var geometry: LidSourceGeometry
 
-    public init(texture: MTLTexture, keepAlive: AnyObject, identity: UInt64, gravity: LidSourceGravity = .stretch) {
+    public init(texture: MTLTexture, keepAlive: AnyObject, identity: UInt64, gravity: LidSourceGravity = .stretch,
+                geometry: LidSourceGeometry = .identity) {
         self.texture = texture
         self.keepAlive = keepAlive
         self.identity = identity
         self.gravity = gravity
+        self.geometry = geometry
     }
 }
 

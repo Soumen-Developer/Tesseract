@@ -270,7 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func wallpaperLine(_ prefix: String) -> String {
             let s = wallpaper.lidStatus
             let p = s.progress.map { String(format: "%.3f", $0) } ?? "none"
-            return "\(prefix) effect=\(s.effect?.name ?? "none") p=\(p) source=\(s.source ?? "none") surface=\(s.running ? "up" : "removed") drawn=\(s.drawnFrames) presentedFrames=\(s.presentedFrames) player=\(s.playerVisible ? "visible" : "hidden") playing=\(wallpaper.isPlaying)"
+            return "\(prefix) effect=\(s.effect?.name ?? "none") p=\(p) source=\(s.source ?? "none") surface=\(s.running ? "up" : "removed") drawn=\(s.drawnFrames) presentedFrames=\(s.presentedFrames) player=\(s.playerVisible.map { $0 ? "visible" : "hidden" } ?? "none") playing=\(wallpaper.isPlaying)"
         }
         /// The progress the logs follow: the controller's in full desktop, else the surface's last
         /// drawn frame.

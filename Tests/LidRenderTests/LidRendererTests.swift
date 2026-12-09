@@ -7,14 +7,16 @@ import TesseractCore
 /// Duo's hinge-anchored expansion. The Metal tests skip without a device.
 final class LidRendererTests: XCTestCase {
     func testUniformLayoutMatchesShader() throws {
-        // float progress, blur, time, defocus; float2 resolution, sourceSize → 32 bytes.
-        XCTAssertEqual(MemoryLayout<LidUniforms>.stride, 32)
+        // float progress, blur, time, defocus; float2 resolution, sourceSize; float fadeStart
+        // → 36 bytes, padded to 40 (float2 alignment).
+        XCTAssertEqual(MemoryLayout<LidUniforms>.stride, 40)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.progress), 0)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.blur), 4)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.time), 8)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.defocus), 12)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.resolution), 16)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.sourceSize), 24)
+        XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.fadeStart), 32)
 
         // The shader's own view of the struct, from pipeline reflection.
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
@@ -26,6 +28,7 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(members["defocus"], 12)
         XCTAssertEqual(members["resolution"], 16)
         XCTAssertEqual(members["sourceSize"], 24)
+        XCTAssertEqual(members["fadeStart"], 32)
         XCTAssertEqual(try renderer.reflectedUniformSize(), MemoryLayout<LidUniforms>.stride)
     }
 

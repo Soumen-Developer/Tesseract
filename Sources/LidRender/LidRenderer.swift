@@ -5,7 +5,7 @@ import os
 import TesseractCore
 
 /// The uniforms as the shader sees them. Layout matches `LidUniforms` in `LidShaders.source`
-/// (four floats, then two float2: 32 bytes).
+/// (four floats, two float2, one float: 36 bytes, padded to 40).
 public struct LidUniforms: Equatable {
     public var progress: Float
     /// Blur softness, 0...1 (0: blur off).
@@ -19,15 +19,20 @@ public struct LidUniforms: Equatable {
     public var resolution: SIMD2<Float>
     /// Source size in pixels.
     public var sourceSize: SIMD2<Float>
+    /// The progress the fade-in starts from: the output's alpha is
+    /// `smoothstep(fadeStart, fadeStart + 0.05, progress)`. 0 unless the session's first frame
+    /// came late (`LidSurface`).
+    public var fadeStart: Float
 
     public init(progress: Float, blur: Float, time: Float, defocus: Float = -1, resolution: SIMD2<Float>,
-                sourceSize: SIMD2<Float>) {
+                sourceSize: SIMD2<Float>, fadeStart: Float = 0) {
         self.progress = progress
         self.blur = blur
         self.time = time
         self.defocus = defocus
         self.resolution = resolution
         self.sourceSize = sourceSize
+        self.fadeStart = fadeStart
     }
 }
 
@@ -82,6 +87,7 @@ public final class LidRenderer: @unchecked Sendable {
     private var library: MTLLibrary?
     private var pipelines: [PipelineKey: MTLRenderPipelineState] = [:]
     private var downsample: MTLComputePipelineState?
+    private var fitPipelines: [UInt: MTLRenderPipelineState] = [:]
     private var warmUpTask: Task<Void, Never>?
     private var loggedFallbacks: Set<LidEffect> = []
 
@@ -283,6 +289,28 @@ public final class LidRenderer: @unchecked Sendable {
         descriptor.fragmentFunction = fragment
         descriptor.colorAttachments[0].pixelFormat = format
         return descriptor
+    }
+
+    /// The pipeline that turns and scales a source picture into a canvas of `pixelFormat`
+    /// (`LidShaders.fitFunction`), built on first use (only turned or non-square-pixel sources
+    /// need it). Nil until the library is compiled.
+    func fitPipelineState(pixelFormat: MTLPixelFormat) -> MTLRenderPipelineState? {
+        lock.lock()
+        if let pipeline = fitPipelines[pixelFormat.rawValue] {
+            lock.unlock()
+            return pipeline
+        }
+        let library = self.library
+        lock.unlock()
+        guard let library, let function = library.makeFunction(name: LidShaders.fitFunction),
+              let pipeline = try? device.makeRenderPipelineState(
+                descriptor: Self.pipelineDescriptor(library, fragment: function, format: pixelFormat)) else {
+            return nil
+        }
+        lock.lock()
+        fitPipelines[pixelFormat.rawValue] = pipeline
+        lock.unlock()
+        return pipeline
     }
 
     // MARK: - Drawing

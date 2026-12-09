@@ -71,6 +71,52 @@ final class VideoFrameSourceTests: XCTestCase {
         XCTAssertTrue(one.outputs.isEmpty, "an item change after the session attaches nothing")
     }
 
+    func testFramesCarryTheTrackTransformAndThePixelAspect() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let output = FakeVideoOutput()
+        let source = VideoFrameSource(output: output)
+        source.setDisplayTransform(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0))
+        let buffer = try makePixelBuffer(width: 8, height: 16)
+        let aspect: [CFString: Any] = [kCVImageBufferPixelAspectRatioHorizontalSpacingKey: 4,
+                                       kCVImageBufferPixelAspectRatioVerticalSpacingKey: 3]
+        CVBufferSetAttachment(buffer, kCVImageBufferPixelAspectRatioKey, aspect as CFDictionary, .shouldPropagate)
+        output.push(buffer)
+        let frame = try XCTUnwrap(source.frame(forHostTime: 0, cache: try makeCache(device)))
+        XCTAssertEqual(frame.geometry, LidSourceGeometry(a: 0, b: 1, c: -1, d: 0, pixelAspect: 4.0 / 3),
+                       "turned 90° like the player layer shows it, with its non-square pixels")
+    }
+
+    @MainActor
+    func testTransformIsReadFromTheVideoTrack() throws {
+        let composition = AVMutableComposition()
+        let track = try XCTUnwrap(composition.addMutableTrack(withMediaType: .video,
+                                                              preferredTrackID: kCMPersistentTrackID_Invalid))
+        track.preferredTransform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0)
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: composition))
+        let source = VideoFrameSource(player: player)
+        source.start()
+        defer { source.stop() }
+        let deadline = Date().addingTimeInterval(3)
+        while source.displayTransform == .identity, Date() < deadline { spin(0.05) }
+        XCTAssertEqual(source.displayTransform, LidSourceGeometry(a: 0, b: 1, c: -1, d: 0))
+    }
+
+    @MainActor
+    func testQueuedItemsGetOutputsAheadAndAllAreDetachedAtTheEnd() {
+        // An AVPlayerLooper keeps the next loop's copy queued: its output is attached ahead, so
+        // the loop boundary doesn't wait for a fresh output's first buffer.
+        let items = (0..<3).map { _ in AVPlayerItem(asset: AVMutableComposition()) }
+        let player = AVQueuePlayer(items: items)
+        let source = VideoFrameSource(player: player)
+        source.start()
+        spin(0.1)
+        let queued = player.items()
+        XCTAssertFalse(queued.isEmpty)
+        for item in queued { XCTAssertEqual(item.outputs.count, 1, "every queued item is warmed") }
+        source.stop()
+        for item in items { XCTAssertTrue(item.outputs.isEmpty, "all detached at the end") }
+    }
+
     private func spin(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }

@@ -59,6 +59,9 @@ public struct LidSurfaceStats: Equatable, Sendable {
     public var lead: Double = 0
     /// Blur-pyramid levels encoded so far (each rebuild encodes the levels the frame needs).
     public var pyramidLevelsEncoded = 0
+    /// The progress the fade-in starts from: the progress of the session's first frame drawn
+    /// (nil before it).
+    public var fadeStart: Double?
     /// Frames drawn with an older pyramid because a rebuild was due less than
     /// `pyramidRebuildInterval` after the last one.
     public var pyramidReuses = 0
@@ -83,8 +86,13 @@ public struct LidSurfaceStats: Equatable, Sendable {
 /// - **Every `end` completion runs exactly once, asynchronously on main**: `finished` is true when
 ///   the clear ended (the clock is stopped), false when a later `begin` cancelled the clear (the
 ///   session continues).
-/// - A frame whose aspect ratio differs from the layer's is cropped or letterboxed first, as its
-///   `gravity` says (`LidSourceFitter`), so a video drawn over its player layer matches it.
+/// - A frame is first shown the way the screen shows it under the surface: turned and scaled by
+///   its `geometry` (a portrait video's display transform, non-square pixels), then cropped or
+///   letterboxed as its `gravity` says (`LidSourceFitter`), so a video drawn over its player
+///   layer matches it.
+/// - The fade-in starts at the progress of the session's first frame drawn (`fadeStart`): 0
+///   usually, later when the source's first picture came late (a video output's first buffer
+///   arrives about 95 ms after it is attached), so the effect never pops in at full opacity.
 /// - `onFirstFramePresented` runs on main once per session when the first frame reaches the
 ///   glass, so the host can hide what lies underneath only then.
 ///
@@ -150,6 +158,8 @@ public final class LidSurface: @unchecked Sendable {
         let fitter = LidSourceFitter()
         var lastDrawn: Double?
         var lastDefocus: Double?
+        /// The progress of the session's first frame drawn: the fade-in starts there.
+        var fadeStart: Double?
         /// The frame identity the pyramid was last built from (or marked stale for), and when its
         /// level 0 was last encoded (presentation time): the rebuild rate cap counts from there,
         /// so extending the levels of the same picture for a growing blur never delays the next.
@@ -383,16 +393,20 @@ public final class LidSurface: @unchecked Sendable {
         let target = drawable.texture
         // The picture with the layer's aspect: cropped or letterboxed per the source's gravity.
         guard let picture = session.fitter.texture(for: frame, targetWidth: target.width, targetHeight: target.height,
-                                                   commandBuffer: commandBuffer) else {
+                                                   commandBuffer: commandBuffer, renderer: renderer) else {
             markNeedsRedraw(session)
             if finalFrame { finish(session, token: token) }
             return
         }
+        // The fade-in starts at the first frame's progress: a source whose first picture came late
+        // (a video output's first buffer, a capture's first frame) still fades in from alpha 0
+        // instead of popping in at full opacity.
+        let fadeStart = session.fadeStart ?? min(p, 0.95)
         let uniforms = LidUniforms(
             progress: Float(p), blur: snapshot.blur ? LidRenderer.blurSoftness : 0,
             time: Float(t - session.start), defocus: defocus.map { Float($0) } ?? -1,
             resolution: SIMD2(Float(target.width), Float(target.height)),
-            sourceSize: SIMD2(Float(picture.width), Float(picture.height)))
+            sourceSize: SIMD2(Float(picture.width), Float(picture.height)), fadeStart: Float(fadeStart))
         // The pyramid (for effects that read it) is rebuilt only for a picture it hasn't seen,
         // and at most every `pyramidRebuildInterval` while the source keeps changing (a new
         // source always rebuilds); a frame in between reuses the last one and asks for a redraw.
@@ -412,6 +426,7 @@ public final class LidSurface: @unchecked Sendable {
             return
         }
         observer?(commandBuffer, target)
+        session.fadeStart = fadeStart
         let levelsEncoded = session.scratch.levelsEncoded - levelsBefore
         let rebuiltBase = session.scratch.levelZeroEncodes > baseBuildsBefore
         // Level 0 always comes from this frame's picture; extra levels added for a growing blur
@@ -426,6 +441,7 @@ public final class LidSurface: @unchecked Sendable {
         statistics.drawnFrames += 1
         statistics.lastProgress = p
         statistics.lastDefocus = defocus
+        statistics.fadeStart = fadeStart
         statistics.pyramidLevelsEncoded += levelsEncoded
         if deferred { statistics.pyramidReuses += 1 }
         // A deferred rebuild draws again next refresh, so the newest picture gets its pyramid.
