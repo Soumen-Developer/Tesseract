@@ -3,7 +3,7 @@ import XCTest
 @testable import Lid
 import TesseractCore
 
-/// The motion model behind `LidController.motionSnapshot()`, with an injected clock.
+/// The motion model behind `LidController.motionSnapshot()`, driven with synthetic times.
 final class LidMotionModelTests: XCTestCase {
     private final class Clock: @unchecked Sendable {
         private let lock = NSLock()
@@ -22,11 +22,11 @@ final class LidMotionModelTests: XCTestCase {
         return s
     }
 
-    /// Whole-degree readings at 60 Hz of a lid closing at 25°/s, drawn by a clock that asks
-    /// 50 ms (three refreshes) ahead, as `CAMetalDisplayLink` does on the M3 Air.
-    func testProgressAdvancesEveryRefreshWhenTheClockAsksAhead() {
+    /// Whole-degree readings at 60 Hz of a lid closing at 25°/s, read at each refresh's tick time
+    /// (the surface takes the display lead off the presentation time).
+    func testProgressAdvancesEveryRefreshAtTickTimes() {
         let clock = Clock()
-        let model = LidMotionModel(now: { clock.now })
+        let model = LidMotionModel()
         model.beginSession(effect: .duo, blur: true)
         let start = clock.now
         var shown: [Double] = []
@@ -34,7 +34,7 @@ final class LidMotionModelTests: XCTestCase {
             clock.now = start + Double(i) / 60
             let angle = (130 - 25 * (clock.now - start)).rounded()
             _ = model.ingest(angle, at: clock.now, settings: settings())
-            shown.append(model.snapshot().progressAt(clock.now + 0.05))
+            shown.append(model.snapshot().progressAt(clock.now))
         }
         let steps = zip(shown.dropFirst(30), shown.dropFirst(31)).map { $1 - $0 }
         XCTAssertTrue(steps.allSatisfy { $0 > 0 }, "never a held frame while the lid closes: \(steps.filter { $0 <= 0 }.count) held")
@@ -49,7 +49,7 @@ final class LidMotionModelTests: XCTestCase {
 
     func testEndedSessionHoldsWhatItShowedAndReadsInactive() {
         let clock = Clock()
-        let model = LidMotionModel(now: { clock.now })
+        let model = LidMotionModel()
         model.beginSession(effect: .iris, blur: false)
         _ = model.ingest(60, at: clock.now, settings: settings())
         let shown = model.visual(at: clock.now).progress
@@ -58,6 +58,7 @@ final class LidMotionModelTests: XCTestCase {
         model.reset()
         let snapshot = model.snapshot()
         XCTAssertFalse(snapshot.active)
+        XCTAssertNotNil(snapshot.stateAt, "progress and defocus come from one locked read")
         XCTAssertEqual(snapshot.effect, .iris)
         XCTAssertEqual(snapshot.progressAt(clock.now + 1), shown, accuracy: 1e-12, "held for the surface's own end ramp")
         XCTAssertEqual(model.visual(at: clock.now).progress, 0, "the live state is free for the next session")
@@ -65,7 +66,7 @@ final class LidMotionModelTests: XCTestCase {
 
     func testGateClosingEasesOutAndMovingAgainTakesTheLarger() {
         let clock = Clock()
-        let model = LidMotionModel(now: { clock.now })
+        let model = LidMotionModel()
         model.beginSession(effect: .duo, blur: true)
         _ = model.ingest(60, at: clock.now, settings: settings())
         let before = model.visual(at: clock.now)

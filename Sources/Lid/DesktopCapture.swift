@@ -59,6 +59,32 @@ final class FrameMailbox: @unchecked Sendable {
     }
 }
 
+/// The last frame's texture, by frame identity and the texture cache that made it (one per surface
+/// session). Clock thread, behind a lock.
+final class LastFrameTexture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: (frame: LidSourceFrame, cache: CVMetalTextureCache)?
+
+    func frame(identity: UInt64, cache: CVMetalTextureCache) -> LidSourceFrame? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let last, last.frame.identity == identity, last.cache === cache else { return nil }
+        return last.frame
+    }
+
+    func store(_ frame: LidSourceFrame, cache: CVMetalTextureCache) {
+        lock.lock()
+        last = (frame, cache)
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        last = nil
+        lock.unlock()
+    }
+}
+
 enum DesktopFoldError: Error, CustomStringConvertible {
     case permissionDenied
     case noBuiltInScreen
@@ -107,10 +133,13 @@ protocol DesktopCapturing: LidFrameSource {
 final class DesktopCapture: NSObject, DesktopCapturing, SCStreamOutput, SCStreamDelegate {
     private static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
     private static var loggedAppFallback = false
+    /// The capture's size as a fraction of the display's pixels (the overlay draws at it too).
+    nonisolated static let scale: CGFloat = 0.5
 
     var onUnexpectedStop: ((Error) -> Void)?
 
     private nonisolated let mailbox = FrameMailbox()
+    private nonisolated let textureCache = LastFrameTexture()
     private let queue = DispatchQueue(label: "io.github.soumen-developer.tesseract.lid-capture", qos: .userInteractive)
     private var stream: SCStream?
     private var stopping = false
@@ -127,6 +156,8 @@ final class DesktopCapture: NSObject, DesktopCapturing, SCStreamOutput, SCStream
 
     nonisolated func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidSourceFrame? {
         guard let (buffer, identity) = mailbox.take() else { return nil }
+        // A redraw of the same picture (the progress moved, no new capture) reuses its texture.
+        if let cached = textureCache.frame(identity: identity, cache: cache) { return cached }
         var cvTexture: CVMetalTexture?
         let status = CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault, cache, buffer, nil, LidRenderer.pixelFormat,
@@ -135,7 +166,9 @@ final class DesktopCapture: NSObject, DesktopCapturing, SCStreamOutput, SCStream
             return nil
         }
         // The CVMetalTexture keeps the IOSurface's texture valid until the GPU is done with it.
-        return LidSourceFrame(texture: texture, keepAlive: cvTexture, identity: identity)
+        let frame = LidSourceFrame(texture: texture, keepAlive: cvTexture, identity: identity)
+        textureCache.store(frame, cache: cache)
+        return frame
     }
 
     func start(displayID: CGDirectDisplayID, excludingWindowID: CGWindowID) async throws {
@@ -159,8 +192,8 @@ final class DesktopCapture: NSObject, DesktopCapturing, SCStreamOutput, SCStream
 
         let config = SCStreamConfiguration()
         let (pixelWidth, pixelHeight) = Self.pixelSize(of: displayID, fallback: display)
-        config.width = max(pixelWidth / 2, 1)
-        config.height = max(pixelHeight / 2, 1)
+        config.width = max(Int((CGFloat(pixelWidth) * Self.scale).rounded()), 1)
+        config.height = max(Int((CGFloat(pixelHeight) * Self.scale).rounded()), 1)
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.queueDepth = 3
@@ -191,6 +224,7 @@ final class DesktopCapture: NSObject, DesktopCapturing, SCStreamOutput, SCStream
     func stop() async {
         stopping = true
         mailbox.close()
+        textureCache.clear()
         guard let stream else { return }
         self.stream = nil
         do {

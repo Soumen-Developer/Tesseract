@@ -333,6 +333,57 @@ final class LidSurfaceTests: XCTestCase {
         wait(for: [ended], timeout: 3)
     }
 
+    func testPyramidRebuildsAreCappedWhileTheSourceKeepsChanging() {
+        // A new captured picture every refresh at 60 Hz: about every other refresh rebuilds.
+        var lastBuild = -Double.infinity
+        var rebuilds = 0, deferrals = 0
+        for i in 0..<60 {
+            let t = Double(i) / 60
+            let plan = LidSurface.pyramidPlan(newPicture: true, sourceSwapped: false, readsPyramid: true,
+                                              sinceLastBuild: t - lastBuild)
+            if plan.rebuild { rebuilds += 1; lastBuild = t }
+            if plan.deferred { deferrals += 1 }
+        }
+        XCTAssertEqual(rebuilds, 30, "30 Hz")
+        XCTAssertEqual(deferrals, 30, "the frames in between reuse the last pyramid (and redraw next refresh)")
+        // A new source always rebuilds; an unchanged picture never does; no pyramid, no deferral.
+        XCTAssertEqual(LidSurface.pyramidPlan(newPicture: true, sourceSwapped: true, readsPyramid: true,
+                                              sinceLastBuild: 0).rebuild, true)
+        XCTAssertEqual(LidSurface.pyramidPlan(newPicture: false, sourceSwapped: false, readsPyramid: true,
+                                              sinceLastBuild: 1).rebuild, false)
+        let none = LidSurface.pyramidPlan(newPicture: true, sourceSwapped: false, readsPyramid: false, sinceLastBuild: 0)
+        XCTAssertTrue(none.rebuild, "marked stale")
+        XCTAssertFalse(none.deferred)
+    }
+
+    func testSnapshotIsReadAtTheTickTimeThroughStateAt() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = ManualClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.drawableSize = CGSize(width: 16, height: 16)
+        let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16))
+        let asked = AskedTimes()
+        surface.begin(source: source, display: CGMainDisplayID()) {
+            LidMotionSnapshot(effect: .duo, stateAt: { t in
+                asked.append(t)
+                return LidVisualState(progress: 0.4, defocus: 0.2)
+            }, blur: true, active: true)
+        }
+        // The clock asks 50 ms ahead: the state is read at about now, once per tick.
+        let presentation = CACurrentMediaTime() + 0.05
+        clock.tick(at: presentation)
+        XCTAssertEqual(asked.times.count, 1, "progress and defocus come from one read")
+        XCTAssertEqual(asked.times.first ?? 0, presentation - 0.05, accuracy: 0.01)
+        XCTAssertEqual(surface.stats.lead, 0.05, accuracy: 0.01)
+        XCTAssertEqual(surface.stats.lastProgress, 0.4)
+        XCTAssertEqual(surface.stats.lastDefocus ?? -1, 0.2, accuracy: 1e-9)
+        let ended = expectation(description: "ended")
+        surface.end { _ in ended.fulfill() }
+        wait(for: [ended], timeout: 3)
+    }
+
     func testTextureSourcesNeverShareFrameIdentities() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         let a = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 4, height: 4))
@@ -407,4 +458,11 @@ private final class ManualClock: LidDisplayClock, @unchecked Sendable {
         thread.start()
         done.wait()
     }
+}
+
+private final class AskedTimes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [CFTimeInterval] = []
+    func append(_ t: CFTimeInterval) { lock.lock(); values.append(t); lock.unlock() }
+    var times: [CFTimeInterval] { lock.lock(); defer { lock.unlock() }; return values }
 }

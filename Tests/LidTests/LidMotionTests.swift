@@ -58,7 +58,9 @@ final class LidMotionTests: XCTestCase {
     func testSnapshotProgressMatchesEngineTarget() async throws {
         let report = FakeReport(angle: 50)
         let controller = makeController(report: report)
-        controller.apply(settings(), screenCaptureAllowed: false)
+        var fixed = settings()
+        fixed.useFixedStart = true
+        controller.apply(fixed, screenCaptureAllowed: false)
         try await waitUntil(timeout: 5) { controller.lastAngle == 50 }
         // Long enough for the estimator to settle on the raw reading.
         try await Task.sleep(nanoseconds: 600_000_000)
@@ -73,6 +75,61 @@ final class LidMotionTests: XCTestCase {
         let defocus = try XCTUnwrap(snapshot.defocusAt)
         XCTAssertEqual(defocus(CACurrentMediaTime()), LidVisualState.at(angle: 50, reference: 100).defocus,
                        accuracy: 1e-9)
+        controller.stop()
+    }
+
+    // MARK: - Start from the current angle, 2° activation
+
+    func testSteadyLidAtLaunchStartsNothing() async throws {
+        let overlay = FakeOverlay()
+        let report = FakeReport(angle: 110)
+        let controller = makeController(report: report, overlay: overlay)
+        var outputs: [LidOutput] = []
+        controller.onOutput = { outputs.append($0) }
+        var s = settings(mode: .fullDesktop)
+        s.thresholdDegrees = 140   // the owner's setting: the lid is 30° below it
+        controller.apply(s, screenCaptureAllowed: true)
+        try await waitUntil(timeout: 5) { controller.lastAngle == 110 }
+        try await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertTrue(outputs.isEmpty, "nothing runs after launch: the first reading is the start")
+        XCTAssertTrue(overlay.motions.isEmpty, "no capture")
+        // The same after a wake and after a demo.
+        controller.systemDidWake()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(outputs.isEmpty)
+        controller.runDemo(duration: 1)
+        try await waitUntil(timeout: 5) { outputs.last?.active == false }
+        let afterDemo = outputs.count
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        XCTAssertEqual(outputs.count, afterDemo, "the sensor takes over without a session")
+        XCTAssertEqual(overlay.motions.count, 1, "only the demo's own session")
+        controller.stop()
+    }
+
+    func testSmallNudgeAfterRestStartsNothingAndAThreeDegreeCloseOneSession() async throws {
+        let overlay = FakeOverlay()
+        let report = FakeReport(angle: 110)
+        let controller = makeController(report: report, overlay: overlay)
+        var outputs: [LidOutput] = []
+        controller.onOutput = { outputs.append($0) }
+        var s = settings(mode: .fullDesktop)
+        s.clearSeconds = 1
+        controller.apply(s, screenCaptureAllowed: true)
+        try await waitUntil(timeout: 5) { controller.frame.isCleared }
+        // A 1° nudge (the estimator shows it as up to 1°): under the 2° activation.
+        report.set(angle: 109)
+        try await waitUntil(timeout: 5) { controller.lastAngle == 109 }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertTrue(outputs.isEmpty, "a nudge never starts a session")
+        XCTAssertTrue(overlay.motions.isEmpty, "nor capture")
+        // Closing 3° below the rest: exactly one session, ending once back at the rest.
+        report.set(angle: 106)
+        try await waitUntil(timeout: 5) { outputs.last?.active == true }
+        report.set(angle: 110)
+        try await waitUntil(timeout: 5) { outputs.last?.active == false }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(outputs.map(\.active), [true, false])
+        XCTAssertEqual(overlay.motions.count, 1)
         controller.stop()
     }
 

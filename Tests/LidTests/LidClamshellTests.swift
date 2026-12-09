@@ -75,6 +75,8 @@ final class LidClamshellTests: XCTestCase {
         s.enabled = true
         s.mode = mode
         s.clearSeconds = 5
+        // These tests are written against the fixed 100° start (absolute angles).
+        s.useFixedStart = true
         return s
     }
 

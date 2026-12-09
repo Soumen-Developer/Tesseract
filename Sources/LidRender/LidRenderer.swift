@@ -108,6 +108,35 @@ public final class LidRenderer: @unchecked Sendable {
         }
     }
 
+    /// Below this blur (sigma in source pixels) the pyramid isn't built: the shader reads the
+    /// sharp source (a LOD of at most 0.1).
+    static let minimumPyramidSigma: Float = 0.25
+
+    /// How many pyramid levels this frame can sample (0: none, draw from the source alone).
+    /// Duo samples up to the LOD of its largest sigma (at the top of the picture), so only the
+    /// levels up to that LOD (plus one, for trilinear filtering) are built; with no defocus it
+    /// needs none. Tilt's sigma depends on the per-pixel minification, so it gets every level.
+    public static func pyramidLevelsNeeded(_ effect: LidEffect, uniforms: LidUniforms, sourceWidth: Int,
+                                           sourceHeight: Int) -> Int {
+        let p = uniforms.progress
+        guard p > 0, p < 1, usesPyramid(effect, blur: uniforms.blur) else { return 0 }
+        switch shaderEffect(for: effect) {
+        case .duo:
+            // As `lid_duo`: sigmaUV = softness · 0.052 · focus · spread, spread ≤ 1.
+            let focus = uniforms.defocus >= 0 ? min(uniforms.defocus, 1) : pow(p, 0.7)
+            let sigma = min(max(uniforms.blur, 0), 1) * 0.052 * focus * Float(sourceHeight)
+            guard sigma >= minimumPyramidSigma else { return 0 }
+            // As `lid_sample`: the LOD over the source; the pyramid's level 0 may sit `base`
+            // levels below it.
+            let lod = 0.5 * log2(1 + sigma * sigma * 2.4)
+            let longSide = Float(max(sourceWidth, sourceHeight, 1))
+            let base = max(0, log2(longSide / min(longSide, Float(maxPyramidDimension))))
+            return min(pyramidLevels, max(1, Int((lod - base).rounded(.up)) + 1))
+        default:
+            return pyramidLevels
+        }
+    }
+
     // MARK: - Compiling
 
     /// Every implemented effect's pipeline (for `pixelFormat`) and the downsample kernel.
@@ -268,12 +297,14 @@ public final class LidRenderer: @unchecked Sendable {
         guard let pipeline = pipelineState(for: effect, pixelFormat: target.pixelFormat) else { return false }
         if sourceChanged { scratch.markStale() }
         var pyramid = source
-        if uniforms.progress > 0, uniforms.progress < 1, Self.usesPyramid(effect, blur: uniforms.blur) {
+        let levels = Self.pyramidLevelsNeeded(effect, uniforms: uniforms, sourceWidth: source.width,
+                                              sourceHeight: source.height)
+        if levels > 0 {
             lock.lock()
             let kernel = downsample
             lock.unlock()
-            if let kernel, let built = scratch.pyramid(for: source, commandBuffer: commandBuffer, device: device,
-                                                       downsample: kernel) {
+            if let kernel, let built = scratch.pyramid(for: source, levels: levels, commandBuffer: commandBuffer,
+                                                       device: device, downsample: kernel) {
                 pyramid = built
             }
         }
@@ -363,9 +394,15 @@ public final class LidRenderer: @unchecked Sendable {
 public final class LidRenderScratch {
     private var pyramid: MTLTexture?
     private var levels: [MTLTexture] = []
+    /// Views of the first n levels, by n (a sampler can't read past what was built).
+    private var prefixes: [Int: MTLTexture] = [:]
     /// Halvings of a large source on the way to level 0 (see `pyramid(for:)`).
     private var reductions: [MTLTexture] = []
     private var stale = true
+    /// Levels built from the current source (0 when stale).
+    private(set) var builtLevels = 0
+    /// Levels encoded so far (tests and diagnostics).
+    public private(set) var levelsEncoded = 0
 
     public init() {}
 
@@ -378,12 +415,16 @@ public final class LidRenderScratch {
     public func release() {
         pyramid = nil
         levels = []
+        prefixes = [:]
         reductions = []
         stale = true
+        builtLevels = 0
     }
 
-    /// The pyramid for `source`, rebuilt (encoded into `commandBuffer`) when stale or resized.
-    func pyramid(for source: MTLTexture, commandBuffer: MTLCommandBuffer, device: MTLDevice,
+    /// The first `wanted` levels of the pyramid for `source`, as a texture whose mip count is
+    /// that many. Levels are (re)built (encoded into `commandBuffer`) only when stale, resized, or
+    /// not built yet; levels past `wanted` are left alone until a frame needs them.
+    func pyramid(for source: MTLTexture, levels wanted: Int, commandBuffer: MTLCommandBuffer, device: MTLDevice,
                  downsample: MTLComputePipelineState) -> MTLTexture? {
         let longSide = max(source.width, source.height)
         let scale = min(1, Double(LidRenderer.maxPyramidDimension) / Double(max(longSide, 1)))
@@ -391,8 +432,10 @@ public final class LidRenderScratch {
         let height = max(1, Int((Double(source.height) * scale).rounded()))
         let format = source.pixelFormat
         if let pyramid, pyramid.width == width, pyramid.height == height, pyramid.pixelFormat == format {
-            if !stale { return pyramid }
+            if stale { builtLevels = 0 }
         } else {
+            builtLevels = 0
+            prefixes = [:]
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width,
                                                                       height: height, mipmapped: true)
             descriptor.mipmapLevelCount = min(LidRenderer.pyramidLevels, descriptor.mipmapLevelCount)
@@ -410,32 +453,61 @@ public final class LidRenderScratch {
             levels = views
         }
         guard let pyramid, let first = levels.first else { return nil }
+        let count = min(max(wanted, 1), levels.count)
+        stale = false
+        guard builtLevels < count else { return prefix(count, of: pyramid) }
+        if builtLevels == 0 {
+            guard encodeLevelZero(from: source, into: pyramid, first: first, width: width, height: height,
+                                  commandBuffer: commandBuffer, device: device, downsample: downsample) else {
+                stale = true
+                return nil
+            }
+            builtLevels = 1
+            levelsEncoded += 1
+        }
+        for level in builtLevels..<count {
+            // One encoder per level orders each write before the next level reads it.
+            guard encodeDownsample(from: levels[level - 1], to: levels[level], commandBuffer: commandBuffer,
+                                   kernel: downsample) else {
+                stale = true
+                return nil
+            }
+            levelsEncoded += 1
+        }
+        builtLevels = count
+        return prefix(count, of: pyramid)
+    }
+
+    /// The pyramid's first `count` levels (the whole texture when that is all of them).
+    private func prefix(_ count: Int, of pyramid: MTLTexture) -> MTLTexture? {
+        if count >= pyramid.mipmapLevelCount { return pyramid }
+        if let view = prefixes[count] { return view }
+        let view = pyramid.makeTextureView(pixelFormat: pyramid.pixelFormat, textureType: .type2D,
+                                           levels: 0..<count, slices: 0..<1)
+        prefixes[count] = view
+        return view
+    }
+
+    private func encodeLevelZero(from source: MTLTexture, into pyramid: MTLTexture, first: MTLTexture,
+                                 width: Int, height: Int, commandBuffer: MTLCommandBuffer, device: MTLDevice,
+                                 downsample: MTLComputePipelineState) -> Bool {
         if width == source.width, height == source.height {
-            guard let blit = commandBuffer.makeBlitCommandEncoder() else { return nil }
+            guard let blit = commandBuffer.makeBlitCommandEncoder() else { return false }
             blit.copy(from: source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
                       sourceSize: MTLSize(width: width, height: height, depth: 1),
                       to: pyramid, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
             blit.endEncoding()
-        } else {
-            // The binomial kernel is made for halving: from a source more than twice level 0's
-            // size, halve first so every pass reads at most 2 texels per output texel.
-            var current = source
-            for reduction in reductions(from: source, toward: first, device: device) {
-                guard encodeDownsample(from: current, to: reduction, commandBuffer: commandBuffer,
-                                       kernel: downsample) else { return nil }
-                current = reduction
-            }
-            guard encodeDownsample(from: current, to: first, commandBuffer: commandBuffer, kernel: downsample) else {
-                return nil
-            }
+            return true
         }
-        for level in levels.indices.dropFirst() {
-            // One encoder per level orders each write before the next level reads it.
-            guard encodeDownsample(from: levels[level - 1], to: levels[level], commandBuffer: commandBuffer,
-                                   kernel: downsample) else { return nil }
+        // The binomial kernel is made for halving: from a source more than twice level 0's
+        // size, halve first so every pass reads at most 2 texels per output texel.
+        var current = source
+        for reduction in reductions(from: source, toward: first, device: device) {
+            guard encodeDownsample(from: current, to: reduction, commandBuffer: commandBuffer,
+                                   kernel: downsample) else { return false }
+            current = reduction
         }
-        stale = false
-        return pyramid
+        return encodeDownsample(from: current, to: first, commandBuffer: commandBuffer, kernel: downsample)
     }
 
     /// Successive halvings of `source`, stopping once the step to `target` is at most 2× (cached

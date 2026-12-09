@@ -7,7 +7,8 @@
 // none (a negative uniform), falls back to `pow(p, 0.7)` as in Mac Duo; `lid_sample` also handles a pyramid whose level 0 is smaller
 // than the source (Tesseract downscales to at most 1600 px first), blending from the sharp source
 // into level 0; the uniforms are Tesseract's `LidUniforms`. The rest of this file (the vertex
-// stage, the helpers, the fade-in in `lid_fragment` and the Fade, Iris and Tilt effects) is
+// stage, the helpers, the transparent fade-in in `lid_fragment` and the Fade, Iris and Tilt
+// effects) is
 // Tesseract's own.
 //
 // MIT License
@@ -41,13 +42,14 @@ import Foundation
 /// Conventions:
 /// - One full-screen triangle; `uv` has a top-left origin, so `height = 1 - uv.y` is the distance
 ///   from the hinge (the bottom edge).
-/// - `texture(0)` is the source frame (sampled exactly at p = 0), `texture(1)` the blur pyramid:
+/// - `texture(0)` is the source frame, `texture(1)` the blur pyramid:
 ///   a mipmapped copy downscaled to at most `LidRenderer.maxPyramidDimension` px, or the source
 ///   itself when the effect needs no blur.
-/// - Every effect returns the plain source at p = 0, so a session never begins with a pop, and
-///   fades in over the first 5 % of progress: `lid_fragment` mixes the plain source into the
-///   effect by `smoothstep(0, 0.05, p)`, so a small nudge past the start never swaps the crisp
-///   desktop for a darkened or feathered capture (and the last pixels of a clear hand back to it).
+/// - The output is premultiplied colour with alpha `smoothstep(0, 0.05, p)`: fully transparent at
+///   p = 0, so whatever lies under the surface (the real desktop, for the Whole-desktop overlay)
+///   shows through, and the effect fades in over the first 5 % of progress. A small nudge past
+///   the start never swaps the crisp Retina desktop for the half-resolution, sRGB capture, and the
+///   last moments of a clear hand back to the real desktop. Each effect itself draws opaque.
 /// - Colour math happens on the gamma-encoded values (bgra8Unorm, sRGB layer), as Mac Duo does.
 ///
 /// Effects (index → function): 0 duo (`lid_duo`, the Mac Duo port), 1 fade, 2 iris, 3 tilt;
@@ -246,7 +248,7 @@ public enum LidShaders {
         constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
         float p = clamp(u.progress, 0.0f, 1.0f);
         float2 uv = in.uv;
-        if (!(p > 0.0f)) return float4(source.sample(s, uv, level(0)).rgb, 1);
+        if (!(p > 0.0f)) return float4(0);
         float4 effect;
         switch (effectIndex) {
             case 0: effect = lid_duo(uv, source, pyramid, s, u, p); break;
@@ -254,10 +256,9 @@ public enum LidShaders {
             case 3: effect = lid_tilt(uv, source, pyramid, s, u, p); break;
             default: effect = lid_fade(uv, source, s, p); break;
         }
-        // Fade in over the first 5 % of progress.
-        float strength = smoothstep(0.0f, 0.05f, p);
-        if (strength >= 1.0f) return effect;
-        return float4(mix(source.sample(s, uv, level(0)).rgb, effect.rgb, strength), 1);
+        // Fade in over the first 5 % of progress, over whatever lies under the layer.
+        float alpha = smoothstep(0.0f, 0.05f, p);
+        return float4(effect.rgb * alpha, alpha);
     }
     """#
 }

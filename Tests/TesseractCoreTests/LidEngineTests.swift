@@ -10,8 +10,11 @@ final class LidEngineTests: XCTestCase {
     }
 
     func testClosingRaisesTarget() {
+        // Fixed start: below the threshold counts from the first reading.
+        var fixed = s
+        fixed.useFixedStart = true
         var e = LidEngine()
-        let f = e.observe(angle: 50, at: 0, settings: s)
+        let f = e.observe(angle: 50, at: 0, settings: fixed)
         XCTAssertEqual(f.target, LidMath.progress(angle: 50, threshold: 100), accuracy: 1e-12)
         XCTAssertTrue(f.isMoving)
         XCTAssertFalse(f.isCleared)
@@ -68,6 +71,7 @@ final class LidEngineTests: XCTestCase {
     func testProgressClampedForAnyThreshold() {
         var e = LidEngine()
         var st = s
+        st.useFixedStart = true
         _ = e.observe(angle: 90, at: 0, settings: st)
         st.thresholdDegrees = 140
         let f = e.observe(angle: 30, at: 0.1, settings: st)
@@ -154,10 +158,71 @@ final class LidRestingReferenceTests: XCTestCase {
         XCTAssertEqual(e.restingReference.restingAngle, 132)
         _ = e.observe(angle: nil, at: 2.2, settings: s)
         XCTAssertNil(e.restingReference.restingAngle)
-        // Back to the threshold start until the lid rests again.
+        // The next reading is the start again until the lid rests.
         let f = e.observe(angle: 130, at: 2.3, settings: s)
         XCTAssertEqual(f.target, 0)
-        XCTAssertEqual(e.progress(angle: 50, settings: s), LidMath.progress(angle: 50, threshold: 100), accuracy: 1e-12)
+        XCTAssertEqual(e.restingReference.reference(fallback: 100), 130)
+        XCTAssertEqual(e.progress(angle: 50, settings: s), LidMath.restProgress(angle: 50, rest: 130), accuracy: 1e-12)
+    }
+
+    // MARK: - Start from the current angle, 2° activation
+
+    func testFirstReadingIsTheStartUntilTheLidRests() {
+        var e = LidEngine()
+        var settings = s
+        settings.thresholdDegrees = 140
+        // Launch (or wake, or after the demo) at 110 with a 140° setting: nothing to show.
+        var f = e.observe(angle: 110, at: 0, settings: settings)
+        XCTAssertEqual(f.target, 0)
+        XCTAssertFalse(e.isEngaged)
+        XCTAssertEqual(e.restingReference.reference(fallback: 140), 110)
+        f = e.observe(angle: 110, at: 0.1, settings: settings)
+        XCTAssertEqual(f.target, 0, "a steady lid after launch shows nothing")
+        f = e.observe(angle: 109, at: 0.2, settings: settings)
+        XCTAssertEqual(f.target, 0, "1° below the start: not engaged")
+        XCTAssertFalse(e.isEngaged)
+        f = e.observe(angle: 107.5, at: 0.3, settings: settings)
+        XCTAssertTrue(e.isEngaged, "2.5° below the start engages")
+        XCTAssertEqual(f.target, LidMath.restProgress(angle: 107.5, rest: 110), accuracy: 1e-12)
+    }
+
+    func testNudgeUnderTwoDegreesAfterRestDoesNothing() {
+        var e = LidEngine()
+        for i in 0...21 { _ = e.observe(angle: 110, at: Double(i) * 0.1, settings: s) }
+        XCTAssertEqual(e.restingReference.restingAngle, 110)
+        let f = e.observe(angle: 108.5, at: 2.2, settings: s)
+        XCTAssertEqual(f.target, 0, "a 1.5° nudge never starts the effect")
+        XCTAssertFalse(e.isEngaged)
+        XCTAssertEqual(e.visualStateIfEngaged(angle: 108.5, settings: s), .clear)
+        let g = e.observe(angle: 107.5, at: 2.3, settings: s)
+        XCTAssertTrue(e.isEngaged)
+        XCTAssertGreaterThan(g.target, 0)
+    }
+
+    func testEngagementHoldsBelowTwoDegreesAndEndsAtTheStart() {
+        var e = LidEngine()
+        for i in 0...21 { _ = e.observe(angle: 110, at: Double(i) * 0.1, settings: s) }
+        _ = e.observe(angle: 105, at: 2.2, settings: s)
+        XCTAssertTrue(e.isEngaged)
+        // Opening back toward the start keeps following the lid (no step at 2°)...
+        let f = e.observe(angle: 109, at: 2.3, settings: s)
+        XCTAssertTrue(e.isEngaged)
+        XCTAssertEqual(f.target, LidMath.restProgress(angle: 109, rest: 110), accuracy: 1e-12)
+        // ...until it is back at the start; then it takes 2° again.
+        _ = e.observe(angle: 110, at: 2.4, settings: s)
+        XCTAssertFalse(e.isEngaged)
+        XCTAssertEqual(e.observe(angle: 109, at: 2.5, settings: s).target, 0)
+    }
+
+    func testFixedStartKeepsAbsoluteAngles() {
+        var fixed = s
+        fixed.useFixedStart = true
+        fixed.thresholdDegrees = 100
+        var e = LidEngine()
+        XCTAssertEqual(e.observe(angle: 99, at: 0, settings: fixed).target, 0, "within 2° of the threshold")
+        let f = e.observe(angle: 97.5, at: 0.1, settings: fixed)
+        XCTAssertTrue(e.isEngaged)
+        XCTAssertEqual(f.target, LidMath.progress(angle: 97.5, threshold: 100), accuracy: 1e-12)
     }
 
     func testEngineProgressHelperMatchesTarget() {

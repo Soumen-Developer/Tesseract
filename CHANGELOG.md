@@ -18,11 +18,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a display-linked surface for the coming smooth rendering, and Duo ported from Mac Duo's Duo
   (MIT): the picture grows from the hinge, so the Dock stays put while upper content drifts up
   and out, blurring toward the top inside a dark feathered border, then fades to black.
-- Whole desktop is smooth: the overlay draws off the main thread, once per display refresh, at
-  each frame's presentation time (no 60 Hz timer), from a de-quantized lid angle. Duo's blur
-  follows Mac Duo's separate defocus curve (faint for the first degrees, strong past 15°), every
-  effect fades in over the first 5 % of progress in the shader, and a held lid clears with Mac
-  Duo's 0.6 s eased return.
+- Whole desktop is smooth: the overlay draws off the main thread, once per display refresh, with
+  the progress evaluated at the frame's tick time (presentation time minus the display lead), no
+  60 Hz timer, from a de-quantized lid angle. Duo's blur follows Mac Duo's separate defocus curve
+  (faint for the first degrees, strong past 15°), and a held lid clears with Mac Duo's 0.6 s
+  eased return.
+- At rest the overlay is transparent: every effect fades in over the first 5 % of progress as
+  the overlay's own alpha, so the real (Retina, wide-gamut) desktop shows instead of the
+  half-resolution capture, with no softening or pop as an effect starts and ends.
+- The effect starts from the lid's current angle until the lid first rests (at launch, after a
+  wake or the demo), and only once the lid is 2° below where it rested: nothing runs at launch,
+  and a small nudge never starts screen capture.
+- Duo's blur pyramid costs less: none while the blur is invisible, only the levels the blur
+  reaches, and rebuilt at most 30 times a second while the desktop keeps changing.
 - `--lid-demo-mode desktop` accepts any effect name (`tilt` included); its log lines add
   `clock=… drawn=… presented=…`.
 

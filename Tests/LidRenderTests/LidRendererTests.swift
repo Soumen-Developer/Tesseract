@@ -57,7 +57,7 @@ final class LidRendererTests: XCTestCase {
         XCTAssertTrue(renderer.isPrepared)
     }
 
-    func testEveryEffectIsIdentityAtZero() throws {
+    func testEveryEffectIsTransparentAtZero() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         let renderer = try LidRenderer(device: device)
         try renderer.prepareNow()
@@ -77,11 +77,8 @@ final class LidRendererTests: XCTestCase {
                 let output = try renderer.renderOffscreen(source: source, effect: effect, progress: 0, blur: blur,
                                                           width: size, height: size)
                 let result = readBytes(output, bytesPerPixel: 4)
-                var worst = 0
-                for i in 0..<result.count where i % 4 != 3 {
-                    worst = max(worst, abs(Int(result[i]) - Int(pixels[i])))
-                }
-                XCTAssertLessThanOrEqual(worst, 1, "\(effect.name) blur=\(blur) at p = 0 differs by \(worst)/255")
+                XCTAssertEqual(result.max() ?? 255, 0,
+                               "\(effect.name) blur=\(blur) at p = 0 is fully transparent (the real desktop shows)")
             }
         }
     }
@@ -168,33 +165,39 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(smallScratch.reductionSizes.count, 0)
     }
 
-    func testEveryEffectFadesInOverTheFirstFivePercent() throws {
+    func testEveryEffectFadesInTransparentlyOverTheFirstFivePercent() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         let renderer = try LidRenderer(device: device)
         try renderer.prepareNow()
         let size = 32
         let pixels = [UInt8](repeating: 200, count: size * size * 4)
         let source = try makeTexture(device, .bgra8Unorm, size, size, bytes: pixels, bytesPerPixel: 4)
-        // smoothstep(0, 0.05, p) of the effect over the plain capture: at p = 0.002 the effect has
-        // under 1 % strength, so even Duo's black feathered top row is still the picture.
+        // Premultiplied with alpha smoothstep(0, 0.05, p): at p = 0.002 every effect is nearly
+        // transparent (alpha under 1 %), so the real desktop shows through.
+        let a002 = 0.002 / 0.05
+        let alpha002 = a002 * a002 * (3 - 2 * a002)
         for effect in LidEffect.allCases {
             let output = try renderer.renderOffscreen(source: source, effect: effect, progress: 0.002, blur: true,
                                                       width: size, height: size)
             let result = readBytes(output, bytesPerPixel: 4)
-            var worst = 0
-            for i in 0..<result.count where i % 4 != 3 { worst = max(worst, abs(Int(result[i]) - 200)) }
-            XCTAssertLessThanOrEqual(worst, 3, "\(effect.name) at p = 0.002 differs by \(worst)/255")
+            let alphas = stride(from: 3, to: result.count, by: 4).map { Double(result[$0]) / 255 }
+            XCTAssertEqual(alphas.max() ?? 1, alpha002, accuracy: 1.5 / 255, "\(effect.name) alpha at p = 0.002")
+            XCTAssertLessThanOrEqual(result.max() ?? 255, 3, "\(effect.name): premultiplied, nearly nothing drawn")
         }
-        // Fade mixes 200 toward black by p: at p = 0.05 the full effect (190), halfway in at
-        // p = 0.025 (the effect's 195 at half strength: 197.5).
-        func fade(_ p: Double) throws -> Int {
+        // Fade mixes 200 toward black by p: at p = 0.05 the full effect, opaque (190); halfway in
+        // at p = 0.025 (alpha 0.5, the effect's 195 premultiplied: 97.5).
+        func fade(_ p: Double) throws -> (color: Int, alpha: Int) {
             let output = try renderer.renderOffscreen(source: source, effect: .fade, progress: p, blur: false,
                                                       width: size, height: size)
-            return Int(readBytes(output, bytesPerPixel: 4)[(size * size / 2 + size / 2) * 4 + 1])
+            let bytes = readBytes(output, bytesPerPixel: 4)
+            let i = (size * size / 2 + size / 2) * 4
+            return (Int(bytes[i + 1]), Int(bytes[i + 3]))
         }
-        XCTAssertEqual(Double(try fade(0.05)), 190, accuracy: 1)
-        XCTAssertEqual(Double(try fade(0.025)), 197.5, accuracy: 1)
-        XCTAssertEqual(Double(try fade(0.5)), 100, accuracy: 1)
+        XCTAssertEqual(Double(try fade(0.05).color), 190, accuracy: 1)
+        XCTAssertEqual(try fade(0.05).alpha, 255)
+        XCTAssertEqual(Double(try fade(0.025).color), 97.5, accuracy: 1)
+        XCTAssertEqual(Double(try fade(0.025).alpha), 127.5, accuracy: 1)
+        XCTAssertEqual(Double(try fade(0.5).color), 100, accuracy: 1)
     }
 
     func testDuoBlurFollowsTheGivenDefocus() throws {
@@ -228,6 +231,40 @@ final class LidRendererTests: XCTestCase {
         XCTAssertLessThan(full, none / 2, "defocus 1 at p = 0.5 is a strong blur")
         XCTAssertGreaterThan(none, 150, "defocus 0 keeps the stripes sharp")
         XCTAssertLessThan(fallback, none, "without a defocus the fallback pow(p, 0.7) blurs too")
+    }
+
+    func testDuoBuildsNoPyramidWithoutDefocusAndOnlyTheLevelsItsBlurNeeds() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let width = 1470, height = 956   // the Whole-desktop capture size
+        let source = try makeTexture(device, .bgra8Unorm, width, height,
+                                     bytes: [UInt8](repeating: 90, count: width * height * 4), bytesPerPixel: 4)
+        func levels(defocus: Double?) throws -> Int {
+            let scratch = LidRenderScratch()
+            _ = try renderer.renderOffscreen(source: source, effect: .duo, progress: 0.5, blur: true, defocus: defocus,
+                                             width: 64, height: 64, scratch: scratch)
+            return scratch.builtLevels
+        }
+        XCTAssertEqual(try levels(defocus: 0), 0, "no defocus: no pyramid at all")
+        let faint = try levels(defocus: 0.05)
+        let full = try levels(defocus: 1)
+        XCTAssertGreaterThan(faint, 0)
+        XCTAssertLessThan(faint, full, "a faint blur builds fewer levels")
+        XCTAssertLessThanOrEqual(full, LidRenderer.pyramidLevels)
+        XCTAssertEqual(try levels(defocus: nil), LidRenderer.pyramidLevelsNeeded(
+            .duo, uniforms: LidUniforms(progress: 0.5, blur: LidRenderer.blurSoftness, time: 0,
+                                        resolution: SIMD2(64, 64), sourceSize: SIMD2(Float(width), Float(height))),
+            sourceWidth: width, sourceHeight: height), "the fallback pow(p, 0.7) as well")
+        // Blur off, Iris and Fade read no pyramid; Tilt reads them all.
+        var uniforms = LidUniforms(progress: 0.5, blur: 0, time: 0, defocus: 1, resolution: SIMD2(64, 64),
+                                   sourceSize: SIMD2(Float(width), Float(height)))
+        XCTAssertEqual(LidRenderer.pyramidLevelsNeeded(.duo, uniforms: uniforms, sourceWidth: width, sourceHeight: height), 0)
+        uniforms.blur = LidRenderer.blurSoftness
+        XCTAssertEqual(LidRenderer.pyramidLevelsNeeded(.iris, uniforms: uniforms, sourceWidth: width, sourceHeight: height), 0)
+        XCTAssertEqual(LidRenderer.pyramidLevelsNeeded(.fade, uniforms: uniforms, sourceWidth: width, sourceHeight: height), 0)
+        XCTAssertEqual(LidRenderer.pyramidLevelsNeeded(.tilt, uniforms: uniforms, sourceWidth: width, sourceHeight: height),
+                       LidRenderer.pyramidLevels)
     }
 
     // MARK: - Helpers

@@ -317,7 +317,8 @@ final class AppState: ObservableObject {
     private func sampleLid() {
         guard lidOutput.active else { return }
         let sample = LidOutput(progress: lid.progress, mode: lidOutput.mode, active: true)
-        applyLidToWallpaper(sample)
+        // In Whole desktop the overlay draws by itself: the wallpaper was cleared by the output.
+        if routedMode(sample) == .wallpaperOnly { applyLidToWallpaper(sample) }
         lidDemoObserver?(sample)
     }
 

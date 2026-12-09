@@ -4,25 +4,20 @@ import QuartzCore
 import TesseractCore
 
 /// The lid's motion, shared between `LidController` (main thread: sensor readings, sessions) and
-/// a surface's display clock (its own thread: the progress at each frame's presentation time).
+/// a surface's display clock (its own thread: the progress at each frame's tick time, which is
+/// its presentation time minus the display lead).
 /// Everything is behind `lock`.
 ///
 /// - Each reading goes through `LidAngleEstimator`; `LidEngine` gets the estimate at the reading's
-///   time (stillness, the resting reference, the target).
-/// - While the engine says the lid moves ("live"), the visual state at time `t` is
-///   `engine.visualState(estimate(at: t))`: progress and Mac Duo's defocus, de-quantized and
-///   evaluated for the presentation time.
+///   time (stillness, the start angle, the 2° activation, the target).
+/// - While the engine says the lid moves and is engaged ("live"), the visual state at time `t` is
+///   `engine.visualState(estimate(at: t))`: progress and Mac Duo's defocus, de-quantized, at
+///   whatever time the caller asks for (a surface asks for each frame's tick time: its
+///   presentation time minus the display lead, which it measures itself).
 /// - When the gate closes (the lid held still for the clear time, a lost reading, the demo
 ///   ending), the state shown at that moment eases to 0 over `LidVisualState.clearDuration`
 ///   (Mac Duo's clear). If the lid moves again meanwhile, the larger of the two is shown, so
 ///   nothing jumps.
-/// - The display clock asks for frames 2-3 refreshes ahead of their presentation (about 50 ms with
-///   `CAMetalDisplayLink` on the M3 Air), while the estimator only extrapolates one read interval
-///   past the latest reading (its window clamp, Task 1's ruling). Evaluated at the presentation
-///   time itself, the estimate would sit on the clamp and step once per degree. So a snapshot
-///   evaluates the state at the presentation time minus the clock's lead (`t − now` at the tick,
-///   smoothed and capped at 0.1 s): evenly spaced like the presentation times, always within the
-///   estimator's horizon, and late by just that lead.
 /// - A session (from the controller's active output to its inactive one) fixes the effect and
 ///   blur. When it ends, the snapshot reads inactive and holds the state shown at that moment
 ///   (the surface's own end ramp takes it to 0), while the live state is free for the next one.
@@ -31,8 +26,6 @@ final class LidMotionModel: @unchecked Sendable {
     static let epsilon = 0.0005
 
     private let lock = NSLock()
-    /// The current time (`CACurrentMediaTime` base); tests inject their own.
-    private let now: @Sendable () -> CFTimeInterval
     private var estimator = LidAngleEstimator()
     private var engine = LidEngine()
     private var settings = LidSettings()
@@ -41,14 +34,8 @@ final class LidMotionModel: @unchecked Sendable {
     private var session: (effect: LidEffect, blur: Bool)?
     /// The last ended session: its effect, blur and the state it ended on.
     private var ended: (effect: LidEffect, blur: Bool, state: LidVisualState)?
-    /// The display clock's lead (presentation time − tick time), smoothed.
-    private var lead: Double?
-    /// The longest lead the snapshot compensates.
-    static let maxLead: Double = 0.1
 
-    init(now: @escaping @Sendable () -> CFTimeInterval = { CACurrentMediaTime() }) {
-        self.now = now
-    }
+    init() {}
 
     // MARK: - Main thread
 
@@ -67,7 +54,7 @@ final class LidMotionModel: @unchecked Sendable {
         }
         let frame = engine.observe(angle: estimate, at: t, settings: settings)
         self.settings = settings
-        live = frame.isMoving
+        live = frame.isMoving && engine.isEngaged
         if wasLive && !live { startClearLocked(from: shown, at: t) }
         if let clear, t - clear.start >= LidVisualState.clearDuration { self.clear = nil }
         return frame
@@ -135,34 +122,24 @@ final class LidMotionModel: @unchecked Sendable {
         let fallbackEffect = settings.effect
         let fallbackBlur = settings.blur
         lock.unlock()
-        let progressAt: @Sendable (CFTimeInterval) -> Double = { [weak self] t in
-            self?.sessionVisual(at: t, measuringLead: true).progress ?? 0
-        }
-        let defocusAt: @Sendable (CFTimeInterval) -> Double = { [weak self] t in
-            self?.sessionVisual(at: t, measuringLead: false).defocus ?? 0
+        let stateAt: @Sendable (CFTimeInterval) -> LidVisualState = { [weak self] t in
+            self?.sessionVisual(at: t) ?? .clear
         }
         if let session {
-            return LidMotionSnapshot(effect: session.effect, progressAt: progressAt, defocusAt: defocusAt,
-                                     blur: session.blur, active: true)
+            return LidMotionSnapshot(effect: session.effect, stateAt: stateAt, blur: session.blur, active: true)
         }
-        return LidMotionSnapshot(effect: ended?.effect ?? fallbackEffect, progressAt: progressAt,
-                                 defocusAt: defocusAt, blur: ended?.blur ?? fallbackBlur, active: false)
+        return LidMotionSnapshot(effect: ended?.effect ?? fallbackEffect, stateAt: stateAt,
+                                 blur: ended?.blur ?? fallbackBlur, active: false)
     }
 
     // MARK: - Private
 
-    /// Live during a session (at the presentation time `t` minus the clock's lead), else the last
-    /// ended session's held state (or nothing). `measuringLead` updates the lead from this call
-    /// (the progress is read first each tick; the defocus then reuses it).
-    private func sessionVisual(at t: CFTimeInterval, measuringLead: Bool) -> LidVisualState {
-        let now = self.now()
+    /// Live during a session, else the last ended session's held state (or nothing): progress and
+    /// defocus together, under one lock.
+    private func sessionVisual(at t: CFTimeInterval) -> LidVisualState {
         lock.lock()
         defer { lock.unlock() }
-        if measuringLead, t.isFinite {
-            let measured = min(max(t - now, 0), Self.maxLead)
-            lead = lead.map { $0 + 0.1 * (measured - $0) } ?? measured
-        }
-        if session != nil { return visualLocked(at: t - (lead ?? 0)) }
+        if session != nil { return visualLocked(at: t) }
         return ended?.state ?? .clear
     }
 

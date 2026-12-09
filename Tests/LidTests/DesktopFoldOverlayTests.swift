@@ -242,6 +242,21 @@ final class DesktopFoldOverlayTests: XCTestCase {
         try await waitUntil(timeout: 5) { self.recorder.events.last == "stopped" }
     }
 
+    func testDrawsAtTheCapturesResolution() async throws {
+        let overlay = try makeOverlay()
+        try await overlay.begin(motion: motion(0.3))
+        let surface = try XCTUnwrap(overlay.currentSurface)
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        // The capture is half the display's pixels: drawing more pixels than it has adds GPU work
+        // and no detail; Core Animation scales the drawable to the window.
+        XCTAssertEqual(surface.layer.drawableSize.width,
+                       (screen.frame.width * screen.backingScaleFactor * DesktopCapture.scale).rounded(), accuracy: 1)
+        XCTAssertEqual(surface.layer.drawableSize.height,
+                       (screen.frame.height * screen.backingScaleFactor * DesktopCapture.scale).rounded(), accuracy: 1)
+        overlay.end()
+        try await waitUntil(timeout: 5) { self.recorder.events.last == "stopped" }
+    }
+
     func testDrawsOffMainOnlyWhenSomethingChanges() async throws {
         let overlay = try makeOverlay(frames: true)
         try await overlay.begin(motion: motion(0.4))
@@ -329,5 +344,26 @@ final class DesktopFoldOverlayTests: XCTestCase {
         XCTAssertEqual(ended, 1)
         XCTAssertEqual(failures, 0, "the screen going away is not a failure")
         try await waitUntil(timeout: 5) { self.recorder.events.last == "stopped" }
+    }
+}
+
+/// The capture's per-identity texture reuse.
+final class LastFrameTextureTests: XCTestCase {
+    func testReusesTheTextureOnlyForTheSameIdentityAndCache() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        var a: CVMetalTextureCache?, b: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &a)
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &b)
+        let cacheA = try XCTUnwrap(a), cacheB = try XCTUnwrap(b)
+        let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 4, height: 4))
+        let frame = try XCTUnwrap(source.frame(forHostTime: 0, cache: cacheA))
+        let last = LastFrameTexture()
+        XCTAssertNil(last.frame(identity: frame.identity, cache: cacheA))
+        last.store(frame, cache: cacheA)
+        XCTAssertTrue(last.frame(identity: frame.identity, cache: cacheA)?.texture === frame.texture)
+        XCTAssertNil(last.frame(identity: frame.identity + 1, cache: cacheA), "a new picture makes a new texture")
+        XCTAssertNil(last.frame(identity: frame.identity, cache: cacheB), "a new session's cache makes its own")
+        last.clear()
+        XCTAssertNil(last.frame(identity: frame.identity, cache: cacheA))
     }
 }

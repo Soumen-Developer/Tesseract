@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 /// `--render-lid-frames <effect> <dir> [image]`: renders a still picture (the built-in test
 /// picture, or `image`) through `LidRenderer` offscreen at a few progress values and writes
 /// `<effect>-<p>.png`, so an effect can be checked by eye without a lid, or compared with a
-/// reference recording. Blur is on, as in the default settings.
+/// reference recording. Blur is on, as in the default settings. The PNGs keep the renderer's
+/// alpha: transparent at p = 0, fading in over the first 5 % of progress.
 public enum LidFrameDump {
     public static let progressValues: [Double] = [0, 0.25, 0.5, 0.75, 0.9]
     /// The M3 Air's built-in display in pixels, so the pyramid's downscale path runs.
@@ -171,7 +172,7 @@ public enum LidFrameDump {
               let provider = CGDataProvider(data: Data(bytes) as CFData),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
                                   bytesPerRow: width * 4, space: space,
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
                                                             | CGBitmapInfo.byteOrder32Little.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
               let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)

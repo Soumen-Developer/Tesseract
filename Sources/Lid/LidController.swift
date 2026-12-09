@@ -27,8 +27,13 @@ public struct LidOutput: Equatable {
 
 /// Drives the lid effect, with no animation timer: sensor readings go through `LidPollingPolicy`
 /// (sensor rate), `LidAngleEstimator` and `LidEngine` (target), all held in a lock-protected
-/// `LidMotionModel`. A surface's display clock reads `motionSnapshot()` once per refresh and
-/// evaluates the progress at each frame's presentation time, off the main thread.
+/// `LidMotionModel`. A surface's display clock reads `motionSnapshot()` once per refresh, off the
+/// main thread, with the progress evaluated at the frame's tick time (presentation time minus
+/// the display lead).
+///
+/// The effect starts from the angle the lid last rested at (before its first rest: the first
+/// reading, so nothing runs at launch, wake or after the demo), and only once the lid is
+/// `LidEngine.activationDegrees` (2°) below it; with "Fixed starting angle", from the threshold.
 ///
 /// `onOutput` fires only when the output turns active or inactive, or its mode changes while
 /// active; it never fires per frame. Between readings nothing runs on main, except one one-shot
@@ -82,14 +87,14 @@ public final class LidController {
     public var target: Double { frame.target }
 
     /// The progress shown now (0 while no session is active). For the UI, diagnostics and tests;
-    /// drawing reads `motionSnapshot()` at presentation time instead.
+    /// drawing reads `motionSnapshot()` at each frame's tick time instead.
     public var progress: Double {
         lastEmitted?.active == true ? model.visual(at: Self.now()).progress : 0
     }
 
     /// What a lid surface draws, read once per display refresh on its clock thread: the session's
-    /// effect and blur, whether a session is active, and the progress and defocus at any
-    /// presentation time (lock-protected, thread-safe).
+    /// effect and blur, whether a session is active, and the progress and defocus together at any
+    /// time (`stateAt`, one lock; the surface asks for each frame's tick time).
     public nonisolated func motionSnapshot() -> LidMotionSnapshot { model.snapshot() }
 
     /// True if this Mac has a working lid-angle sensor; probes on first use (a one-shot open and

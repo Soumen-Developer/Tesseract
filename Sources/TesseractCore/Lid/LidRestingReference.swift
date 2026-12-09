@@ -2,7 +2,8 @@
 // `FoldVisualState.at(angle:reference:)` in `FoldVisualAnimation.swift`.
 // Changes for Tesseract: renamed to `LidRestingReference`; the resting angle is capped at 140
 // degrees when recorded; `reference(fallback:)` returns the resting angle itself (it is no longer
-// limited by the saved setting) and falls back to the fixed threshold before the first dwell;
+// limited by the saved setting) and, before the first dwell, the first reading (the angle the lid
+// was at when the sensor started), so nothing shows at launch, wake or after the demo;
 // the `clearWhenStill` switch is dropped because Tesseract always clears when still.
 //
 // MIT License
@@ -30,7 +31,9 @@
 import Foundation
 
 /// The angle the lid last held still at, capped at 140 degrees: the effect's starting angle, so
-/// it begins as soon as the lid starts to close from wherever it rested.
+/// it begins as soon as the lid starts to close from wherever it rested. Before the first dwell
+/// the first reading is the start, so a lid already below the saved setting at launch, after a
+/// wake or after the demo shows nothing until it moves.
 ///
 /// Holds no dwell logic of its own: the caller passes `LidStillness`'s decision. Only the edge
 /// into stillness records an angle, so one-degree jitter while held never walks the anchor, and a
@@ -40,6 +43,8 @@ public struct LidRestingReference: Equatable {
 
     /// The angle recorded by the most recent completed dwell, if any.
     public private(set) var restingAngle: Double?
+    /// The first reading since the last reset (capped at 140 degrees), if any.
+    public private(set) var startingAngle: Double?
     private var wasStill = false
 
     public init() {}
@@ -51,14 +56,15 @@ public struct LidRestingReference: Equatable {
             reset()
             return
         }
+        if startingAngle == nil { startingAngle = min(Self.maxAngle, angle) }
         if isStill && !wasStill { restingAngle = min(Self.maxAngle, angle) }
         wasStill = isStill
     }
 
-    /// The angle progress is measured from: the resting angle, or `fallback` (the fixed
-    /// threshold) before the lid has rested anywhere.
+    /// The angle progress is measured from: the resting angle, else the first reading, else
+    /// `fallback` (the fixed threshold) before any reading.
     public func reference(fallback: Double) -> Double {
-        restingAngle ?? fallback
+        restingAngle ?? startingAngle ?? fallback
     }
 }
 

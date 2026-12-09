@@ -6,15 +6,22 @@ import QuartzCore
 import TesseractCore
 
 /// What a lid session shows, read by the surface once per display refresh on the clock thread.
+///
+/// The surface evaluates it at each frame's tick time: the frame's presentation time minus the
+/// display lead (how far ahead the clock asks, measured per session), so the host's state is
+/// read at evenly spaced times close to now.
 public struct LidMotionSnapshot: Sendable {
     public var effect: LidEffect
-    /// Progress (0...1) at a presentation time (seconds, `CACurrentMediaTime` base). Called on
-    /// the clock thread, so it must be thread-safe.
+    /// Progress (0...1) at a time (seconds, `CACurrentMediaTime` base). Called on the clock
+    /// thread, so it must be thread-safe.
     public var progressAt: @Sendable (CFTimeInterval) -> Double
-    /// The blur's strength (0...1) at a presentation time: Mac Duo's defocus curve
-    /// (`LidVisualState`), which lags the fold. Nil: the shader derives it from the progress
-    /// (`pow(p, 0.7)`). Called on the clock thread, like `progressAt`.
+    /// The blur's strength (0...1) at a time: Mac Duo's defocus curve (`LidVisualState`), which
+    /// lags the fold. Nil: the shader derives it from the progress (`pow(p, 0.7)`). Called on the
+    /// clock thread, like `progressAt`.
     public var defocusAt: (@Sendable (CFTimeInterval) -> Double)?
+    /// Progress and defocus together, read once (one lock in the host). When set, the surface
+    /// reads this instead of `progressAt` and `defocusAt`.
+    public var stateAt: (@Sendable (CFTimeInterval) -> LidVisualState)?
     public var blur: Bool
     /// The host's session is live (diagnostics and the host's watchdog; drawing doesn't use it).
     public var active: Bool
@@ -26,6 +33,14 @@ public struct LidMotionSnapshot: Sendable {
         self.defocusAt = defocusAt
         self.blur = blur
         self.active = active
+    }
+
+    /// A snapshot read through `stateAt` (`progressAt` and `defocusAt` derive from it).
+    public init(effect: LidEffect, stateAt: @escaping @Sendable (CFTimeInterval) -> LidVisualState,
+                blur: Bool, active: Bool) {
+        self.init(effect: effect, progressAt: { stateAt($0).progress }, defocusAt: { stateAt($0).defocus },
+                  blur: blur, active: active)
+        self.stateAt = stateAt
     }
 }
 
@@ -40,13 +55,21 @@ public struct LidSurfaceStats: Equatable, Sendable {
     public var lastProgress: Double?
     /// The defocus of the last frame drawn, nil before the first or when the snapshot gave none.
     public var lastDefocus: Double?
+    /// The display lead (presentation time − tick time), smoothed, as last measured.
+    public var lead: Double = 0
+    /// Blur-pyramid levels encoded so far (each rebuild encodes the levels the frame needs).
+    public var pyramidLevelsEncoded = 0
+    /// Frames drawn with an older pyramid because a rebuild was due less than
+    /// `pyramidRebuildInterval` after the last one.
+    public var pyramidReuses = 0
     public var lastActive = false
 }
 
 /// Draws a lid session into its `CAMetalLayer`, one frame per display refresh, off the main thread.
 ///
 /// - `begin` starts the display clock. Each tick evaluates the motion snapshot at the frame's
-///   target presentation time and draws only when the progress moved by more than
+///   tick time (presentation time minus the display lead, measured per session) and draws only
+///   when the progress moved by more than
 ///   `progressEpsilon` or the source has a new frame. The drawable is taken on the clock thread
 ///   only. With a clock that doesn't pace drawables (`CVDisplayLink`), at most
 ///   `maxFramesInFlight` drawn frames of this layer wait for the glass at once (counted across
@@ -66,6 +89,11 @@ public struct LidSurfaceStats: Equatable, Sendable {
 /// `begin`, `end` and the properties are used on main; the drawing state lives on the clock thread.
 public final class LidSurface: @unchecked Sendable {
     public static let progressEpsilon = 0.0005
+    /// The longest display lead compensated (the clock asks at most this far ahead).
+    public static let maxLead: CFTimeInterval = 0.1
+    /// While the source keeps changing, the blur pyramid is rebuilt at most this often (about
+    /// 30 Hz); frames in between reuse the last one. Drawing stays once per refresh.
+    public static let pyramidRebuildInterval: CFTimeInterval = 1.0 / 30 - 0.002
     public static let clearDuration: CFTimeInterval = 0.25
     public static let maxFramesInFlight = 2
     /// The end fallback fires this long after the ramp should have reached 0.
@@ -118,7 +146,11 @@ public final class LidSurface: @unchecked Sendable {
         let scratch = LidRenderScratch()
         var lastDrawn: Double?
         var lastDefocus: Double?
-        var lastFrameIdentity: UInt64?
+        /// The frame identity the pyramid was last built from, and when (presentation time).
+        var pyramidIdentity: UInt64?
+        var pyramidBuiltAt: CFTimeInterval = -.infinity
+        /// The display lead, smoothed (nil before the first tick).
+        var lead: CFTimeInterval?
 
         init(id: Int, clock: LidDisplayClock, cache: CVMetalTextureCache, display: CGDirectDisplayID,
              source: LidFrameSource, motion: @escaping @Sendable () -> LidMotionSnapshot) {
@@ -147,7 +179,8 @@ public final class LidSurface: @unchecked Sendable {
         layer.presentsWithTransaction = false
         // Transparent until the first frame: the Whole-desktop overlay's window must be on screen
         // before its stream starts (the stream excludes it by window ID), so it shows this layer
-        // before any frame exists. Every effect draws opaque pixels after that.
+        // before any frame exists, and the shader's output is transparent near p = 0 (premultiplied
+        // alpha `smoothstep(0, 0.05, p)`), so the real content underneath shows through at rest.
         layer.isOpaque = false
         self.layer = layer
     }
@@ -277,10 +310,26 @@ public final class LidSurface: @unchecked Sendable {
         let observer = frameObserver
         lock.unlock()
 
+        // The tick time: the presentation time minus the display lead (how far ahead the clock
+        // asks, about 50 ms with CAMetalDisplayLink on the M3 Air), smoothed so the evaluation
+        // times stay as evenly spaced as the presentation times.
+        let measured = min(max(t - CACurrentMediaTime(), 0), Self.maxLead)
+        let lead = session.lead.map { $0 + 0.1 * (measured - $0) } ?? measured
+        session.lead = lead
+        let tickTime = t - lead
+
         let snapshot = motion()
-        var p = snapshot.progressAt(t)
+        var p: Double
+        var defocus: Double?
+        if let stateAt = snapshot.stateAt {
+            let state = stateAt(tickTime)
+            p = state.progress
+            defocus = state.defocus
+        } else {
+            p = snapshot.progressAt(tickTime)
+            defocus = snapshot.defocusAt.map { $0(tickTime) }
+        }
         p = p.isFinite ? min(max(p, 0), 1) : 0
-        var defocus = snapshot.defocusAt.map { $0(t) }
         if let d = defocus { defocus = d.isFinite ? min(max(d, 0), 1) : 0 }
         if let ending {
             let ramp = ending.from > 0
@@ -297,6 +346,7 @@ public final class LidSurface: @unchecked Sendable {
         lock.lock()
         statistics.ticks += 1
         statistics.lastActive = snapshot.active
+        statistics.lead = lead
         lock.unlock()
 
         let finalFrame = ending != nil && p == 0
@@ -330,8 +380,16 @@ public final class LidSurface: @unchecked Sendable {
             time: Float(t - session.start), defocus: defocus.map { Float($0) } ?? -1,
             resolution: SIMD2(Float(target.width), Float(target.height)),
             sourceSize: SIMD2(Float(frame.texture.width), Float(frame.texture.height)))
-        // The pyramid (for effects that read it) is rebuilt only for a picture it hasn't seen.
-        let sourceChanged = sourceSwapped || frame.identity != session.lastFrameIdentity
+        // The pyramid (for effects that read it) is rebuilt only for a picture it hasn't seen,
+        // and at most every `pyramidRebuildInterval` while the source keeps changing (a new
+        // source always rebuilds); a frame in between reuses the last one and asks for a redraw.
+        // Effects (or moments) that read no pyramid just mark it stale.
+        let readsPyramid = LidRenderer.pyramidLevelsNeeded(
+            snapshot.effect, uniforms: uniforms, sourceWidth: frame.texture.width, sourceHeight: frame.texture.height) > 0
+        let (sourceChanged, deferred) = Self.pyramidPlan(
+            newPicture: frame.identity != session.pyramidIdentity, sourceSwapped: sourceSwapped,
+            readsPyramid: readsPyramid, sinceLastBuild: t - session.pyramidBuiltAt)
+        let levelsBefore = session.scratch.levelsEncoded
         guard renderer.encode(into: commandBuffer, source: frame.texture, sourceChanged: sourceChanged,
                               target: target, effect: snapshot.effect, uniforms: uniforms,
                               scratch: session.scratch) else {
@@ -340,7 +398,9 @@ public final class LidSurface: @unchecked Sendable {
             return
         }
         observer?(commandBuffer, target)
-        session.lastFrameIdentity = frame.identity
+        let levelsEncoded = session.scratch.levelsEncoded - levelsBefore
+        if sourceChanged { session.pyramidIdentity = frame.identity }
+        if levelsEncoded > 0 { session.pyramidBuiltAt = t }
         lock.lock()
         // Cleared only if no begin swapped the source again since this tick read the flag.
         if sourceSwapped, session.source === source { session.sourceSwapped = false }
@@ -349,7 +409,10 @@ public final class LidSurface: @unchecked Sendable {
         statistics.drawnFrames += 1
         statistics.lastProgress = p
         statistics.lastDefocus = defocus
-        session.needsRedraw = false
+        statistics.pyramidLevelsEncoded += levelsEncoded
+        if deferred { statistics.pyramidReuses += 1 }
+        // A deferred rebuild draws again next refresh, so the newest picture gets its pyramid.
+        session.needsRedraw = deferred
         // A `begin` that raced this tick cancelled the clear: this frame is no longer the last.
         let stillEnding = finalFrame && session.ending?.token == token
         if stillEnding { session.finishing = true }
@@ -370,6 +433,16 @@ public final class LidSurface: @unchecked Sendable {
                 self?.completeEnd(sessionID: id, token: token)
             }
         }
+    }
+
+    /// Whether this frame rebuilds the blur pyramid (`rebuild`: the renderer is told the source
+    /// changed) or draws with the last one and redraws next refresh (`deferred`): a new picture
+    /// rebuilds at most every `pyramidRebuildInterval`, a new source always, and a frame that
+    /// reads no pyramid just marks it stale.
+    static func pyramidPlan(newPicture: Bool, sourceSwapped: Bool, readsPyramid: Bool,
+                            sinceLastBuild: CFTimeInterval) -> (rebuild: Bool, deferred: Bool) {
+        let rebuild = sourceSwapped || (newPicture && (!readsPyramid || sinceLastBuild >= pyramidRebuildInterval))
+        return (rebuild, newPicture && !rebuild)
     }
 
     private func markNeedsRedraw(_ session: Session) {
@@ -447,12 +520,15 @@ private final class KeepAlive: @unchecked Sendable {
 }
 
 /// An `NSView` that hosts a surface's layer and keeps its drawable size in step with the view's
-/// size and backing scale. Main thread.
+/// size and backing scale, times `resolutionScale` (below 1 when the source has fewer pixels than
+/// the screen: Core Animation scales the drawable up to the view). Main thread.
 public final class LidSurfaceView: NSView {
     public let surface: LidSurface
+    public let resolutionScale: CGFloat
 
-    public init(surface: LidSurface, frame: NSRect) {
+    public init(surface: LidSurface, frame: NSRect, resolutionScale: CGFloat = 1) {
         self.surface = surface
+        self.resolutionScale = min(max(resolutionScale, 0.1), 1)
         super.init(frame: frame)
         layer = surface.layer
         wantsLayer = true
@@ -481,6 +557,8 @@ public final class LidSurfaceView: NSView {
     private func updateDrawableSize() {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         surface.layer.contentsScale = scale
-        surface.layer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let pixels = scale * resolutionScale
+        surface.layer.drawableSize = CGSize(width: (bounds.width * pixels).rounded(),
+                                            height: (bounds.height * pixels).rounded())
     }
 }

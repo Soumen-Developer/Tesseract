@@ -13,9 +13,16 @@ public struct LidFrame: Equatable {
 }
 
 public struct LidEngine {
+    /// The lid must be this many degrees below the start before the effect engages (the
+    /// stillness hysteresis), so a small nudge never starts a session (or screen capture).
+    public static let activationDegrees = 2.0
+
     private var stillness = LidStillness()
     /// Where the effect starts when `useFixedStart` is off.
     public private(set) var restingReference = LidRestingReference()
+    /// The lid went `activationDegrees` below the start and hasn't come back to it (nor held still)
+    /// since. The target is 0 while not engaged.
+    public private(set) var isEngaged = false
 
     public init() {}
 
@@ -26,19 +33,40 @@ public struct LidEngine {
         guard let angle else {
             stillness = LidStillness()
             restingReference.reset()
+            isEngaged = false
             return LidFrame(target: 0, isMoving: false, isCleared: false)
         }
         stillness.observe(angle: angle, at: now, delay: settings.clearSeconds)
         restingReference.observe(angle: angle, isStill: stillness.isStill)
         if stillness.isStill {
+            isEngaged = false
             return LidFrame(target: 0, isMoving: false, isCleared: true)
         }
-        return LidFrame(target: progress(angle: angle, settings: settings), isMoving: true, isCleared: false)
+        let below = startAngle(settings: settings) - angle
+        if below >= Self.activationDegrees {
+            isEngaged = true
+        } else if below <= 0 {
+            isEngaged = false
+        }
+        return LidFrame(target: isEngaged ? progress(angle: angle, settings: settings) : 0,
+                        isMoving: true, isCleared: false)
+    }
+
+    /// The angle the effect starts from: the resting angle (else the first reading), or with
+    /// `useFixedStart` the threshold, clamped as the progress curves clamp it.
+    public func startAngle(settings: LidSettings) -> Double {
+        if settings.useFixedStart { return min(140, max(60, settings.thresholdDegrees)) }
+        return min(LidRestingReference.maxAngle, max(5, restingReference.reference(fallback: settings.thresholdDegrees)))
+    }
+
+    /// `visualState(angle:settings:)` while engaged, else `.clear`.
+    public func visualStateIfEngaged(angle: Double, settings: LidSettings) -> LidVisualState {
+        isEngaged ? visualState(angle: angle, settings: settings) : .clear
     }
 
     /// Progress for `angle` (for example an estimate between readings) against the current
-    /// start: the resting angle, or the fixed threshold when `useFixedStart` is on. Before the lid
-    /// has rested anywhere the threshold is the start in both cases.
+    /// start: the resting angle (before the first dwell, the first reading), or the fixed
+    /// threshold when `useFixedStart` is on. Ignores engagement.
     public func progress(angle: Double, settings: LidSettings) -> Double {
         let p: Double
         if settings.useFixedStart {

@@ -77,7 +77,8 @@ struct DesktopFoldEnvironment {
 /// The full-desktop lid effect: a ScreenCaptureKit stream of the built-in display drawn by a
 /// display-linked `LidSurface` into a click-through overlay window above everything on the
 /// built-in screen. Nothing is drawn on the main thread: the surface's clock evaluates the
-/// controller's motion snapshot at each frame's presentation time and takes the newest captured
+/// controller's motion snapshot at each frame's tick time (presentation time minus the display
+/// lead) and takes the newest captured
 /// frame from the capture's mailbox.
 ///
 /// Lifecycle: `begin` shows the window (its layer is transparent until the first frame is drawn),
@@ -88,11 +89,13 @@ struct DesktopFoldEnvironment {
 /// ends it after its own eased clear) is torn down at once. Nothing exists between `end` and the
 /// next `begin` except the renderer's compiled pipelines.
 ///
-/// The window's alpha stays 1: the fade-in lives in the shader (`smoothstep(0, 0.05, p)` of the
-/// effect over the plain capture), so a small nudge past the start shows the capture, which is
-/// identical to the desktop. Opacity: the surface's layer stays non-opaque (`LidSurface`), because
-/// the window must be on screen before the stream starts (the stream excludes it by window ID)
-/// and the first frame arrives only after that; every effect draws opaque pixels from then on.
+/// The window's alpha stays 1: the fade-in lives in the shader, whose output is premultiplied
+/// with alpha `smoothstep(0, 0.05, p)`, drawn on the clock thread. Near rest the overlay is
+/// (nearly) transparent and the real desktop shows through: the capture is half resolution and
+/// sRGB, so it is not identical to the desktop, and showing it at p ≈ 0 would soften the screen
+/// at every session's start. The surface's layer is non-opaque (`LidSurface`) for that, and
+/// because the window must be on screen before the stream starts (the stream excludes it by
+/// window ID) and before the first frame.
 ///
 /// `end` also runs when the screens sleep, and from a watchdog that checks once a second
 /// (`watchdogInterval`) that the display clock is ticking and the controller's snapshot is still
@@ -308,7 +311,9 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
     @discardableResult
     private func showWindow(on screen: NSScreen, surface: LidSurface) -> FoldOverlayWindow {
         let window = FoldOverlayWindow(screen: screen)
-        let view = LidSurfaceView(surface: surface, frame: NSRect(origin: .zero, size: screen.frame.size))
+        // At the capture's resolution: more pixels than the capture has add GPU work, no detail.
+        let view = LidSurfaceView(surface: surface, frame: NSRect(origin: .zero, size: screen.frame.size),
+                                  resolutionScale: DesktopCapture.scale)
         window.contentView = view
         self.window = window
         window.orderFrontRegardless()
