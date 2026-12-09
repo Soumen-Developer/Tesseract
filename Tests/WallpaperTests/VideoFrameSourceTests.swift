@@ -1,0 +1,125 @@
+import AVFoundation
+import CoreVideo
+import Metal
+import XCTest
+import LidRender
+@testable import Wallpaper
+
+final class VideoFrameSourceTests: XCTestCase {
+    func testSourceSurvivesItemReplacement() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let cache = try makeCache(device)
+        let first = FakeVideoOutput()
+        let source = VideoFrameSource(output: first)
+        XCTAssertNil(source.frame(forHostTime: 1, cache: cache), "no frame before the first pixel buffer")
+        XCTAssertFalse(source.hasNewFrame)
+
+        first.push(try makePixelBuffer(width: 8, height: 8))
+        XCTAssertTrue(source.hasNewFrame)
+        let a = try XCTUnwrap(source.frame(forHostTime: 1, cache: cache))
+        XCTAssertEqual(a.texture.width, 8)
+        XCTAssertEqual(a.gravity, .aspectFill)
+        XCTAssertFalse(source.hasNewFrame, "taking the frame clears the hint")
+
+        // The item is replaced (a loop, or another video): the new output has nothing yet, so the
+        // last frame stays.
+        let second = FakeVideoOutput()
+        source.replaceOutput(with: second)
+        let held = try XCTUnwrap(source.frame(forHostTime: 2, cache: cache), "the last frame survives the swap")
+        XCTAssertEqual(held.identity, a.identity)
+        XCTAssertTrue(held.texture === a.texture)
+
+        // The new item's first buffer is the next frame.
+        second.push(try makePixelBuffer(width: 16, height: 8))
+        XCTAssertTrue(source.hasNewFrame)
+        let b = try XCTUnwrap(source.frame(forHostTime: 3, cache: cache))
+        XCTAssertGreaterThan(b.identity, a.identity, "a new pixel buffer is a new identity")
+        XCTAssertEqual(b.texture.width, 16, "from the new item")
+        XCTAssertEqual(first.reads, 1, "the old output is no longer read")
+    }
+
+    func testGravityFollowsTheWallpaperFit() throws {
+        let source = VideoFrameSource(output: FakeVideoOutput(), gravity: .aspectFit)
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let output = FakeVideoOutput()
+        source.replaceOutput(with: output)
+        output.push(try makePixelBuffer(width: 4, height: 4))
+        XCTAssertEqual(try XCTUnwrap(source.frame(forHostTime: 0, cache: try makeCache(device))).gravity, .aspectFit)
+    }
+
+    @MainActor
+    func testOutputIsAttachedOnlyDuringASessionAndFollowsTheCurrentItem() {
+        let one = AVPlayerItem(asset: AVMutableComposition())
+        let two = AVPlayerItem(asset: AVMutableComposition())
+        let player = AVPlayer(playerItem: one)
+        let source = VideoFrameSource(player: player)
+        XCTAssertTrue(one.outputs.isEmpty, "nothing is attached before the session")
+
+        source.start()
+        XCTAssertEqual(one.outputs.count, 1)
+        XCTAssertTrue(one.outputs.first is AVPlayerItemVideoOutput)
+
+        player.replaceCurrentItem(with: two)
+        spin(0.1)
+        XCTAssertTrue(one.outputs.isEmpty, "detached from the item that left")
+        XCTAssertEqual(two.outputs.count, 1, "attached to the new current item")
+
+        source.stop()
+        XCTAssertTrue(two.outputs.isEmpty, "detached at the end of the session")
+        player.replaceCurrentItem(with: one)
+        spin(0.1)
+        XCTAssertTrue(one.outputs.isEmpty, "an item change after the session attaches nothing")
+    }
+
+    private func spin(_ seconds: TimeInterval) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+}
+
+func makeCache(_ device: MTLDevice) throws -> CVMetalTextureCache {
+    var cache: CVMetalTextureCache?
+    CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
+    return try XCTUnwrap(cache)
+}
+
+func makePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+    var buffer: CVPixelBuffer?
+    let attributes: [CFString: Any] = [
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+        kCVPixelBufferMetalCompatibilityKey: true,
+    ]
+    CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer)
+    return try XCTUnwrap(buffer)
+}
+
+/// Hands out each pushed pixel buffer once, like `AVPlayerItemVideoOutput`.
+final class FakeVideoOutput: VideoPixelOutput, @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: CVPixelBuffer?
+    private(set) var reads = 0
+
+    func push(_ buffer: CVPixelBuffer) {
+        lock.lock()
+        pending = buffer
+        lock.unlock()
+    }
+
+    func itemTime(forHostTime hostTimeInSeconds: CFTimeInterval) -> CMTime {
+        CMTime(seconds: hostTimeInSeconds, preferredTimescale: 600)
+    }
+
+    func hasNewPixelBuffer(forItemTime itemTime: CMTime) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending != nil
+    }
+
+    func copyPixelBuffer(forItemTime itemTime: CMTime, itemTimeForDisplay outItemTimeForDisplay: UnsafeMutablePointer<CMTime>?) -> CVPixelBuffer? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let pending else { return nil }
+        self.pending = nil
+        reads += 1
+        return pending
+    }
+}

@@ -48,23 +48,14 @@ final class AppState: ObservableObject {
     /// `--start-paused`: pauses this session only; never written to the stored settings.
     @Published private(set) var pauseOverride = false
 
-    /// `--lid-demo`: the wallpaper-only preset forced for the demo; never written to the stored
+    /// `--lid-demo` (and "Try it"): the effect forced for the demo; never written to the stored
     /// settings. Cleared when the demo's effect ends.
-    private(set) var lidDemoPreset: WallpaperLidPreset?
-    /// Called after each lid output has been applied to the wallpaper (only set by `--lid-demo`).
+    private(set) var lidDemoEffect: LidEffect?
+    /// Called after each lid output (a transition) has been applied (only set by a demo).
     private var lidDemoObserver: ((LidOutput) -> Void)?
     private var lidDemoSawActive = false
     /// `--lid-demo-mode desktop` with Screen Recording granted: outputs are routed by their mode.
     private var lidDemoDesktop = false
-    /// Temporary, until the wallpaper effect moves onto LidRender (stage 2.1, Task 4): the
-    /// controller no longer pushes per-frame outputs, so a main-queue timer samples
-    /// `lid.progress` while a lid session is active and needs it: 60 Hz for the wallpaper-only
-    /// effect (the CA transform path), 10 Hz when only a demo observer (logging) wants samples.
-    /// It never runs outside a session.
-    private var lidSampler: DispatchSourceTimer?
-    private var lidSamplerHz = 0
-    /// The last output from the controller (the sampler's mode and activity).
-    private var lidOutput = LidOutput(progress: 0, mode: .wallpaperOnly, active: false)
 
     private static let lidLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
 
@@ -263,13 +254,11 @@ final class AppState: ObservableObject {
     /// active; anything else (inactive, or full-desktop mode, whose overlay the controller drives)
     /// clears it.
     private func lidOutputChanged(_ output: LidOutput) {
-        lidOutput = output
         applyLidToWallpaper(output)
-        updateLidSampler()
         if let observer = lidDemoObserver {
             observer(output)
             if !output.active, lidDemoSawActive {
-                lidDemoPreset = nil
+                lidDemoEffect = nil
                 lidDemoObserver = nil
                 lidDemoSawActive = false
                 lidDemoDesktop = false
@@ -281,45 +270,20 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// The mode the wallpaper routing uses: a wallpaper-only `--lid-demo` forces wallpaper-only.
+    /// The mode the wallpaper routing uses: a wallpaper-only demo forces wallpaper-only.
     private func routedMode(_ output: LidOutput) -> LidMode {
-        lidDemoPreset == nil || lidDemoDesktop ? output.mode : .wallpaperOnly
+        lidDemoEffect == nil || lidDemoDesktop ? output.mode : .wallpaperOnly
     }
 
+    /// An active wallpaper-only output starts (or continues) the wallpaper's Metal lid session,
+    /// which reads the controller's motion snapshot once per display refresh on its own clock;
+    /// anything else lets it clear. Nothing here runs per frame.
     private func applyLidToWallpaper(_ output: LidOutput) {
-        let preset = lidDemoPreset ?? settings.lid.wallpaperPreset
+        let lid = self.lid
         let state = output.active && routedMode(output) == .wallpaperOnly
-            ? WallpaperLidState(progress: output.progress, preset: preset, blur: settings.lid.blur)
+            ? WallpaperLidState(motion: { lid.motionSnapshot() })
             : nil
         wallpaper.setLid(state)
-    }
-
-    /// Runs the temporary progress sampler only while an active session needs it (see
-    /// `lidSampler`).
-    private func updateLidSampler() {
-        let wallpaperEffect = lidOutput.active && routedMode(lidOutput) == .wallpaperOnly
-        let hz = wallpaperEffect ? 60 : (lidOutput.active && lidDemoObserver != nil ? 10 : 0)
-        guard hz != lidSamplerHz else { return }
-        lidSampler?.cancel()
-        lidSampler = nil
-        lidSamplerHz = hz
-        guard hz > 0 else { return }
-        let source = DispatchSource.makeTimerSource(queue: .main)
-        source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.sampleLid() }
-        }
-        let interval = DispatchTimeInterval.nanoseconds(1_000_000_000 / hz)
-        source.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(2))
-        lidSampler = source
-        source.resume()
-    }
-
-    private func sampleLid() {
-        guard lidOutput.active else { return }
-        let sample = LidOutput(progress: lid.progress, mode: lidOutput.mode, active: true)
-        // In Whole desktop the overlay draws by itself: the wallpaper was cleared by the output.
-        if routedMode(sample) == .wallpaperOnly { applyLidToWallpaper(sample) }
-        lidDemoObserver?(sample)
     }
 
     /// The full-desktop effect failed (or can't run): log it and keep the reason for the Lid
@@ -353,6 +317,9 @@ final class AppState: ObservableObject {
             lidCaptureFailure = nil
         }
         lid.apply(settings.lid, screenCaptureAllowed: screenCaptureAllowed)
+        // The wallpaper effect's shaders compile in the background ahead of the first session
+        // (a fallback from Whole desktop draws on the wallpaper too).
+        if settings.lid.enabled { wallpaper.warmUpLid() }
     }
 
     /// Re-checks Screen Recording (the app became active, maybe back from System Settings) and
@@ -386,8 +353,7 @@ final class AppState: ObservableObject {
         isLidDemoRunning = true
         lidDemoGeneration += 1
         let generation = lidDemoGeneration
-        let played = runLidDemo(preset: settings.lid.wallpaperPreset,
-                                desktopEffect: mode == .fullDesktop ? settings.lid.effect : nil) { _ in }
+        let played = runLidDemo(effect: settings.lid.effect, desktop: mode == .fullDesktop) { _ in }
         // The wallpaper sits behind Settings: step aside while it plays. (The full-desktop overlay
         // is above every window, so it needs nothing.)
         settingsStepsAside = played == .wallpaperOnly
@@ -401,32 +367,31 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// `--lid-demo`: plays the controller's 3 s demo sweep with `preset` in wallpaper-only mode,
-    /// without changing the stored settings. With `desktopEffect` (`--lid-demo-mode desktop`) it
-    /// plays in full-desktop mode instead, but only if Screen Recording is already granted
+    /// `--lid-demo`: plays the controller's 3 s demo sweep with `effect` in wallpaper-only mode,
+    /// without changing the stored settings. With `desktop` (`--lid-demo-mode desktop`) it plays
+    /// in full-desktop mode instead, but only if Screen Recording is already granted
     /// (`CGPreflightScreenCaptureAccess`, never a request); otherwise it logs the fallback, reports
     /// it like a capture failure and plays the wallpaper-only demo. `observer` sees every output
-    /// after it has been applied, and the sampled progress while the effect is active (60 Hz on
-    /// the wallpaper, 10 Hz in full desktop); the overrides and the observer are dropped once the
-    /// effect has ended. Returns the mode the demo plays in.
+    /// (the controller's transitions) after it has been applied; the overrides and the observer
+    /// are dropped once the effect has ended. Returns the mode the demo plays in.
     @discardableResult
-    func runLidDemo(preset: WallpaperLidPreset, desktopEffect: LidEffect? = nil,
-                    observer: @escaping (LidOutput) -> Void) -> LidMode {
+    func runLidDemo(effect: LidEffect, desktop: Bool = false, observer: @escaping (LidOutput) -> Void) -> LidMode {
         guard started else { return .wallpaperOnly }
-        lidDemoPreset = preset
+        lidDemoEffect = effect
         lidDemoObserver = observer
         lidDemoSawActive = false
         lidDemoDesktop = false
-        if let desktopEffect {
+        if desktop {
             if CGPreflightScreenCaptureAccess() {
                 lidDemoDesktop = true
-                lid.runDemo(duration: 3, mode: .fullDesktop, effect: desktopEffect)
+                lid.runDemo(duration: 3, mode: .fullDesktop, effect: effect)
                 return .fullDesktop
             }
-            Self.lidLog.log("lid-demo desktop: Screen Recording not granted, falling back to wallpaper-only preset=\(preset.rawValue, privacy: .public)")
+            Self.lidLog.log("lid-demo desktop: Screen Recording not granted, falling back to wallpaper-only effect=\(effect.name, privacy: .public)")
             lidCaptureFailed(LidController.screenRecordingMessage)
         }
-        lid.runDemo(duration: 3, mode: .wallpaperOnly)
+        wallpaper.warmUpLid()
+        lid.runDemo(duration: 3, mode: .wallpaperOnly, effect: effect)
         return .wallpaperOnly
     }
 

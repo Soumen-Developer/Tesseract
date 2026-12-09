@@ -24,12 +24,15 @@ import Wallpaper
 /// - `--lid-diagnostics`: reads the lid-angle sensor for 10 s with lid effects on, printing the
 ///   angle, polling rate, target and progress about 4 times a second, then quits. Prints
 ///   `lid sensor: not available` and exits 0 on Macs without the sensor. Never starts AppState.
-/// - `--lid-demo [duo|fade|tilt|iris]`: starts normally, then plays the 3 s lid demo sweep in
-///   wallpaper-only mode with that preset (default duo), without changing the saved settings. Logs
-///   (unified log, subsystem `io.github.soumen-developer.tesseract`, category `lid`, public)
-///   `lid-demo p=… rotX=… scale=… opacity=… blur=… iris=… filters=… mask=…` (read back from the
-///   built-in screen's lid layer) when progress first reaches 0.5, at its peak, and once after the
-///   effect ends. Tesseract keeps running afterwards.
+/// - `--lid-demo [effect]`: starts normally, then plays the 3 s lid demo sweep in wallpaper-only
+///   mode with that effect (any stored effect name: `duo`, `fade`, `iris`, `tilt`, …; default
+///   duo), drawn with Metal from the playing video (or a still of the system wallpaper), without
+///   changing the saved settings. Logs (unified log, subsystem
+///   `io.github.soumen-developer.tesseract`, category `lid`, public)
+///   `lid-demo effect=… p=… source=… surface=… drawn=… presentedFrames=… player=… playing=…`
+///   (read from the built-in screen's lid surface) when progress first reaches 0.5, at its peak,
+///   when the effect ends, and `lid-demo after-end …` 2 s later (the surface removed, the video
+///   playing as before). Tesseract keeps running afterwards.
 /// - `--lid-demo-mode desktop` (with `--lid-demo <effect>`, any stored effect name: `duo`, `fade`,
 ///   `iris`, `tilt`, …): plays the demo in full-desktop mode instead, if Screen Recording is
 ///   already granted (it is never requested here); logs
@@ -57,6 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var launchedInBackground = false
     /// Only set while `--lid-diagnostics` runs.
     private var lidDiagnostics: LidController?
+    /// Samples the demo's state for its log lines (10 Hz), only while a `--lid-demo` plays.
+    private var lidDemoSampler: DispatchSourceTimer?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         launchedInBackground = CommandLine.arguments.contains("--background")
@@ -110,8 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let name = index + 1 < arguments.count ? arguments[index + 1] : ""
             let modeIndex = arguments.firstIndex(of: "--lid-demo-mode")
             let desktop = modeIndex.map { $0 + 1 < arguments.count && arguments[$0 + 1] == "desktop" } ?? false
-            runLidDemo(preset: WallpaperLidPreset(rawValue: name) ?? .duo,
-                       desktopEffect: desktop ? (LidEffect(name: name) ?? .duo) : nil)
+            runLidDemo(effect: LidEffect(name: name) ?? .duo, desktop: desktop)
         }
 
         if !state.settings.onboardingDone {
@@ -246,12 +250,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private static let lidLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
 
-    /// Plays the lid demo and logs the lid layer's state at the 0.5 crossing, at the peak (the
-    /// first output at 0.999 or more, else the highest one), and after the effect ends.
-    private func runLidDemo(preset: WallpaperLidPreset, desktopEffect: LidEffect?) {
+    /// Plays the lid demo and logs its state at the 0.5 crossing, at the peak (the first sample at
+    /// 0.999 or more, else the highest one), when the effect ends and 2 s after. The controller
+    /// reports only transitions, so a demo-only 10 Hz sampler reads the progress in between; it
+    /// runs from the demo's start until its end (10 s at most).
+    private func runLidDemo(effect: LidEffect, desktop wantsDesktop: Bool) {
         guard let state else { return }
         var loggedHalf = false
         var loggedPeak = false
+        var ended = false
         var peak: (progress: Double, line: String)?
         let wallpaper = state.wallpaper
         let lid = state.lid
@@ -260,57 +267,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let s = lid.desktopOverlayStatus
             return "\(prefix) window=\(s.windowVisible ? "visible" : "hidden") level=\(s.windowLevel.map(String.init) ?? "none") stream=\(s.streamRunning ? "running" : "stopped") frames=\(s.framesReceived) clock=\(s.clockRunning ? "running" : "stopped") drawn=\(s.framesDrawn) presented=\(s.framesPresented)"
         }
+        func wallpaperLine(_ prefix: String) -> String {
+            let s = wallpaper.lidStatus
+            let p = s.progress.map { String(format: "%.3f", $0) } ?? "none"
+            return "\(prefix) effect=\(s.effect?.name ?? "none") p=\(p) source=\(s.source ?? "none") surface=\(s.running ? "up" : "removed") drawn=\(s.drawnFrames) presentedFrames=\(s.presentedFrames) player=\(s.playerVisible ? "visible" : "hidden") playing=\(wallpaper.isPlaying)"
+        }
+        /// The progress the logs follow: the controller's in full desktop, else the surface's last
+        /// drawn frame.
+        func progress() -> Double {
+            desktop ? lid.progress : (wallpaper.lidStatus.progress ?? 0)
+        }
         func line(_ p: Double) -> String {
-            if desktop { return desktopLine(String(format: "lid-demo desktop p=%.3f", p)) }
-            guard let r = wallpaper.builtInLidReadback() else {
-                return String(format: "lid-demo p=%.3f (no built-in screen window)", p)
-            }
-            return String(format: "lid-demo p=%.3f rotX=%.2f scale=%.4f opacity=%.4f blur=%.2f iris=%.4f filters=%d mask=%@",
-                          p, r.rotationXDegrees, r.scale, r.opacity, r.blurRadius, r.irisFraction,
-                          r.filterCount, r.hasMask ? "true" : "false")
+            desktop ? desktopLine(String(format: "lid-demo desktop p=%.3f", p)) : wallpaperLine("lid-demo")
         }
         let log = Self.lidLog
         func emit(_ text: String) { log.log("\(text, privacy: .public)") }
-        let mode = state.runLidDemo(preset: preset, desktopEffect: desktopEffect) { output in
-            desktop = output.mode == .fullDesktop
-            let p = output.progress
-            if output.active {
-                if !loggedHalf, p >= 0.5 {
-                    loggedHalf = true
-                    emit(line(p))
-                }
-                if !loggedPeak {
-                    if p >= 0.999 {
-                        loggedPeak = true
-                        emit(line(p))
-                    } else if let best = peak, p < best.progress - 0.001 {
-                        // Past the peak without reaching 1: log the state recorded at the peak.
-                        loggedPeak = true
-                        emit(best.line)
-                    } else if p > (peak?.progress ?? 0) {
-                        peak = (p, line(p))
-                    }
-                }
-            } else if loggedHalf || peak != nil {
-                if !loggedPeak, let best = peak { emit(best.line) }
+        func sample() {
+            guard !ended else { return }
+            let p = progress()
+            if !loggedHalf, p >= 0.5 {
+                loggedHalf = true
                 emit(line(p))
-                if desktop {
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 2_000_000_000)
-                        emit(desktopLine("lid-demo desktop after-end"))
-                    }
-                    return
-                }
-                if let r = wallpaper.builtInLidReadback() {
-                    emit(String(format: "lid-demo geometry anchor=(%.2f,%.2f) frame=%@ perspective=%@ coreImageFilters=%@",
-                                r.anchorPoint.x, r.anchorPoint.y, NSStringFromRect(r.frame),
-                                r.hasPerspective ? "true" : "false", r.usesCoreImageFilters ? "true" : "false"))
+            }
+            if !loggedPeak {
+                if p >= 0.999 {
+                    loggedPeak = true
+                    emit(line(p))
+                } else if let best = peak, p < best.progress - 0.001 {
+                    // Past the peak without reaching 1: log the state recorded at the peak.
+                    loggedPeak = true
+                    emit(best.line)
+                } else if p > (peak?.progress ?? 0) {
+                    peak = (p, line(p))
                 }
             }
         }
+        func stopSampler() {
+            lidDemoSampler?.cancel()
+            lidDemoSampler = nil
+        }
+        let mode = state.runLidDemo(effect: effect, desktop: wantsDesktop) { [weak self] output in
+            desktop = output.mode == .fullDesktop
+            guard !output.active, loggedHalf || peak != nil, !ended else { return }
+            sample()
+            ended = true
+            self?.lidDemoSampler?.cancel()
+            self?.lidDemoSampler = nil
+            if !loggedPeak, let best = peak { emit(best.line) }
+            emit(desktop ? line(lid.progress) : wallpaperLine("lid-demo end"))
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                emit(desktop ? desktopLine("lid-demo desktop after-end") : wallpaperLine("lid-demo after-end"))
+            }
+        }
+        desktop = mode == .fullDesktop
+        stopSampler()
+        let sampler = DispatchSource.makeTimerSource(queue: .main)
+        let started = CACurrentMediaTime()
+        sampler.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                sample()
+                if CACurrentMediaTime() - started > 10 {
+                    self?.lidDemoSampler?.cancel()
+                    self?.lidDemoSampler = nil
+                }
+            }
+        }
+        sampler.schedule(deadline: .now() + 0.1, repeating: 0.1, leeway: .milliseconds(10))
+        lidDemoSampler = sampler
+        sampler.resume()
         // The demo's first output comes on a later tick, so this line still comes first.
-        let shown = mode == .fullDesktop ? (desktopEffect ?? .duo).name : preset.rawValue
-        emit("lid-demo start preset=\(shown) mode=\(mode.rawValue)")
+        emit("lid-demo start effect=\(effect.name) mode=\(mode.rawValue)")
     }
 
     private func renderLidFrames(arguments: [String]) {

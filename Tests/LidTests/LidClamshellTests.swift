@@ -249,11 +249,14 @@ final class LidClamshellTests: XCTestCase {
     }
 
     func testWakeEmitsZeroAndReopensTheSensor() async throws {
-        let report = FakeLidReport(angle: 40)
+        let report = FakeLidReport(angle: 120)
         let controller = makeController(report: report)
         var outputs: [LidOutput] = []
         controller.onOutput = { outputs.append($0) }
         controller.apply(enabled(), screenCaptureAllowed: false)
+        // From above the fixed threshold: a first reading below it would be the start itself.
+        try await waitUntil(timeout: 5) { controller.lastAngle == 120 }
+        report.set(angle: 40)
         try await waitUntil(timeout: 5) { outputs.last?.active == true }
         let reads = report.readCount
 
@@ -278,11 +281,14 @@ final class LidClamshellTests: XCTestCase {
     }
 
     func testLidHeldStillBelowTheThresholdEmitsNothingMore() async throws {
-        let report = FakeLidReport(angle: 40)
+        let report = FakeLidReport(angle: 120)
         let controller = makeController(report: report)
         var outputs: [LidOutput] = []
         controller.onOutput = { outputs.append($0) }
         controller.apply(enabled(), screenCaptureAllowed: false)
+        // From above the fixed threshold: a first reading below it would be the start itself.
+        try await waitUntil(timeout: 5) { controller.lastAngle == 120 }
+        report.set(angle: 40)
 
         try await waitUntil(timeout: 5) { outputs.last?.active == true && controller.progress > 0.5 }
         XCTAssertTrue(controller.frame.isMoving, "still before the clear time: the engine counts it as moving")

@@ -396,6 +396,113 @@ final class LidSurfaceTests: XCTestCase {
         XCTAssertNotEqual(first, second)
     }
 
+    func testPyramidRateCapCountsFromTheLastLevelZeroBuild() throws {
+        // Extending the pyramid for a growing blur (same picture) is not a rebuild: a new picture
+        // right after it must not wait for the rate cap, or the blur lags the source.
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = ManualClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.drawableSize = CGSize(width: 64, height: 64)
+        let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 64, height: 64))
+        let defocus = LockedValue(0.2)
+        surface.begin(source: source, display: CGMainDisplayID()) {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.5 }, defocusAt: { _ in defocus.value },
+                              blur: true, active: true)
+        }
+        let start = CACurrentMediaTime()
+        clock.tick(at: start)
+        let first = surface.stats.pyramidLevelsEncoded
+        XCTAssertGreaterThan(first, 0, "the first frame builds the pyramid")
+        // More blur, same picture: only the missing levels are added.
+        defocus.value = 1
+        clock.tick(at: start + 0.040)
+        XCTAssertGreaterThan(surface.stats.pyramidLevelsEncoded, first, "the extra levels are built")
+        // A new picture 10 ms later, 50 ms after the last level-0 build: rebuilt now.
+        let next = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 64, height: 64))
+        source.replace(with: try XCTUnwrap(next.frame(forHostTime: 0, cache: try makeCache(device))).texture)
+        clock.tick(at: start + 0.050)
+        XCTAssertEqual(surface.stats.pyramidReuses, 0, "not deferred behind a level extension")
+        let ended = expectation(description: "ended")
+        surface.end { _ in ended.fulfill() }
+        wait(for: [ended], timeout: 3)
+    }
+
+    func testFitPlanCropsOrLetterboxesLikeTheVideoGravity() {
+        // 4K video on the 15" Air's panel (2940 × 1912).
+        let fill = LidSourceFitter.plan(sourceWidth: 3840, sourceHeight: 2160, targetWidth: 2940, targetHeight: 1912,
+                                        gravity: .aspectFill)
+        XCTAssertEqual(fill?.canvasWidth, 3321)
+        XCTAssertEqual(fill?.canvasHeight, 2160)
+        XCTAssertEqual(fill?.sourceOrigin.x, 259)
+        XCTAssertEqual(fill?.sourceOrigin.y, 0)
+        XCTAssertEqual(fill?.copySize.width, 3321)
+        XCTAssertEqual(fill?.destinationOrigin.x, 0)
+        let fit = LidSourceFitter.plan(sourceWidth: 3840, sourceHeight: 2160, targetWidth: 2940, targetHeight: 1912,
+                                       gravity: .aspectFit)
+        XCTAssertEqual(fit?.canvasWidth, 3840)
+        XCTAssertEqual(fit?.canvasHeight, 2497)
+        XCTAssertEqual(fit?.copySize.height, 2160)
+        XCTAssertEqual(fit?.destinationOrigin.y, 168)
+        // A tall source fills by cropping top and bottom.
+        let tall = LidSourceFitter.plan(sourceWidth: 1000, sourceHeight: 2000, targetWidth: 2000, targetHeight: 1000,
+                                        gravity: .aspectFill)
+        XCTAssertEqual(tall?.canvasWidth, 1000)
+        XCTAssertEqual(tall?.canvasHeight, 500)
+        XCTAssertEqual(tall?.sourceOrigin.y, 750)
+        // Same aspect (the half-resolution capture), or stretch: used as it is.
+        XCTAssertNil(LidSourceFitter.plan(sourceWidth: 1470, sourceHeight: 956, targetWidth: 2940, targetHeight: 1912,
+                                          gravity: .aspectFill))
+        XCTAssertNil(LidSourceFitter.plan(sourceWidth: 3840, sourceHeight: 2160, targetWidth: 2940, targetHeight: 1912,
+                                          gravity: .stretch))
+    }
+
+    func testAspectFillSourceIsCroppedNotStretched() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = ManualClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.framebufferOnly = false
+        surface.layer.drawableSize = CGSize(width: 32, height: 32)
+        // 64 × 32: red | green (the middle 32 columns) | blue. Filling a square keeps only green.
+        let source = try StripedSource(device: device, gravity: .aspectFill)
+        var left: [UInt8] = []
+        surface.frameObserver = { commandBuffer, target in
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: target.pixelFormat, width: target.width,
+                                                                      height: target.height, mipmapped: false)
+            descriptor.storageMode = .shared
+            guard let copy = device.makeTexture(descriptor: descriptor),
+                  let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+            blit.copy(from: target, to: copy)
+            blit.endEncoding()
+            commandBuffer.addCompletedHandler { _ in
+                var pixel = [UInt8](repeating: 0, count: 4)
+                copy.getBytes(&pixel, bytesPerRow: copy.width * 4, from: MTLRegionMake2D(1, 16, 1, 1), mipmapLevel: 0)
+                DispatchQueue.main.async { left = pixel }
+            }
+        }
+        // Fade at p = 0.05: opaque, 95 % of the source.
+        surface.begin(source: source, display: CGMainDisplayID()) {
+            LidMotionSnapshot(effect: .fade, progressAt: { _ in 0.05 }, blur: false, active: true)
+        }
+        clock.tick(at: CACurrentMediaTime())
+        spin(0.2)
+        XCTAssertEqual(left.count, 4)
+        XCTAssertGreaterThan(left.count == 4 ? Int(left[1]) : 0, 200, "the left edge shows the middle (green): \(left)")
+        XCTAssertLessThan(left.count == 4 ? Int(left[2]) : 255, 20, "no red from the cropped-off left: \(left)")
+        let ended = expectation(description: "ended")
+        surface.end { _ in ended.fulfill() }
+        wait(for: [ended], timeout: 3)
+    }
+
+    private func makeCache(_ device: MTLDevice) throws -> CVMetalTextureCache {
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
+        return try XCTUnwrap(cache)
+    }
+
     /// Runs the main run loop for `seconds`.
     private func spin(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
@@ -465,4 +572,44 @@ private final class AskedTimes: @unchecked Sendable {
     private var values: [CFTimeInterval] = []
     func append(_ t: CFTimeInterval) { lock.lock(); values.append(t); lock.unlock() }
     var times: [CFTimeInterval] { lock.lock(); defer { lock.unlock() }; return values }
+}
+
+private final class LockedValue: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Double
+    init(_ value: Double) { stored = value }
+    var value: Double {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
+    }
+}
+
+/// A 64 × 32 source: 16 red columns, 32 green, 16 blue, drawn with `gravity`.
+private final class StripedSource: LidFrameSource, @unchecked Sendable {
+    let texture: MTLTexture
+    let gravity: LidSourceGravity
+    var hasNewFrame: Bool { true }
+
+    init(device: MTLDevice, gravity: LidSourceGravity) throws {
+        self.gravity = gravity
+        let width = 64, height = 32
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height,
+                                                                  mipmapped: false)
+        descriptor.storageMode = .shared
+        texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        var bytes: [UInt8] = []
+        for _ in 0..<height {
+            for x in 0..<width {
+                bytes += x < 16 ? [0, 0, 255, 255] : x < 48 ? [0, 255, 0, 255] : [255, 0, 0, 255]
+            }
+        }
+        bytes.withUnsafeBytes {
+            texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                            withBytes: $0.baseAddress!, bytesPerRow: width * 4)
+        }
+    }
+
+    func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidSourceFrame? {
+        LidSourceFrame(texture: texture, keepAlive: texture, identity: 1, gravity: gravity)
+    }
 }

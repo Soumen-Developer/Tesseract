@@ -46,6 +46,12 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
+            name: "WallpaperTests",
+            dependencies: ["Wallpaper", "LidRender", "TesseractCore"],
+            path: "Tests/WallpaperTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
             name: "LidRenderTests",
             dependencies: ["LidRender", "TesseractCore"],
             path: "Tests/LidRenderTests",

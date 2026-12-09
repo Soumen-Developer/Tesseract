@@ -3,6 +3,17 @@ import Foundation
 import Metal
 import QuartzCore
 
+/// How a source's picture covers the surface when their aspect ratios differ, as
+/// `AVLayerVideoGravity` does for the wallpaper's player layer.
+public enum LidSourceGravity: Sendable, Equatable {
+    /// Stretched over the whole surface (a source with the surface's aspect: the desktop capture).
+    case stretch
+    /// Scaled to cover the surface, cropping the overflow equally on both sides.
+    case aspectFill
+    /// Scaled to fit inside the surface, with black bars equally on both sides.
+    case aspectFit
+}
+
 /// One frame from a `LidFrameSource`.
 public struct LidSourceFrame {
     public var texture: MTLTexture
@@ -11,11 +22,14 @@ public struct LidSourceFrame {
     /// Changes whenever the picture changes (a counter, an IOSurface ID, …), so a renderer can
     /// tell a new frame from the one it already prepared, whenever it arrived.
     public var identity: UInt64
+    /// How the picture covers the surface (the surface crops or letterboxes it before drawing).
+    public var gravity: LidSourceGravity
 
-    public init(texture: MTLTexture, keepAlive: AnyObject, identity: UInt64) {
+    public init(texture: MTLTexture, keepAlive: AnyObject, identity: UInt64, gravity: LidSourceGravity = .stretch) {
         self.texture = texture
         self.keepAlive = keepAlive
         self.identity = identity
+        self.gravity = gravity
     }
 }
 

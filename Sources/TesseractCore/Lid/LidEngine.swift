@@ -53,9 +53,17 @@ public struct LidEngine {
     }
 
     /// The angle the effect starts from: the resting angle (else the first reading), or with
-    /// `useFixedStart` the threshold, clamped as the progress curves clamp it.
+    /// `useFixedStart` the threshold, clamped as the progress curves clamp it. With
+    /// `useFixedStart`, a lid that is already below the threshold before its first rest (at
+    /// launch, after a wake or a lost reading) starts from that first reading instead, the same
+    /// rule as resting mode, so it needs the 2° activation before anything shows. The progress
+    /// is still measured from the threshold (`progress(angle:settings:)`).
     public func startAngle(settings: LidSettings) -> Double {
-        if settings.useFixedStart { return min(140, max(60, settings.thresholdDegrees)) }
+        if settings.useFixedStart {
+            let threshold = min(140, max(60, settings.thresholdDegrees))
+            guard restingReference.restingAngle == nil, let first = restingReference.startingAngle else { return threshold }
+            return min(threshold, first)
+        }
         return min(LidRestingReference.maxAngle, max(5, restingReference.reference(fallback: settings.thresholdDegrees)))
     }
 

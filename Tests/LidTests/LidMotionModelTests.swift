@@ -51,6 +51,8 @@ final class LidMotionModelTests: XCTestCase {
         let clock = Clock()
         let model = LidMotionModel()
         model.beginSession(effect: .iris, blur: false)
+        // From above the fixed threshold: a first reading below it would be the start itself.
+        _ = model.ingest(150, at: clock.now - 2, settings: settings())
         _ = model.ingest(60, at: clock.now, settings: settings())
         let shown = model.visual(at: clock.now).progress
         XCTAssertGreaterThan(shown, 0.3)
@@ -68,6 +70,8 @@ final class LidMotionModelTests: XCTestCase {
         let clock = Clock()
         let model = LidMotionModel()
         model.beginSession(effect: .duo, blur: true)
+        // From above the fixed threshold: a first reading below it would be the start itself.
+        _ = model.ingest(150, at: clock.now - 2, settings: settings())
         _ = model.ingest(60, at: clock.now, settings: settings())
         let before = model.visual(at: clock.now)
         model.closeGate(at: clock.now)

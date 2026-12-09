@@ -33,6 +33,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reaches, and rebuilt at most 30 times a second while the desktop keeps changing.
 - `--lid-demo-mode desktop` accepts any effect name (`tilt` included); its log lines add
   `clock=… drawn=… presented=…`.
+- Wallpaper only draws through the same Metal renderer, from the playing video itself (read
+  through an `AVPlayerItemVideoOutput` attached only during a lid session), or from a still of the
+  system wallpaper when the built-in screen shows no video. Every effect looks the same in both
+  modes, at the panel's full resolution, cropped or letterboxed like the wallpaper. The Core
+  Animation transform path (rotation, blur filter, iris mask, snapshot window) is gone.
+- With "Fixed starting angle", a lid already below the threshold at launch or after a wake needs
+  to move 2° before the effect starts, as in resting mode.
+- `--lid-demo` accepts any effect name; its log lines now read the lid surface:
+  `lid-demo effect=… p=… source=… surface=… drawn=… presentedFrames=… player=… playing=…`, plus
+  `lid-demo end …` and `lid-demo after-end …` 2 s later.
 
 ## [0.2.0] - 2026-12-08
 

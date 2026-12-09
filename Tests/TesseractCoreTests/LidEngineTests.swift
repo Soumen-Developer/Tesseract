@@ -10,14 +10,43 @@ final class LidEngineTests: XCTestCase {
     }
 
     func testClosingRaisesTarget() {
-        // Fixed start: below the threshold counts from the first reading.
+        // Fixed start: once engaged, progress is measured from the threshold.
         var fixed = s
         fixed.useFixedStart = true
         var e = LidEngine()
-        let f = e.observe(angle: 50, at: 0, settings: fixed)
+        _ = e.observe(angle: 120, at: 0, settings: fixed)
+        let f = e.observe(angle: 50, at: 0.1, settings: fixed)
         XCTAssertEqual(f.target, LidMath.progress(angle: 50, threshold: 100), accuracy: 1e-12)
         XCTAssertTrue(f.isMoving)
         XCTAssertFalse(f.isCleared)
+    }
+
+    func testFixedStartBelowTheThresholdAtLaunchNeedsTwoDegrees() {
+        // Launch or wake with the lid already below the fixed threshold: the first reading is the
+        // start until the lid rests (as in resting mode), so nothing shows until it moves 2°.
+        var fixed = s
+        fixed.useFixedStart = true
+        fixed.thresholdDegrees = 100
+        var e = LidEngine()
+        var f = e.observe(angle: 50, at: 0, settings: fixed)
+        XCTAssertEqual(f.target, 0, "below the threshold at launch: nothing yet")
+        XCTAssertFalse(e.isEngaged)
+        XCTAssertEqual(e.startAngle(settings: fixed), 50)
+        f = e.observe(angle: 49, at: 0.1, settings: fixed)
+        XCTAssertEqual(f.target, 0, "a 1° nudge never starts the effect")
+        XCTAssertFalse(e.isEngaged)
+        f = e.observe(angle: 48, at: 0.2, settings: fixed)
+        XCTAssertTrue(e.isEngaged, "2° below the first reading engages")
+        XCTAssertEqual(f.target, LidMath.progress(angle: 48, threshold: 100), accuracy: 1e-12,
+                       "measured from the threshold, as fixed start always is")
+        // Above the threshold at launch, the threshold stays the start.
+        var high = LidEngine()
+        _ = high.observe(angle: 120, at: 0, settings: fixed)
+        XCTAssertEqual(high.startAngle(settings: fixed), 100)
+        // After a wake (a fresh engine) the rule applies again.
+        var woken = LidEngine()
+        XCTAssertEqual(woken.observe(angle: 70, at: 0, settings: fixed).target, 0)
+        XCTAssertEqual(woken.observe(angle: 69, at: 0.1, settings: fixed).target, 0)
     }
 
     func testHoldClears() {
@@ -219,7 +248,9 @@ final class LidRestingReferenceTests: XCTestCase {
         fixed.useFixedStart = true
         fixed.thresholdDegrees = 100
         var e = LidEngine()
-        XCTAssertEqual(e.observe(angle: 99, at: 0, settings: fixed).target, 0, "within 2° of the threshold")
+        // From above the threshold (a first reading below it would be the start itself).
+        XCTAssertEqual(e.observe(angle: 120, at: 0, settings: fixed).target, 0)
+        XCTAssertEqual(e.observe(angle: 99, at: 0.05, settings: fixed).target, 0, "within 2° of the threshold")
         let f = e.observe(angle: 97.5, at: 0.1, settings: fixed)
         XCTAssertTrue(e.isEngaged)
         XCTAssertEqual(f.target, LidMath.progress(angle: 97.5, threshold: 100), accuracy: 1e-12)

@@ -403,6 +403,8 @@ public final class LidRenderScratch {
     private(set) var builtLevels = 0
     /// Levels encoded so far (tests and diagnostics).
     public private(set) var levelsEncoded = 0
+    /// Level-0 builds (a copy or downscale of the source) so far, out of `levelsEncoded`.
+    public private(set) var levelZeroEncodes = 0
 
     public init() {}
 
@@ -464,6 +466,7 @@ public final class LidRenderScratch {
             }
             builtLevels = 1
             levelsEncoded += 1
+            levelZeroEncodes += 1
         }
         for level in builtLevels..<count {
             // One encoder per level orders each write before the next level reads it.

@@ -64,42 +64,6 @@ public enum DesktopLidPreset: String, Codable, CaseIterable {
     }
 }
 
-public struct LidTransform: Equatable {
-    public var rotationXDegrees: Double
-    public var scale: Double
-    public var opacity: Double
-    public var blurRadius: Double
-    /// 1 = fully open.
-    public var irisFraction: Double
-
-    public init(rotationXDegrees: Double, scale: Double, opacity: Double, blurRadius: Double, irisFraction: Double) {
-        self.rotationXDegrees = rotationXDegrees
-        self.scale = scale
-        self.opacity = opacity
-        self.blurRadius = blurRadius
-        self.irisFraction = irisFraction
-    }
-
-    public static let identity = LidTransform(rotationXDegrees: 0, scale: 1, opacity: 1, blurRadius: 0, irisFraction: 1)
-
-    public static func make(_ preset: WallpaperLidPreset, progress: Double, blur: Bool) -> LidTransform {
-        let p = min(max(progress, 0), 1)
-        var t = LidTransform.identity
-        switch preset {
-        case .duo:
-            t = LidTransform(rotationXDegrees: -60 * p, scale: 1 + 0.15 * p, opacity: 1 - 0.6 * p, blurRadius: 12 * p, irisFraction: 1)
-        case .fade:
-            t.opacity = 1 - p
-        case .tilt:
-            t = LidTransform(rotationXDegrees: -75 * p, scale: 1, opacity: 1 - 0.3 * p, blurRadius: 6 * p, irisFraction: 1)
-        case .iris:
-            t.irisFraction = 1 - p
-        }
-        if !blur { t.blurRadius = 0 }
-        return t
-    }
-}
-
 public struct DesktopFoldUniforms: Equatable {
     /// Shader effect index. This numbering is a contract with the Metal shader:
     /// duo = 0, fade = 1, iris = 2. Never renumber.

@@ -83,6 +83,8 @@ public struct LidSurfaceStats: Equatable, Sendable {
 /// - **Every `end` completion runs exactly once, asynchronously on main**: `finished` is true when
 ///   the clear ended (the clock is stopped), false when a later `begin` cancelled the clear (the
 ///   session continues).
+/// - A frame whose aspect ratio differs from the layer's is cropped or letterboxed first, as its
+///   `gravity` says (`LidSourceFitter`), so a video drawn over its player layer matches it.
 /// - `onFirstFramePresented` runs on main once per session when the first frame reaches the
 ///   glass, so the host can hide what lies underneath only then.
 ///
@@ -144,9 +146,13 @@ public final class LidSurface: @unchecked Sendable {
         var sourceSwapped = false
         // Clock thread only:
         let scratch = LidRenderScratch()
+        /// Crops or letterboxes frames to the layer's aspect (`LidSourceGravity`).
+        let fitter = LidSourceFitter()
         var lastDrawn: Double?
         var lastDefocus: Double?
-        /// The frame identity the pyramid was last built from, and when (presentation time).
+        /// The frame identity the pyramid was last built from (or marked stale for), and when its
+        /// level 0 was last encoded (presentation time): the rebuild rate cap counts from there,
+        /// so extending the levels of the same picture for a growing blur never delays the next.
         var pyramidIdentity: UInt64?
         var pyramidBuiltAt: CFTimeInterval = -.infinity
         /// The display lead, smoothed (nil before the first tick).
@@ -375,22 +381,30 @@ public final class LidSurface: @unchecked Sendable {
         }
         commandBuffer.label = "Tesseract lid frame"
         let target = drawable.texture
+        // The picture with the layer's aspect: cropped or letterboxed per the source's gravity.
+        guard let picture = session.fitter.texture(for: frame, targetWidth: target.width, targetHeight: target.height,
+                                                   commandBuffer: commandBuffer) else {
+            markNeedsRedraw(session)
+            if finalFrame { finish(session, token: token) }
+            return
+        }
         let uniforms = LidUniforms(
             progress: Float(p), blur: snapshot.blur ? LidRenderer.blurSoftness : 0,
             time: Float(t - session.start), defocus: defocus.map { Float($0) } ?? -1,
             resolution: SIMD2(Float(target.width), Float(target.height)),
-            sourceSize: SIMD2(Float(frame.texture.width), Float(frame.texture.height)))
+            sourceSize: SIMD2(Float(picture.width), Float(picture.height)))
         // The pyramid (for effects that read it) is rebuilt only for a picture it hasn't seen,
         // and at most every `pyramidRebuildInterval` while the source keeps changing (a new
         // source always rebuilds); a frame in between reuses the last one and asks for a redraw.
         // Effects (or moments) that read no pyramid just mark it stale.
         let readsPyramid = LidRenderer.pyramidLevelsNeeded(
-            snapshot.effect, uniforms: uniforms, sourceWidth: frame.texture.width, sourceHeight: frame.texture.height) > 0
+            snapshot.effect, uniforms: uniforms, sourceWidth: picture.width, sourceHeight: picture.height) > 0
         let (sourceChanged, deferred) = Self.pyramidPlan(
             newPicture: frame.identity != session.pyramidIdentity, sourceSwapped: sourceSwapped,
             readsPyramid: readsPyramid, sinceLastBuild: t - session.pyramidBuiltAt)
         let levelsBefore = session.scratch.levelsEncoded
-        guard renderer.encode(into: commandBuffer, source: frame.texture, sourceChanged: sourceChanged,
+        let baseBuildsBefore = session.scratch.levelZeroEncodes
+        guard renderer.encode(into: commandBuffer, source: picture, sourceChanged: sourceChanged,
                               target: target, effect: snapshot.effect, uniforms: uniforms,
                               scratch: session.scratch) else {
             markNeedsRedraw(session)
@@ -399,8 +413,11 @@ public final class LidSurface: @unchecked Sendable {
         }
         observer?(commandBuffer, target)
         let levelsEncoded = session.scratch.levelsEncoded - levelsBefore
-        if sourceChanged { session.pyramidIdentity = frame.identity }
-        if levelsEncoded > 0 { session.pyramidBuiltAt = t }
+        let rebuiltBase = session.scratch.levelZeroEncodes > baseBuildsBefore
+        // Level 0 always comes from this frame's picture; extra levels added for a growing blur
+        // come from the picture already there, so only a level-0 build restarts the rate cap.
+        if sourceChanged || rebuiltBase { session.pyramidIdentity = frame.identity }
+        if rebuiltBase { session.pyramidBuiltAt = t }
         lock.lock()
         // Cleared only if no begin swapped the source again since this tick read the flag.
         if sourceSwapped, session.source === source { session.sourceSwapped = false }
@@ -507,6 +524,7 @@ public final class LidSurface: @unchecked Sendable {
         lock.unlock()
         session.clock.stop()
         session.scratch.release()
+        session.fitter.release()
         CVMetalTextureCacheFlush(session.cache, 0)
         for completion in completions { completion(true) }
     }

@@ -56,11 +56,14 @@ final class LidMotionTests: XCTestCase {
     }
 
     func testSnapshotProgressMatchesEngineTarget() async throws {
-        let report = FakeReport(angle: 50)
+        // From above the fixed threshold: a first reading below it would be the start itself.
+        let report = FakeReport(angle: 120)
         let controller = makeController(report: report)
         var fixed = settings()
         fixed.useFixedStart = true
         controller.apply(fixed, screenCaptureAllowed: false)
+        try await waitUntil(timeout: 5) { controller.lastAngle == 120 }
+        report.set(angle: 50)
         try await waitUntil(timeout: 5) { controller.lastAngle == 50 }
         // Long enough for the estimator to settle on the raw reading.
         try await Task.sleep(nanoseconds: 600_000_000)
