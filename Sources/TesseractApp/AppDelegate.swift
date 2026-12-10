@@ -115,7 +115,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let name = index + 1 < arguments.count ? arguments[index + 1] : ""
             let modeIndex = arguments.firstIndex(of: "--lid-demo-mode")
             let desktop = modeIndex.map { $0 + 1 < arguments.count && arguments[$0 + 1] == "desktop" } ?? false
-            runLidDemo(effect: LidEffect(name: name) ?? .duo, desktop: desktop)
+            let effect = LidEffect(name: name)
+            if effect == nil, !name.isEmpty, !name.hasPrefix("--") {
+                let known = LidEffect.allCases.map(\.name).joined(separator: ", ")
+                Self.lidLog.warning("lid-demo: unknown effect '\(name, privacy: .public)', playing duo; one of: \(known, privacy: .public)")
+            }
+            runLidDemo(effect: effect ?? .duo, desktop: desktop)
         }
 
         if !state.settings.onboardingDone {

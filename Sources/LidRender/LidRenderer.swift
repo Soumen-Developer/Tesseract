@@ -379,8 +379,6 @@ public final class LidRenderer: @unchecked Sendable {
 
     // MARK: - Drawing
 
-    private static let emptyFold = [SIMD4<Float>](repeating: .zero, count: LidTesseract.bufferLength / 16)
-
     /// Encodes one frame of `effect` from `source` into `target` (a full overwrite). Builds the
     /// blur pyramid first when the effect reads it and the source changed (or it has none yet).
     /// Returns false, encoding nothing, when the pipeline isn't built.
@@ -413,13 +411,16 @@ public final class LidRenderer: @unchecked Sendable {
         encoder.setFragmentTexture(source, index: 0)
         encoder.setFragmentTexture(pyramid, index: 1)
         encoder.setFragmentBytes(&shaderUniforms, length: MemoryLayout<LidUniforms>.stride, index: 0)
-        // Tesseract Fold's wireframe, projected here once per frame (empty for other effects,
-        // which never read it; the buffer is bound for every pipeline since they share a
-        // signature).
-        let fold = Self.shaderEffect(for: effect) == .tesseractFold
-            ? LidTesseract.buffer(progress: uniforms.progress, time: uniforms.time, resolution: uniforms.resolution)
-            : Self.emptyFold
-        fold.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
+        // Tesseract Fold's wireframe, projected here once per frame into the scratch's fixed
+        // buffer (no allocation); other effects never read it, but it is bound for every
+        // pipeline since they share a signature, with a count of 0. `setFragmentBytes` copies it.
+        if Self.shaderEffect(for: effect) == .tesseractFold {
+            LidTesseract.write(progress: uniforms.progress, time: uniforms.time, resolution: uniforms.resolution,
+                               into: scratch.foldWords)
+        } else {
+            scratch.foldWords[1] = .zero
+        }
+        encoder.setFragmentBytes(scratch.foldWords, length: LidTesseract.bufferLength, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         return true
@@ -490,7 +491,7 @@ public final class LidRenderer: @unchecked Sendable {
     }
 }
 
-/// Per-caller GPU scratch: the blur pyramid. Not thread-safe; one per surface (or per offscreen
+/// Per-caller GPU scratch: the blur pyramid and Tesseract Fold's wireframe buffer. Not thread-safe; one per surface (or per offscreen
 /// render). `release()` drops it.
 ///
 /// The pyramid follows Mac Duo's `prepareBlur`: level 0 is the source (here downscaled to at most
@@ -512,8 +513,19 @@ public final class LidRenderScratch {
     public private(set) var levelsEncoded = 0
     /// Level-0 builds (a copy or downscale of the source) so far, out of `levelsEncoded`.
     public private(set) var levelZeroEncodes = 0
+    /// Tesseract Fold's `LidFold` for the frame being encoded (`LidTesseract.wordCount` words),
+    /// allocated once with the scratch and rewritten in place each frame.
+    let foldWords: UnsafeMutablePointer<SIMD4<Float>>
 
-    public init() {}
+    public init() {
+        foldWords = .allocate(capacity: LidTesseract.wordCount)
+        foldWords.initialize(repeating: .zero, count: LidTesseract.wordCount)
+    }
+
+    deinit {
+        foldWords.deinitialize(count: LidTesseract.wordCount)
+        foldWords.deallocate()
+    }
 
     func markStale() { stale = true }
 

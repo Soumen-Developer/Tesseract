@@ -296,6 +296,47 @@ final class LidRendererTests: XCTestCase {
         XCTAssertGreaterThan(moved, 0.05 * r, "the x–w turn reshapes the wireframe")
     }
 
+    func testFoldProjectionWritesIntoTheScratchInPlace() throws {
+        // The per-frame projection runs on the display clock's thread: it writes into the
+        // scratch's one fixed buffer (allocated with the scratch), never into a new one.
+        let resolution = SIMD2<Float>(2940, 1912)
+        let scratch = LidRenderScratch()
+        let address = scratch.foldWords
+        for frame in 0..<1000 {
+            LidTesseract.write(progress: Float(frame % 100 + 1) / 100, time: Float(frame) / 60, resolution: resolution,
+                               into: scratch.foldWords)
+            XCTAssertEqual(scratch.foldWords, address)
+            if frame % 250 == 0 {
+                let p = Float(frame % 100 + 1) / 100, t = Float(frame) / 60
+                let written = Array(UnsafeBufferPointer(start: scratch.foldWords, count: LidTesseract.wordCount))
+                XCTAssertEqual(written, LidTesseract.buffer(progress: p, time: t, resolution: resolution),
+                               "the in-place write is the same projection")
+            }
+        }
+        XCTAssertEqual(scratch.foldWords[1].x, 32)
+        LidTesseract.write(progress: 0, time: 0, resolution: resolution, into: scratch.foldWords)
+        XCTAssertEqual(scratch.foldWords[1].x, 0, "no segments at p = 0")
+        // The edges come out in `edges` order, from the same vertices.
+        XCTAssertEqual(LidTesseract.vertices, (0..<16).map(LidTesseract.vertex))
+
+        // The renderer encodes through the caller's scratch, and other effects leave a count of 0.
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let source = try structuredSource(device, width: 96, height: 64)
+        let drawn = LidRenderScratch()
+        let drawnAddress = drawn.foldWords
+        for p in [0.3, 0.6, 0.9] {
+            _ = try renderer.renderOffscreen(source: source, effect: .tesseractFold, progress: p, blur: true,
+                                             width: 96, height: 64, scratch: drawn)
+            XCTAssertEqual(drawn.foldWords, drawnAddress)
+            XCTAssertEqual(drawn.foldWords[1].x, 32)
+        }
+        _ = try renderer.renderOffscreen(source: source, effect: .iris, progress: 0.5, blur: false,
+                                         width: 96, height: 64, scratch: drawn)
+        XCTAssertEqual(drawn.foldWords[1].x, 0)
+    }
+
     func testPyramidHalvesLargeSourcesBeforeLevelZero() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         let renderer = try LidRenderer(device: device)

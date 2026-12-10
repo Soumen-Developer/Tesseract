@@ -371,7 +371,8 @@ public enum LidShaders {
         color *= 1.0f - 0.5f * p * line;
         // A soft bright band rolls down the screen.
         float band = fract(uv.y * 0.6f - u.time * 0.35f);
-        color += float3(0.1f, 0.35f, 0.4f) * p * exp(-pow((band - 0.5f) / 0.05f, 2.0f)) * 0.35f;
+        float bandOffset = (band - 0.5f) / 0.05f;
+        color += float3(0.1f, 0.35f, 0.4f) * p * exp(-bandOffset * bandOffset) * 0.35f;
         float flicker = 1.0f - 0.25f * p * lid_noise(float2(u.time * 12.0f, 0.5f));
         return float4(color * flicker * (1.0f - smoothstep(0.7f, 1.0f, p)), 1);
     }
@@ -398,7 +399,9 @@ public enum LidShaders {
         // The hole, and the light it bends: dimmer close to the disc.
         float disc = 0.35f * p * R;
         float d = r - disc;
-        color *= smoothstep(-unit, unit, d) * mix(1.0f, smoothstep(0.0f, 0.25f * R, d), 0.6f * p);
+        // The disc's soft edge comes in with p, so at a tiny p no pixel next to C is dimmed.
+        float hole = mix(1.0f, smoothstep(-unit, unit, d), smoothstep(0.0f, 0.02f, p));
+        color *= hole * mix(1.0f, smoothstep(0.0f, 0.25f * R, d), 0.6f * p);
         // The ring: a bright rim fading out over about 6 px, its colour running round the disc.
         float around = atan2(v.y, v.x);
         float tone = 0.5f + 0.5f * sin(around * 2.0f + 6.0f * p + u.time * 1.5f);
@@ -513,8 +516,10 @@ public enum LidShaders {
         // moving from above the top (p = 0) to below the bottom (p = 1).
         float along = uv.y + 0.35f * (uv.x - 0.5f) * aspect;
         float position = mix(-0.35f, 1.35f, p);
-        float sheen = exp(-pow((along - position) / 0.11f, 2.0f)) * 0.4f
-                    + exp(-pow((along - position + 0.07f) / 0.018f, 2.0f)) * 0.25f;
+        // Squares written out: pow with a negative base is undefined under fast math.
+        float broad = (along - position) / 0.11f;
+        float thin = (along - position + 0.07f) / 0.018f;
+        float sheen = exp(-broad * broad) * 0.4f + exp(-thin * thin) * 0.25f;
         color += float3(0.92f, 0.96f, 1.0f) * sheen * smoothstep(0.0f, 0.15f, p) * (1.0f - 0.5f * p);
         // Frost: a faint static grain in the glass.
         float grain = lid_hash(floor(uv * u.resolution / max(unit, 0.5f))) - 0.5f;
