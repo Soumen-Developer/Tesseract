@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** finish v0.2.0 with lid effects that are smooth in both modes (20 effects in total, including four ports of Mac Duo's Ghost, Roll, Shutter and Flex). That covers four things:
+**Goal:** finish v0.2.0, now also with static picture wallpapers and picture options (Task 6b), with lid effects that are smooth in both modes (20 effects in total, including four ports of Mac Duo's Ghost, Roll, Shutter and Flex). That covers four things:
 - the stutter fix (display-link rendering plus an angle estimate that removes the whole-degree steps);
 - the corrected Duo (zooms out toward the hinge, screen stays in place);
 - 16 effects in total, each working in Wallpaper-only and Whole-desktop modes;
@@ -374,6 +374,71 @@ The owner checked these against Mac Duo's site videos (`https://macduo.dhananjay
 - [ ] **Step 3:** Run a live demo of each of the six in both modes (R3).
 - [ ] **Step 4:** Commit: `feat(render): matrix rain, pixel dissolve, melt, ripple, shatter, curtain`.
 
+### Task 6b: Static pictures as wallpapers, with picture options (owner request, 2026-12-10)
+
+**Files:**
+- Core: `VideoItem.swift` becomes a general library item with `kind: .video | .image`. The type name `VideoItem` stays, with tolerant decoding: an old `library.json` decodes as `.video`.
+- Core: `VideoLibrary.swift` (image import), `Settings.swift` (`PictureOptions`, slideshow).
+- `Sources/Wallpaper/WallpaperWindow.swift` (image content and gentle motion), `WallpaperController.swift`, `SystemWallpaper.swift`.
+- `Sources/TesseractApp/AppState.swift`, `UI/WallpaperPage.swift`, plus a new `UI/PictureOptionsSheet.swift`.
+- Tests: `LibraryTests`, `SettingsTests`, `WallpaperTests`.
+
+**Interfaces:**
+- **Import.** Accept `public.image` files: JPEG, PNG, HEIC, TIFF, WebP and BMP; GIF and APNG use their first frame. Use ImageIO with `kCGImageSourceCreateThumbnailFromImageAlways` and `kCGImageSourceThumbnailMaxPixelSize` set to the largest screen's long side in pixels.
+  - With "Optimize new items" on, store the result as HEIC at quality 0.9, falling back to JPEG if HEIC encoding is unavailable. With it off, copy the original.
+  - Apply the EXIF orientation.
+  - Make a thumbnail the same way videos get one. Its duration is 0.
+  - Errors: `LibraryError.notAnImage(String)`, with the message "“x” isn't a picture Tesseract can open."
+- **`PictureOptions: Codable, Equatable`** is stored per item in `TesseractSettings.pictureOptions: [UUID: PictureOptions]` and decoded tolerantly.
+
+  | Option | Type and values | Default |
+  |---|---|---|
+  | `placement` | `fill`, `fit`, `stretch`, `center`, `tile` | `fill` |
+  | `dim` | 0…0.6 | 0 |
+  | `blur` | 0…30 pt | 0 |
+  | `tint` | `RGBColor?` | nil |
+  | `tintStrength` | 0…0.5 | 0.2 |
+  | `motion` | `off`, `subtle`, `medium` | `off` |
+
+  `fit` and `center` use `backdrop: .black | .blurredFill`, defaulting to `.blurredFill`, which fills the bars with a blurred copy of the picture.
+- **Gentle motion** ("Ken Burns"): a slow zoom and pan done as a Core Animation `CABasicAnimation` on the image layer.
+  - **Subtle:** scale 1.00 → 1.05 with a pan of 2 % over 45 s, autoreversing.
+  - **Medium:** scale 1.00 → 1.10 with a pan of 4 % over 30 s, autoreversing.
+  - The render server runs it on the GPU, with no app timers.
+  - It pauses (layer `speed = 0`) under the same pause rules as videos (covered, asleep, Low Power Mode, battery) and resumes from where it stopped.
+- **Static pictures with motion off cost ~0 % CPU and no animations.** Dim, tint and blur are applied once, when the window is built: a CIFilter render into a cached `CGImage` per screen size. They are not live filters.
+- **Slideshow.** `TesseractSettings.slideshow`:
+  - `items: [UUID]` (an empty list means the whole library);
+  - `shuffle` (default false);
+  - `transition`: `.none | .crossfade` (default `.crossfade`, 0.8 s);
+  - an interval taken from the existing `rotateMinutes`, plus new options 1 and 3 min.
+
+  A picture can be mixed with videos.
+- **Lock-screen match.** For a picture, set the stored picture itself as the system wallpaper. The existing save/restore of the user's original applies.
+- **Lid effects.** For a picture, use `StillFrameSource` with the picture after its options (dim, tint, blur) are applied, so the effect matches what is shown. Placement comes from `LidSourceFitter` (fill and fit, plus center, stretch and tile, added to the fitter).
+- **UI (Wallpaper page).**
+  - "+ Add videos or pictures", using `NSOpenPanel` with `[.movie, .image]`; drag-and-drop accepts both.
+  - A filter segmented control: All / Videos / Pictures.
+  - Picture cards show a small photo badge.
+  - The context menu gets "Picture options…". It opens a glass sheet with a live preview of the current screen's aspect, the six options above, and "Reset to defaults". Changes apply on close, not on every slider tick.
+  - Slideshow controls sit under "Change wallpaper every": the interval, Shuffle, Transition, and "Choose items…", which opens a multi-select of library items.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `testImportPictureMakesItemAndThumbnail` (PNG and HEIC fixtures generated in the test with ImageIO);
+  - `testImportPictureAppliesExifOrientation`;
+  - `testImportRejectsNonImageAsPicture`;
+  - `testOldLibraryJSONDecodesAsVideo`;
+  - `testPictureOptionsDefaultsAndClamp` (dim 0.9 → 0.6, blur 50 → 30, unknown placement → fill);
+  - `testSlideshowShuffleCoversAllItemsBeforeRepeating`;
+  - `testPicturePreparedImageAppliesDimAndTint` (a pixel check);
+  - `testMotionPausesWithPauseRules` (layer speed 0 when paused).
+- [ ] **Step 2:** Run them. They should FAIL.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Full suite, plus a live check with R3:
+  - Import one picture from `/System/Library/Desktop Pictures`, with read-only access to that folder. Set it on all screens, try Subtle motion, and check CPU with `top` (≤ 0.3 % static, ≤ 1 % with motion).
+  - Restore the owner's previous video selection afterwards, and leave exactly one /Applications copy running with `--background`.
+- [ ] **Step 5:** Commit with the message `feat(wallpaper): static pictures with placement, dim, blur, tint, gentle motion and slideshow`.
+
 ### Task 7: UI for 20 effects, plus earlier carry-overs
 
 **Files:** `UI/LidPage.swift`, `UI/OnboardingView.swift` (only if it shows effects), `UI/SettingsWindow.swift` (screenshots), `AppState.swift`, `AppDelegate.swift`, `README.md`, and the test for carry-over C3.
@@ -422,7 +487,7 @@ The owner checked these against Mac Duo's site videos (`https://macduo.dhananjay
   - Every run: velCV < 0.15, stalls ≤ 1 % of frames, mainBlockedPct < 5, gpuMs p95 ≤ 4.
   - Record the table in the report and the README.
   - Then measure idle CPU with lid effects ON and the lid still: ≤ 0.5 % above paused, as before.
-- [ ] **Step 3:** Update the docs and regenerate the screenshots.
+- [ ] **Step 3:** Update the docs (including static pictures and picture options) and regenerate the screenshots (add `picture-options.png`).
 - [ ] **Step 4:** Leave one copy running (/Applications, `--background`, lid effects ON).
 - [ ] **Step 5:** Commit: `docs: v0.2.0 smooth lid effects, 16 effects`.
 

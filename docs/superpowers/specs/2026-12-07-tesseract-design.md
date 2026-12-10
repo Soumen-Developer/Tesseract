@@ -256,3 +256,15 @@ Lid modes: the owner asked for **both** wallpaper-only and full-desktop, chosen 
   - Wallpaper only gets its frames from the playing video (`AVPlayerItemVideoOutput`), attached only during a lid session, so it still needs no permission. With no video, it uses a still of the system wallpaper.
   - Settings hold a single effect choice, shared by both modes. The older per-mode picks are migrated.
 - **Resource promises are unchanged:** nothing polls, ticks or draws when lid effects are off or the lid is at rest.
+
+## Addendum: static pictures (2026-12-10, owner request)
+
+- **Pictures in the library.** The library also takes static pictures (JPEG, PNG, HEIC, TIFF, WebP and more). They work like videos: per-screen assignment, slideshow, lock-screen match and lid effects.
+- **Options for each picture:**
+  - Placement: fill, fit, stretch, centre or tile. Fit and centre bars show black or a blurred fill.
+  - Dim.
+  - Blur.
+  - Tint colour and strength.
+  - Gentle motion (a slow zoom and pan): off, subtle or medium.
+- **Slideshow.** Choose which items, set the interval, shuffle, and a crossfade transition.
+- **Resources.** A static picture costs about 0 % CPU. Dim, blur and tint are baked in once, not applied as live filters. Gentle motion is a GPU-side Core Animation, paused by the normal pause rules.
