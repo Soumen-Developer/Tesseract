@@ -7,8 +7,7 @@
 // none (a negative uniform), falls back to `pow(p, 0.7)` as in Mac Duo; `lid_sample` also handles a pyramid whose level 0 is smaller
 // than the source (Tesseract downscales to at most 1600 px first), blending from the sharp source
 // into level 0; the uniforms are Tesseract's `LidUniforms`. The rest of this file (the vertex
-// stage, the helpers, the transparent fade-in in `lid_fragment` and the Fade, Iris and Tilt
-// effects) is
+// stage, the helpers, the transparent fade-in in `lid_fragment` and every other effect) is
 // Tesseract's own.
 //
 // MIT License
@@ -57,8 +56,11 @@ import Foundation
 ///   surface's canvas before the effect reads it (`LidSourceFitter`).
 /// - Colour math happens on the gamma-encoded values (bgra8Unorm, sRGB layer), as Mac Duo does.
 ///
-/// Effects (index → function): 0 duo (`lid_duo`, the Mac Duo port), 1 fade, 2 iris, 3 tilt;
-/// every other index falls back to fade until its effect is written.
+/// Effects (index → function): 0 duo (`lid_duo`, the Mac Duo port), 1 fade, 2 iris, 3 tilt,
+/// 4 warp, 5 hologram, 6 blinds, 7 event horizon, 8 tesseract fold (its wireframe comes from
+/// `LidTesseract`, `buffer(1)`), 9 glass plane; every other index falls back to fade until its
+/// effect is written. Every effect is the source itself at p = 0 and depends only on p and
+/// `time`.
 public enum LidShaders {
     public static let vertexFunction = "lid_vertex"
     public static let fragmentFunction = "lid_fragment"
@@ -119,6 +121,15 @@ public enum LidShaders {
 
     static inline float lid_luminance(float3 c) {
         return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+    }
+
+    // How much of this output pixel (`grad` wide in picture units) lies inside the picture: 1
+    // inside, 0 outside, a one-pixel ramp across the edge. A pixel whose footprint is entirely
+    // inside is exactly 1, so the border rows of an untouched picture stay untouched.
+    static inline float lid_inside(float2 src, float2 grad) {
+        float2 width = max(grad, float2(1e-6f));
+        float2 edge = clamp(src / width + 0.5f, 0.0f, 1.0f) * clamp((1.0f - src) / width + 0.5f, 0.0f, 1.0f);
+        return edge.x * edge.y;
     }
 
     /// The source position seen at `screenUV` when the panel leans back about the hinge by
@@ -240,11 +251,275 @@ public enum LidShaders {
         // Source texels per output pixel; above 1 the panel is minified.
         float minify = max(grad.x * u.sourceSize.x, grad.y * u.sourceSize.y);
         float sigmaUV = 0.5f * max(0.0f, minify - 1.0f) / max(u.sourceSize.y, 1.0f);
-        float2 feather = max(grad * 0.75f, float2(1e-6f));
-        float2 edge = smoothstep(-feather, feather, src) * (1.0f - smoothstep(1.0f - feather, 1.0f + feather, src));
+        float edge = lid_inside(src, grad);
         if (!valid) return float4(0, 0, 0, 1);
         float3 color = lid_sample(source, pyramid, s, clamp(src, 0.0f, 1.0f), sigmaUV);
-        return float4(color * edge.x * edge.y * (1.0f - 0.3f * p), 1);
+        return float4(color * edge * (1.0f - 0.3f * p), 1);
+    }
+
+    // ------------------------------------------------ Tesseract effects: shared pieces
+
+    // Lengths written "px" in the effects below are reference pixels: pixels of the 1912 px tall
+    // built-in display. The Whole-desktop surface draws at the capture's half resolution, so
+    // scaling by the output height keeps the look the same in both modes.
+    static inline float lid_unit(constant LidUniforms& u) {
+        return max(u.resolution.y, 1.0f) / 1912.0f;
+    }
+
+    // The brand gradient (gamma-encoded): cyan #3EF2FF → violet #9B5CFF.
+    static inline float3 lid_brand(float t) {
+        return mix(float3(0.2431f, 0.9490f, 1.0f), float3(0.6078f, 0.3608f, 1.0f), clamp(t, 0.0f, 1.0f));
+    }
+
+    // `lid_sample`'s blur, worked out once for many reads at the same sigma (`lid_read`).
+    struct LidBlur {
+        float soft;   // 0: the sharp source only; 1: the pyramid only; between: a blend
+        float level;  // the pyramid level read
+    };
+
+    static inline LidBlur lid_blur(texture2d<float> source, texture2d<float> pyramid, float sigmaUV) {
+        LidBlur b = { 0.0f, 0.0f };
+        if (!(sigmaUV > 0.0f)) return b;
+        float sigma = sigmaUV * float(source.get_height());
+        float lod = 0.5f * log2(1.0f + sigma * sigma * 2.4f);
+        float base = max(0.0f, log2(float(source.get_height()) / float(pyramid.get_height())));
+        float top = float(pyramid.get_num_mip_levels() - 1);
+        if (lod >= base) { b.soft = 1.0f; b.level = min(lod - base, top); }
+        else { b.soft = lod / max(base, 1e-4f); }
+        return b;
+    }
+
+    static inline float3 lid_read(texture2d<float> source, texture2d<float> pyramid, sampler s, float2 uv, LidBlur b) {
+        if (b.soft <= 0.0f) return source.sample(s, uv, level(0)).rgb;
+        float3 soft = pyramid.sample(s, uv, level(b.level)).rgb;
+        if (b.soft >= 1.0f) return soft;
+        return mix(source.sample(s, uv, level(0)).rgb, soft, b.soft);
+    }
+
+    // The blur that keeps a minified read from shimmering: `minify` source texels per output
+    // pixel (from the read position's derivatives) above 1 become sigma.
+    static inline float lid_minify_sigma(float2 grad, constant LidUniforms& u) {
+        float minify = max(grad.x * u.sourceSize.x, grad.y * u.sourceSize.y);
+        return 0.5f * max(0.0f, minify - 1.0f) / max(u.sourceSize.y, 1.0f);
+    }
+
+    // ------------------------------------------------------------- Sci-fi effects
+
+    // Warp: a jump to light speed toward the hinge H = (0.5, 1). Each pixel averages 12 reads
+    // along the line to H, over 0.5 p^2 of the distance, so the picture streaks out of the
+    // hinge; the reads are dithered per pixel and lightly blurred, so the streaks are
+    // continuous rather than 12 ghosts. Brightens by 1 + 0.6 p (a soft shoulder keeps whites
+    // from clipping), then goes to black
+    // over p 0.8...1.
+    static float4 lid_warp(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                           sampler s, constant LidUniforms& u, float p) {
+        const float2 hinge = float2(0.5f, 1.0f);
+        float aspect = u.resolution.x / max(u.resolution.y, 1.0f);
+        float2 stepUV = (hinge - uv) * (0.5f * p * p / 11.0f);
+        float spacing = length(float2(stepUV.x * aspect, stepUV.y));
+        // A light blur (about a third of the spacing): enough to soften the reads, little
+        // enough to keep the streaks thin across. A per-pixel offset of up to one step
+        // (interleaved gradient noise, finer than white noise) dithers the gaps between reads,
+        // so they never show as 12 copies.
+        LidBlur blur = lid_blur(source, pyramid, 0.35f * spacing);
+        float2 cell = floor(uv * u.resolution);
+        float jitter = fract(52.9829189f * fract(dot(cell, float2(0.06711056f, 0.00583715f))));
+        // Nearer reads weigh more: the streak is brightest where the pixel's own content is.
+        float3 sum = 0.0f;
+        float total = 0.0f;
+        for (int i = 0; i < 12; i++) {
+            float weight = 1.0f - float(i) / 16.0f;
+            sum += lid_read(source, pyramid, s, uv + stepUV * (float(i) + jitter), blur) * weight;
+            total += weight;
+        }
+        // Brighten by 1 + 0.6 p without clipping: dark and middle tones gain the full factor,
+        // white stays white instead of washing whole windows out.
+        float gain = 1.0f + 0.6f * p;
+        float3 average = sum / total;
+        float3 color = average * gain / (1.0f + (gain - 1.0f) * average);
+        return float4(color * (1.0f - smoothstep(0.8f, 1.0f, p)), 1);
+    }
+
+    // Hologram: an RGB split (red and blue read 8 p px to either side), scan-lines (a 3 px
+    // period, 0.5 p deep), a flicker 1 - 0.25 p noise(time * 12), a few rows that slip sideways
+    // now and then, and a cyan tint mixed in by 0.85 smoothstep(0, 0.6, p); it fades to black
+    // over p 0.7...1.
+    static float4 lid_hologram(float2 uv, texture2d<float> source, sampler s, constant LidUniforms& u, float p) {
+        float unit = lid_unit(u);
+        float2 texel = 1.0f / max(u.resolution, float2(1.0f));
+        // Glitch: rows (about 40 px tall) slip sideways for a few frames at a time.
+        float row = floor(uv.y * 48.0f);
+        float tick = floor(u.time * 14.0f);
+        float glitch = lid_hash(float2(row, tick));
+        float slip = glitch > 0.93f ? (lid_hash(float2(tick, row)) - 0.5f) * 40.0f * unit * p : 0.0f;
+        float split = 8.0f * unit * p;
+        float2 at = uv + float2(slip * texel.x, 0.0f);
+        float r = source.sample(s, at + float2(split * texel.x, 0.0f), level(0)).r;
+        float g = source.sample(s, at, level(0)).g;
+        float b = source.sample(s, at - float2(split * texel.x, 0.0f), level(0)).b;
+        float3 color = float3(r, g, b);
+        // The hologram: the picture's light in cyan, lifted a little so dark parts still glow.
+        float light = lid_luminance(color);
+        float3 holo = float3(0.18f, 0.9f, 1.0f) * (0.1f + 0.95f * light);
+        // Tuned from the spec's 0.6 p: the tint comes in earlier and goes further, so the
+        // picture reads as a hologram by mid-way.
+        color = mix(color, holo, 0.85f * smoothstep(0.0f, 0.6f, p));
+        // Scan-lines in output pixels (at least 2 px apart, so they never alias).
+        float period = max(2.0f, round(3.0f * unit));
+        float y = uv.y * u.resolution.y;
+        float line = 0.5f + 0.5f * cos(2.0f * M_PI_F * y / period);
+        color *= 1.0f - 0.5f * p * line;
+        // A soft bright band rolls down the screen.
+        float band = fract(uv.y * 0.6f - u.time * 0.35f);
+        color += float3(0.1f, 0.35f, 0.4f) * p * exp(-pow((band - 0.5f) / 0.05f, 2.0f)) * 0.35f;
+        float flicker = 1.0f - 0.25f * p * lid_noise(float2(u.time * 12.0f, 0.5f));
+        return float4(color * flicker * (1.0f - smoothstep(0.7f, 1.0f, p)), 1);
+    }
+
+    // Event Horizon: the picture swirls around C = (0.5, 0.6) by 7 p (1 - r/R)^2 radians (R the
+    // farthest corner) and is pulled in (each pixel reads at radius r (1 + 3 p^2)), into a black
+    // disc of radius 0.35 p R ringed by a 6 px cyan-to-violet glow; black at p = 1.
+    static float4 lid_event_horizon(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                                    sampler s, constant LidUniforms& u, float p) {
+        float unit = lid_unit(u);
+        float2 center = float2(0.5f, 0.6f) * u.resolution;
+        float R = length(max(center, u.resolution - center));
+        float2 v = uv * u.resolution - center;
+        float r = length(v);
+        float fall = 1.0f - min(r / R, 1.0f);
+        float angle = 7.0f * p * fall * fall;
+        float c = cos(angle), sn = sin(angle);
+        float2 turned = float2(c * v.x - sn * v.y, sn * v.x + c * v.y);
+        float2 src = (center + turned * (1.0f + 3.0f * p * p)) / u.resolution;
+        // Derivatives before any divergent branch.
+        float2 grad = fwidth(src);
+        float inside = lid_inside(src, grad);
+        float3 color = lid_sample(source, pyramid, s, clamp(src, 0.0f, 1.0f), lid_minify_sigma(grad, u)) * inside;
+        // The hole, and the light it bends: dimmer close to the disc.
+        float disc = 0.35f * p * R;
+        float d = r - disc;
+        color *= smoothstep(-unit, unit, d) * mix(1.0f, smoothstep(0.0f, 0.25f * R, d), 0.6f * p);
+        // The ring: a bright rim fading out over about 6 px, its colour running round the disc.
+        float around = atan2(v.y, v.x);
+        float tone = 0.5f + 0.5f * sin(around * 2.0f + 6.0f * p + u.time * 1.5f);
+        float rim = smoothstep(-1.5f * unit, 0.0f, d) * exp(-max(d, 0.0f) / (6.0f * unit));
+        float halo = smoothstep(-1.5f * unit, 0.0f, d) * exp(-max(d, 0.0f) / (40.0f * unit)) * 0.25f;
+        color += lid_brand(tone) * (rim * 1.3f + halo) * smoothstep(0.0f, 0.08f, p);
+        return float4(color * (1.0f - smoothstep(0.85f, 1.0f, p)), 1);
+    }
+
+    // The Tesseract Fold's wireframe: 32 segments projected on the CPU each frame
+    // (`LidTesseract.buffer`).
+    struct LidFoldSegment {
+        float4 ends;   // a.xy, b.xy in output pixels (top-left origin)
+        float4 tone;   // tone at a, at b (0 cyan ... 1 violet); brightness at a, at b
+    };
+
+    struct LidFold {
+        float4 bounds;  // min x, min y, max x, max y of the glow, in output pixels
+        float4 info;    // x: segment count
+        LidFoldSegment segments[32];
+    };
+
+    // Tesseract Fold: the picture shrinks toward C by 1 - 0.6 p and turns by 20 p degrees over
+    // black, while a wireframe tesseract (turning in the x-w plane by pi/2 p) grows around it
+    // to 0.45 p R, its edges glowing 2 px in the brand gradient; black at p = 1.
+    static float4 lid_tesseract_fold(float2 uv, texture2d<float> source, texture2d<float> pyramid, sampler s,
+                                     constant LidUniforms& u, constant LidFold& fold, float p) {
+        float unit = lid_unit(u);
+        float2 pixel = uv * u.resolution;
+        float2 center = float2(0.5f, 0.6f) * u.resolution;
+        float scale = 1.0f - 0.6f * p;
+        float angle = -20.0f * p * M_PI_F / 180.0f;
+        float c = cos(angle), sn = sin(angle);
+        float2 v = (pixel - center) / scale;
+        float2 src = (center + float2(c * v.x - sn * v.y, sn * v.x + c * v.y)) / u.resolution;
+        float2 grad = fwidth(src);
+        float inside = lid_inside(src, grad);
+        float3 color = lid_sample(source, pyramid, s, clamp(src, 0.0f, 1.0f), lid_minify_sigma(grad, u))
+                     * inside * (1.0f - 0.45f * p);
+        uint count = uint(fold.info.x);
+        if (count > 0 && all(pixel >= fold.bounds.xy) && all(pixel <= fold.bounds.zw)) {
+            float3 glow = 0.0f;
+            float core = 1.0f * unit;     // half of the 2 px line
+            float spread = 5.0f * unit;   // the halo's falloff
+            for (uint i = 0; i < min(count, 32u); i++) {
+                LidFoldSegment segment = fold.segments[i];
+                float2 a = segment.ends.xy, b = segment.ends.zw;
+                float2 ab = b - a;
+                float h = clamp(dot(pixel - a, ab) / max(dot(ab, ab), 1e-4f), 0.0f, 1.0f);
+                float dist = length(pixel - a - ab * h);
+                if (dist > 16.0f * spread) continue;
+                float line = 1.0f - smoothstep(core - 0.5f, core + 0.75f, dist);
+                float halo = exp(-dist / spread) * 0.45f;
+                float3 tint = lid_brand(mix(segment.tone.x, segment.tone.y, h));
+                float bright = mix(segment.tone.z, segment.tone.w, h);
+                // A hot, near-white core in the edge's colour, inside a coloured halo.
+                glow += (mix(tint, float3(1.0f), 0.45f) * line + tint * halo) * bright;
+            }
+            glow *= smoothstep(0.0f, 0.12f, p);
+            color = color * (1.0f - min(lid_luminance(glow), 1.0f) * 0.5f) + glow;
+        }
+        return float4(min(color, 1.0f) * (1.0f - smoothstep(0.88f, 1.0f, p)), 1);
+    }
+
+    // -------------------------------------------------------- Classic effects (more)
+
+    // Blinds: 12 horizontal slats. Slat i (from the bottom) closes from p = 0.04 i, its own
+    // progress q = clamp((p - 0.04 i) / 0.56, 0, 1): its content squeezes toward the slat's
+    // centre line by 1 - q and darkens by 1 - 0.5 q, lit like a turning slat (lighter on top);
+    // the gaps are black.
+    static float4 lid_blinds(float2 uv, texture2d<float> source, sampler s, constant LidUniforms& u, float p) {
+        const float slats = 12.0f;
+        float fromBottom = (1.0f - uv.y) * slats;
+        float i = min(floor(fromBottom), slats - 1.0f);
+        float q = clamp((p - 0.04f * i) / (1.0f - 0.44f), 0.0f, 1.0f);
+        float open = 1.0f - q;
+        // Position in the slat: -1 at its top edge, 1 at its bottom edge.
+        float local = (0.5f - (fromBottom - i)) * 2.0f;
+        // How much of this pixel the slat covers: a one-pixel ramp at its edges, and a slat
+        // thinner than a pixel fades with its height. The ramp grows in over the first moments
+        // of the slat's closing: slat borders fall between pixels, and an open slat must cover
+        // its border pixels fully (its neighbour continues the picture there).
+        float pixelInSlat = 2.0f * slats / max(u.resolution.y, 1.0f);
+        float ramp = max(pixelInSlat * min(1.0f, q * 30.0f), 1e-6f);
+        float cover = clamp((open - abs(local)) / ramp + 0.5f * ramp / pixelInSlat, 0.0f, 1.0f)
+                    * min(1.0f, 2.0f * open / pixelInSlat);
+        if (cover <= 0.0f) return float4(0, 0, 0, 1);
+        float squeezed = clamp(local / max(open, 1e-4f), -1.0f, 1.0f);
+        float centreY = 1.0f - (i + 0.5f) / slats;
+        float2 src = float2(uv.x, centreY + squeezed * 0.5f / slats);
+        float3 color = source.sample(s, src, level(0)).rgb;
+        // Turning: the slat's upper half catches the light, the lower half falls into shade.
+        float turn = 1.0f - 0.18f * q * squeezed;
+        return float4(color * (1.0f - 0.5f * q) * turn * cover, 1);
+    }
+
+    // Glass Plane: the picture stays put under a pane of frosted glass that blurs it (sigma
+    // 16 p px), darkens it by 0.6 p and vignettes its edges by 0.4 p, while a soft diagonal
+    // highlight slides from the top to the bottom; at p = 1 a dark frosted pane, not black.
+    static float4 lid_glass_plane(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                                  sampler s, constant LidUniforms& u, float p) {
+        float unit = lid_unit(u);
+        float sigmaUV = 16.0f * p / 1912.0f;
+        float3 color = lid_sample(source, pyramid, s, uv, sigmaUV);
+        color *= 1.0f - 0.6f * p;
+        // Vignette: the pane darkens toward its edges (0 in the middle, 1 at the corners).
+        float aspect = u.resolution.x / max(u.resolution.y, 1.0f);
+        float2 off = (uv - 0.5f) * float2(aspect, 1.0f);
+        float edge = smoothstep(0.35f, 1.0f, length(off) / length(float2(0.5f * aspect, 0.5f)));
+        color *= 1.0f - 0.4f * p * edge;
+        // The highlight: a soft band across the pane at 30 degrees from horizontal, its centre
+        // moving from above the top (p = 0) to below the bottom (p = 1).
+        float along = uv.y + 0.35f * (uv.x - 0.5f) * aspect;
+        float position = mix(-0.35f, 1.35f, p);
+        float sheen = exp(-pow((along - position) / 0.11f, 2.0f)) * 0.4f
+                    + exp(-pow((along - position + 0.07f) / 0.018f, 2.0f)) * 0.25f;
+        color += float3(0.92f, 0.96f, 1.0f) * sheen * smoothstep(0.0f, 0.15f, p) * (1.0f - 0.5f * p);
+        // Frost: a faint static grain in the glass.
+        float grain = lid_hash(floor(uv * u.resolution / max(unit, 0.5f))) - 0.5f;
+        color += grain * 0.035f * p;
+        return float4(clamp(color, 0.0f, 1.0f), 1);
     }
 
     // ------------------------------------------------------------- Source fitting
@@ -275,7 +550,8 @@ public enum LidShaders {
     fragment float4 lid_fragment(LidVertexOut in [[stage_in]],
                                  texture2d<float> source [[texture(0)]],
                                  texture2d<float> pyramid [[texture(1)]],
-                                 constant LidUniforms& u [[buffer(0)]]) {
+                                 constant LidUniforms& u [[buffer(0)]],
+                                 constant LidFold& fold [[buffer(1)]]) {
         constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
         float p = clamp(u.progress, 0.0f, 1.0f);
         float2 uv = in.uv;
@@ -285,6 +561,12 @@ public enum LidShaders {
             case 0: effect = lid_duo(uv, source, pyramid, s, u, p); break;
             case 2: effect = lid_iris(uv, source, s, u, p); break;
             case 3: effect = lid_tilt(uv, source, pyramid, s, u, p); break;
+            case 4: effect = lid_warp(uv, source, pyramid, s, u, p); break;
+            case 5: effect = lid_hologram(uv, source, s, u, p); break;
+            case 6: effect = lid_blinds(uv, source, s, u, p); break;
+            case 7: effect = lid_event_horizon(uv, source, pyramid, s, u, p); break;
+            case 8: effect = lid_tesseract_fold(uv, source, pyramid, s, u, fold, p); break;
+            case 9: effect = lid_glass_plane(uv, source, pyramid, s, u, p); break;
             default: effect = lid_fade(uv, source, s, p); break;
         }
         // Fade in over 5 % of progress from where the session's first frame was drawn (0 unless

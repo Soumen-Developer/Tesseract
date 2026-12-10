@@ -2,6 +2,7 @@ import CoreVideo
 import Foundation
 import Metal
 import os
+import QuartzCore
 import TesseractCore
 
 /// The uniforms as the shader sees them. Layout matches `LidUniforms` in `LidShaders.source`
@@ -67,7 +68,9 @@ public enum LidRenderError: Error, CustomStringConvertible {
 public final class LidRenderer: @unchecked Sendable {
     public static let pixelFormat: MTLPixelFormat = .bgra8Unorm
     /// The effects with their own shader; the rest fall back to fade.
-    public static let implementedEffects: Set<LidEffect> = [.duo, .fade, .iris, .tilt]
+    public static let implementedEffects: Set<LidEffect> = [
+        .duo, .fade, .iris, .tilt, .warp, .hologram, .blinds, .eventHorizon, .tesseractFold, .glassPlane,
+    ]
     /// The pyramid's level 0 is at most this many pixels on its long side.
     public static let maxPyramidDimension = 1600
     /// Pyramid levels, as in Mac Duo (1600 px down to about 6 px).
@@ -88,6 +91,11 @@ public final class LidRenderer: @unchecked Sendable {
     private var pipelines: [PipelineKey: MTLRenderPipelineState] = [:]
     private var downsample: MTLComputePipelineState?
     private var fitPipelines: [UInt: MTLRenderPipelineState] = [:]
+    /// When a fit pipeline last failed to build, by pixel format (so a failure isn't retried
+    /// every frame).
+    private var fitFailures: [UInt: CFTimeInterval] = [:]
+    /// Tests: behave as if the fit pipeline couldn't be built.
+    var fitPipelineUnavailableForTesting = false
     private var warmUpTask: Task<Void, Never>?
     private var loggedFallbacks: Set<LidEffect> = []
 
@@ -109,7 +117,7 @@ public final class LidRenderer: @unchecked Sendable {
     public static func usesPyramid(_ effect: LidEffect, blur: Float) -> Bool {
         switch shaderEffect(for: effect) {
         case .duo: return blur > 0
-        case .tilt: return true
+        case .tilt, .warp, .eventHorizon, .tesseractFold, .glassPlane: return true
         default: return false
         }
     }
@@ -121,23 +129,37 @@ public final class LidRenderer: @unchecked Sendable {
     /// How many pyramid levels this frame can sample (0: none, draw from the source alone).
     /// Duo samples up to the LOD of its largest sigma (at the top of the picture), so only the
     /// levels up to that LOD (plus one, for trilinear filtering) are built; with no defocus it
-    /// needs none. Tilt's sigma depends on the per-pixel minification, so it gets every level.
+    /// needs none. Warp and Glass Plane work out their largest sigma the same way. Tilt's,
+    /// Event Horizon's and Tesseract Fold's sigma depends on the per-pixel minification, so they
+    /// get every level.
     public static func pyramidLevelsNeeded(_ effect: LidEffect, uniforms: LidUniforms, sourceWidth: Int,
                                            sourceHeight: Int) -> Int {
         let p = uniforms.progress
         guard p > 0, p < 1, usesPyramid(effect, blur: uniforms.blur) else { return 0 }
-        switch shaderEffect(for: effect) {
-        case .duo:
-            // As `lid_duo`: sigmaUV = softness · 0.052 · focus · spread, spread ≤ 1.
-            let focus = uniforms.defocus >= 0 ? min(uniforms.defocus, 1) : pow(p, 0.7)
-            let sigma = min(max(uniforms.blur, 0), 1) * 0.052 * focus * Float(sourceHeight)
+        // As `lid_sample`: the LOD over the source; the pyramid's level 0 may sit `base` levels
+        // below it. Levels up to that LOD, plus one for trilinear filtering.
+        func levels(sigmaUV: Float) -> Int {
+            let sigma = sigmaUV * Float(sourceHeight)
             guard sigma >= minimumPyramidSigma else { return 0 }
-            // As `lid_sample`: the LOD over the source; the pyramid's level 0 may sit `base`
-            // levels below it.
             let lod = 0.5 * log2(1 + sigma * sigma * 2.4)
             let longSide = Float(max(sourceWidth, sourceHeight, 1))
             let base = max(0, log2(longSide / min(longSide, Float(maxPyramidDimension))))
             return min(pyramidLevels, max(1, Int((lod - base).rounded(.up)) + 1))
+        }
+        switch shaderEffect(for: effect) {
+        case .duo:
+            // As `lid_duo`: sigmaUV = softness · 0.052 · focus · spread, spread ≤ 1.
+            let focus = uniforms.defocus >= 0 ? min(uniforms.defocus, 1) : pow(p, 0.7)
+            return levels(sigmaUV: min(max(uniforms.blur, 0), 1) * 0.052 * focus)
+        case .warp:
+            // As `lid_warp`: 0.35 of the spacing of 12 reads over 0.5 p² of the way to the
+            // hinge, longest from a top corner.
+            let aspect = uniforms.resolution.x / max(uniforms.resolution.y, 1)
+            let farthest = (0.25 * aspect * aspect + 1).squareRoot()
+            return levels(sigmaUV: 0.35 * farthest * 0.5 * p * p / 11)
+        case .glassPlane:
+            // As `lid_glass_plane`: sigma 16 p reference pixels.
+            return levels(sigmaUV: 16 * p / 1912)
         default:
             return pyramidLevels
         }
@@ -175,6 +197,18 @@ public final class LidRenderer: @unchecked Sendable {
                 }
                 let kernel = try await device.makeComputePipelineState(function: function)
                 self?.install(library: library, pipelines: built, downsample: kernel)
+                // The source fitter's pipeline, so a turned video's first frame doesn't compile it
+                // on the clock thread. Not fatal: `fitPipelineState` retries lazily, and the
+                // fitter falls back to the unturned picture.
+                if let fit = library.makeFunction(name: LidShaders.fitFunction) {
+                    do {
+                        let pipeline = try await device.makeRenderPipelineState(
+                            descriptor: Self.pipelineDescriptor(library, fragment: fit, format: Self.pixelFormat))
+                        self?.installFit(pipeline, format: Self.pixelFormat)
+                    } catch {
+                        Self.log.error("lid fit pipeline warm-up failed: \(String(describing: error), privacy: .public)")
+                    }
+                }
             } catch {
                 Self.log.error("lid shader warm-up failed: \(String(describing: error), privacy: .public)")
             }
@@ -262,6 +296,19 @@ public final class LidRenderer: @unchecked Sendable {
         lock.unlock()
     }
 
+    private func installFit(_ pipeline: MTLRenderPipelineState, format: MTLPixelFormat) {
+        lock.lock()
+        if fitPipelines[format.rawValue] == nil { fitPipelines[format.rawValue] = pipeline }
+        lock.unlock()
+    }
+
+    /// Whether the source fitter's pipeline for `pixelFormat` is built (tests).
+    func hasFitPipeline(pixelFormat: MTLPixelFormat) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return fitPipelines[pixelFormat.rawValue] != nil
+    }
+
     private func finishWarmUp() {
         lock.lock()
         warmUpTask = nil
@@ -292,19 +339,36 @@ public final class LidRenderer: @unchecked Sendable {
     }
 
     /// The pipeline that turns and scales a source picture into a canvas of `pixelFormat`
-    /// (`LidShaders.fitFunction`), built on first use (only turned or non-square-pixel sources
-    /// need it). Nil until the library is compiled.
+    /// (`LidShaders.fitFunction`): built by the warm-up for `pixelFormat`, otherwise on first use
+    /// (only turned or non-square-pixel sources need it). Nil until the library is compiled, or
+    /// when the build failed (then it is retried at most once a second, and the fitter draws the
+    /// picture unturned meanwhile).
     func fitPipelineState(pixelFormat: MTLPixelFormat) -> MTLRenderPipelineState? {
         lock.lock()
+        if fitPipelineUnavailableForTesting {
+            lock.unlock()
+            return nil
+        }
         if let pipeline = fitPipelines[pixelFormat.rawValue] {
             lock.unlock()
             return pipeline
         }
+        if let failed = fitFailures[pixelFormat.rawValue], CACurrentMediaTime() - failed < 1 {
+            lock.unlock()
+            return nil
+        }
         let library = self.library
         lock.unlock()
-        guard let library, let function = library.makeFunction(name: LidShaders.fitFunction),
+        guard let library else { return nil }
+        guard let function = library.makeFunction(name: LidShaders.fitFunction),
               let pipeline = try? device.makeRenderPipelineState(
                 descriptor: Self.pipelineDescriptor(library, fragment: function, format: pixelFormat)) else {
+            lock.lock()
+            if fitFailures[pixelFormat.rawValue] == nil {
+                Self.log.error("lid fit pipeline failed to build; drawing turned sources unturned")
+            }
+            fitFailures[pixelFormat.rawValue] = CACurrentMediaTime()
+            lock.unlock()
             return nil
         }
         lock.lock()
@@ -314,6 +378,8 @@ public final class LidRenderer: @unchecked Sendable {
     }
 
     // MARK: - Drawing
+
+    private static let emptyFold = [SIMD4<Float>](repeating: .zero, count: LidTesseract.bufferLength / 16)
 
     /// Encodes one frame of `effect` from `source` into `target` (a full overwrite). Builds the
     /// blur pyramid first when the effect reads it and the source changed (or it has none yet).
@@ -347,6 +413,13 @@ public final class LidRenderer: @unchecked Sendable {
         encoder.setFragmentTexture(source, index: 0)
         encoder.setFragmentTexture(pyramid, index: 1)
         encoder.setFragmentBytes(&shaderUniforms, length: MemoryLayout<LidUniforms>.stride, index: 0)
+        // Tesseract Fold's wireframe, projected here once per frame (empty for other effects,
+        // which never read it; the buffer is bound for every pipeline since they share a
+        // signature).
+        let fold = Self.shaderEffect(for: effect) == .tesseractFold
+            ? LidTesseract.buffer(progress: uniforms.progress, time: uniforms.time, resolution: uniforms.resolution)
+            : Self.emptyFold
+        fold.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         return true
@@ -355,8 +428,8 @@ public final class LidRenderer: @unchecked Sendable {
     /// Renders one frame offscreen and waits for it (tests, `--render-lid-frames`). The result is
     /// CPU-readable. `blur` uses `blurSoftness`; `defocus` nil means the shader's `pow(p, 0.7)`.
     public func renderOffscreen(source: MTLTexture, effect: LidEffect, progress: Double, blur: Bool,
-                                defocus: Double? = nil, time: Float = 0, width: Int, height: Int,
-                                pixelFormat: MTLPixelFormat = LidRenderer.pixelFormat,
+                                defocus: Double? = nil, time: Float = 0, fadeStart: Float = 0, width: Int,
+                                height: Int, pixelFormat: MTLPixelFormat = LidRenderer.pixelFormat,
                                 scratch: LidRenderScratch? = nil) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat, width: width,
                                                                   height: height, mipmapped: false)
@@ -367,7 +440,8 @@ public final class LidRenderer: @unchecked Sendable {
         let uniforms = LidUniforms(progress: Float(min(max(progress, 0), 1)), blur: blur ? Self.blurSoftness : 0,
                                    time: time, defocus: defocus.map { Float(min(max($0, 0), 1)) } ?? -1,
                                    resolution: SIMD2(Float(width), Float(height)),
-                                   sourceSize: SIMD2(Float(source.width), Float(source.height)))
+                                   sourceSize: SIMD2(Float(source.width), Float(source.height)),
+                                   fadeStart: fadeStart)
         guard encode(into: commandBuffer, source: source, sourceChanged: true, target: target, effect: effect,
                      uniforms: uniforms, scratch: scratch ?? LidRenderScratch()) else { throw LidRenderError.encode }
         if target.storageMode == .managed, let blit = commandBuffer.makeBlitCommandEncoder() {
@@ -392,22 +466,27 @@ public final class LidRenderer: @unchecked Sendable {
         try reflectedUniformBinding()?.bufferDataSize ?? 0
     }
 
+    /// The size of the fragment stage's `LidFold` (buffer 1), as the compiler laid it out.
+    func reflectedFoldSize() throws -> Int {
+        try reflectedUniformBinding(index: 1, effect: .tesseractFold)?.bufferDataSize ?? 0
+    }
+
     private func reflectedUniformType() throws -> MTLStructType? {
         try reflectedUniformBinding()?.bufferStructType
     }
 
-    private func reflectedUniformBinding() throws -> MTLBufferBinding? {
+    private func reflectedUniformBinding(index: Int = 0, effect: LidEffect = .duo) throws -> MTLBufferBinding? {
         try prepareNow()
         lock.lock()
         let library = self.library
         lock.unlock()
         guard let library else { return nil }
-        let function = try library.makeFunction(name: LidShaders.fragmentFunction, constantValues: Self.constants(.duo))
+        let function = try library.makeFunction(name: LidShaders.fragmentFunction, constantValues: Self.constants(effect))
         var reflection: MTLRenderPipelineReflection?
         _ = try device.makeRenderPipelineState(
             descriptor: Self.pipelineDescriptor(library, fragment: function, format: Self.pixelFormat),
             options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
-        return reflection?.fragmentBindings.compactMap { $0 as? MTLBufferBinding }.first { $0.index == 0 }
+        return reflection?.fragmentBindings.compactMap { $0 as? MTLBufferBinding }.first { $0.index == index }
     }
 }
 

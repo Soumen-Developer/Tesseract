@@ -1,4 +1,5 @@
 import Metal
+import simd
 import XCTest
 @testable import LidRender
 import TesseractCore
@@ -30,7 +31,14 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(members["sourceSize"], 24)
         XCTAssertEqual(members["fadeStart"], 32)
         XCTAssertEqual(try renderer.reflectedUniformSize(), MemoryLayout<LidUniforms>.stride)
+        // Tesseract Fold's wireframe buffer: two float4 headers and 32 segments of two float4.
+        XCTAssertEqual(try renderer.reflectedFoldSize(), LidTesseract.bufferLength)
+        XCTAssertEqual(LidTesseract.bufferLength, 1056)
     }
+
+    /// The effects with their own shader so far.
+    static let writtenEffects: [LidEffect] = [.duo, .fade, .iris, .tilt, .warp, .hologram, .blinds, .eventHorizon,
+                                              .tesseractFold, .glassPlane]
 
     func testAllPipelinesBuild() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
@@ -38,7 +46,7 @@ final class LidRendererTests: XCTestCase {
         XCTAssertFalse(renderer.isPrepared)
         try renderer.prepareNow()
         XCTAssertTrue(renderer.isPrepared)
-        for effect in [LidEffect.duo, .fade, .iris, .tilt] {
+        for effect in Self.writtenEffects {
             XCTAssertTrue(LidRenderer.implementedEffects.contains(effect), "\(effect.name)")
             XCTAssertEqual(LidRenderer.shaderEffect(for: effect), effect)
         }
@@ -137,13 +145,155 @@ final class LidRendererTests: XCTestCase {
         let size = 32
         let pixels = [UInt8](repeating: 200, count: size * size * 4)
         let source = try makeTexture(device, .bgra8Unorm, size, size, bytes: pixels, bytesPerPixel: 4)
-        for effect in LidRenderer.implementedEffects where effect != .tilt {
+        // Glass Plane ends on a dark frosted pane instead (below); Tilt on its leaned-back panel.
+        for effect in LidRenderer.implementedEffects where effect != .tilt && effect != .glassPlane {
             let output = try renderer.renderOffscreen(source: source, effect: effect, progress: 1, blur: true,
                                                       width: size, height: size)
             let result = readBytes(output, bytesPerPixel: 4)
             let brightest = stride(from: 0, to: result.count, by: 4).map { max(result[$0], result[$0 + 1], result[$0 + 2]) }.max() ?? 255
             XCTAssertEqual(brightest, 0, "\(effect.name) is black at p = 1")
         }
+        let glass = readBytes(try renderer.renderOffscreen(source: source, effect: .glassPlane, progress: 1, blur: true,
+                                                           width: size, height: size), bytesPerPixel: 4)
+        let centre = (size / 2 * size + size / 2) * 4
+        XCTAssertGreaterThan(glass[centre + 1], 40, "glass plane at p = 1 is a dark pane, not black")
+        XCTAssertLessThan(glass[centre + 1], 120, "and darker than the picture (200)")
+    }
+
+    /// A structured 2940×1912-like picture at a small size: gradients both ways, a checker and a
+    /// bright square, so any change in geometry or colour shows.
+    private func structuredSource(_ device: MTLDevice, width: Int, height: Int) throws -> MTLTexture {
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                let checker = ((x / 8) + (y / 8)) % 2 == 0
+                pixels[i] = UInt8(x * 255 / max(width - 1, 1))                    // B
+                pixels[i + 1] = UInt8(y * 255 / max(height - 1, 1))               // G
+                pixels[i + 2] = checker ? 220 : 40                                  // R
+                if abs(x - width / 2) < width / 8, abs(y - height / 2) < height / 8 {
+                    pixels[i] = 250; pixels[i + 1] = 250; pixels[i + 2] = 250
+                }
+            }
+        }
+        return try makeTexture(device, .bgra8Unorm, width, height, bytes: pixels, bytesPerPixel: 4)
+    }
+
+    func testEveryEffectIsIdentityAtZero() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let width = 96, height = 64
+        let source = try structuredSource(device, width: width, height: height)
+        let expected = readBytes(source, bytesPerPixel: 4)
+        // At p = 0 the output is transparent (the fade-in), so look at the effect itself just past
+        // 0 with the fade-in moved out of the way (fadeStart −1: fully opaque): it must be the
+        // source, pixel for pixel (within rounding).
+        for effect in Self.writtenEffects {
+            for blur in [false, true] {
+                for time: Float in [0, 7.3] {
+                    let output = try renderer.renderOffscreen(source: source, effect: effect, progress: 1e-6,
+                                                              blur: blur, time: time, fadeStart: -1,
+                                                              width: width, height: height)
+                    let result = readBytes(output, bytesPerPixel: 4)
+                    var worst = 0
+                    for i in 0..<result.count { worst = max(worst, abs(Int(result[i]) - Int(expected[i]))) }
+                    XCTAssertLessThanOrEqual(worst, 2, "\(effect.name) blur=\(blur) t=\(time) is the source at p → 0")
+                }
+            }
+        }
+    }
+
+    func testEffectsChangeOutputAtHalf() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let width = 96, height = 64
+        let source = try structuredSource(device, width: width, height: height)
+        let expected = readBytes(source, bytesPerPixel: 4)
+        for effect in Self.writtenEffects {
+            let output = try renderer.renderOffscreen(source: source, effect: effect, progress: 0.5, blur: true,
+                                                      time: 1, width: width, height: height)
+            let result = readBytes(output, bytesPerPixel: 4)
+            var changed = 0
+            for pixel in 0..<(width * height) {
+                let i = pixel * 4
+                let difference = (0..<3).map { abs(Int(result[i + $0]) - Int(expected[i + $0])) }.max() ?? 0
+                if difference > 8 { changed += 1 }
+            }
+            XCTAssertGreaterThan(Double(changed) / Double(width * height), 0.02,
+                                 "\(effect.name) at p = 0.5 changes more than 2 % of the pixels")
+        }
+    }
+
+    func testEffectsDependOnlyOnProgressAndTime() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let source = try structuredSource(device, width: 96, height: 64)
+        for effect in Self.writtenEffects {
+            func render() throws -> [UInt8] {
+                readBytes(try renderer.renderOffscreen(source: source, effect: effect, progress: 0.6, blur: true,
+                                                       time: 2.5, width: 96, height: 64), bytesPerPixel: 4)
+            }
+            XCTAssertEqual(try render(), try render(), "\(effect.name) draws the same frame for the same p and time")
+        }
+    }
+
+    func testHologramFlickersWithTime() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let source = try structuredSource(device, width: 96, height: 64)
+        let frames = try (0..<6).map { n in
+            readBytes(try renderer.renderOffscreen(source: source, effect: .hologram, progress: 0.5, blur: false,
+                                                   time: Float(n) * 0.37, width: 96, height: 64), bytesPerPixel: 4)
+        }
+        XCTAssertGreaterThan(Set(frames).count, 1, "the hologram is animated by time")
+    }
+
+    func testTesseractWireframeIsAHypercubeAroundTheIrisCentre() {
+        XCTAssertEqual(LidTesseract.vertices.count, 16)
+        XCTAssertEqual(LidTesseract.edges.count, 32)
+        for (a, b) in LidTesseract.edges {
+            let difference = LidTesseract.vertices[a] - LidTesseract.vertices[b]
+            XCTAssertEqual(difference.indices.filter { difference[$0] != 0 }.count, 1, "an edge changes one axis")
+        }
+        let resolution = SIMD2<Float>(2940, 1912)
+        XCTAssertTrue(LidTesseract.segments(progress: 0, time: 0, resolution: resolution).isEmpty)
+        XCTAssertEqual(LidTesseract.buffer(progress: 0, time: 0, resolution: resolution)[1].x, 0, "no segments at p = 0")
+        let centre = SIMD2<Float>(0.5, 0.6) * resolution
+        let r = LidTesseract.farthestCorner(resolution: resolution)
+        func extent(_ p: Float) -> Float {
+            LidTesseract.segments(progress: p, time: 0, resolution: resolution)
+                .flatMap { [$0.a, $0.b] }.map { simd_length($0 - centre) }.max() ?? 0
+        }
+        XCTAssertLessThan(extent(0.1), extent(0.5), "the figure grows with p")
+        XCTAssertLessThan(extent(0.5), extent(1))
+        XCTAssertLessThan(extent(1), 0.45 * r * 1.05, "and spans about 0.45 R at p = 1")
+        XCTAssertGreaterThan(extent(1), 0.45 * r * 0.5)
+        let segments = LidTesseract.segments(progress: 0.7, time: 1, resolution: resolution)
+        XCTAssertEqual(segments.count, 32)
+        for segment in segments {
+            XCTAssertTrue((0...1).contains(segment.toneA) && (0...1).contains(segment.toneB))
+            XCTAssertTrue((0...1).contains(segment.brightnessA) && (0...1).contains(segment.brightnessB))
+        }
+        let words = LidTesseract.buffer(progress: 0.7, time: 1, resolution: resolution)
+        XCTAssertEqual(words.count * 16, LidTesseract.bufferLength)
+        XCTAssertEqual(words[1].x, 32)
+        for segment in segments {
+            for end in [segment.a, segment.b] {
+                XCTAssertTrue(end.x >= words[0].x && end.y >= words[0].y && end.x <= words[0].z && end.y <= words[0].w,
+                              "every end lies inside the glow's bounds")
+            }
+        }
+        // The fold turns: the figure's shape (its ends relative to the centre, divided by its
+        // size p) changes with p, not just its size.
+        func shape(_ p: Float) -> [SIMD2<Float>] {
+            LidTesseract.segments(progress: p, time: 0, resolution: resolution).map { ($0.a - centre) / p }
+        }
+        let moved = zip(shape(0.3), shape(0.6)).map { simd_length($0 - $1) }.max() ?? 0
+        XCTAssertGreaterThan(moved, 0.05 * r, "the x–w turn reshapes the wireframe")
     }
 
     func testPyramidHalvesLargeSourcesBeforeLevelZero() throws {

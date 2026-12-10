@@ -216,19 +216,35 @@ public final class VideoFrameSource: WallpaperLidSource, @unchecked Sendable {
         defer { lock.unlock() }
         let ahead = min(max(t - CACurrentMediaTime(), 0), 0.1)
         lead += 0.1 * (ahead - lead)
-        guard let output else { return last }
+        guard let output else { return currentLast() }
         let itemTime = output.itemTime(forHostTime: t)
         // Before the first frame, ask even without a "new" one: a paused player has a current
         // picture but reports nothing new.
         guard output.hasNewPixelBuffer(forItemTime: itemTime) || last == nil,
               let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil),
-              let made = Self.texture(from: buffer, cache: cache) else { return last }
+              let made = Self.texture(from: buffer, cache: cache) else { return currentLast() }
         counter += 1
         var geometry = transform
         geometry.pixelAspect = Self.pixelAspect(of: buffer)
         last = LidSourceFrame(texture: made.texture, keepAlive: made.holder, identity: counter, gravity: gravity,
                               geometry: geometry)
         return last
+    }
+
+    /// The last frame with the display transform as it is now (its own buffer's pixel aspect kept).
+    /// A paused video gets no new buffers, so a transform loaded after its first frame would
+    /// otherwise never reach the picture. A changed geometry is a new identity, so the surface
+    /// fits the picture again and rebuilds its pyramid. Call with the lock held.
+    private func currentLast() -> LidSourceFrame? {
+        guard var frame = last else { return nil }
+        var geometry = transform
+        geometry.pixelAspect = frame.geometry.pixelAspect
+        guard geometry != frame.geometry else { return frame }
+        counter += 1
+        frame.geometry = geometry
+        frame.identity = counter
+        last = frame
+        return frame
     }
 
     /// The buffer's pixel aspect ratio (width / height of one pixel), 1 without the attachment.

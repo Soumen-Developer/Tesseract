@@ -625,6 +625,52 @@ final class LidSurfaceTests: XCTestCase {
         XCTAssertEqual(pixel(0, 2), [255, 0, 0, 255], "its bottom (blue) is on the left")
     }
 
+    func testWarmUpBuildsTheFitPipeline() async throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        XCTAssertFalse(renderer.hasFitPipeline(pixelFormat: LidRenderer.pixelFormat))
+        renderer.warmUp()
+        try await renderer.prepare()
+        XCTAssertTrue(renderer.hasFitPipeline(pixelFormat: LidRenderer.pixelFormat),
+                      "a turned video's first frame finds the fit pipeline ready")
+    }
+
+    func testTurnedSourceWithoutAFitPipelineIsDrawnUnturned() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        renderer.fitPipelineUnavailableForTesting = true
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 4, height: 8,
+                                                                  mipmapped: false)
+        descriptor.storageMode = .shared
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let frame = LidSourceFrame(texture: texture, keepAlive: texture, identity: 1, gravity: .aspectFill,
+                                   geometry: LidSourceGeometry(a: 0, b: 1, c: -1, d: 0))
+        let fitter = LidSourceFitter()
+        // Unturned, 4 × 8 filling a 4 × 8 surface: the picture itself, never nil.
+        var commandBuffer = try XCTUnwrap(renderer.queue.makeCommandBuffer())
+        let same = fitter.texture(for: frame, targetWidth: 4, targetHeight: 8, commandBuffer: commandBuffer,
+                                  renderer: renderer)
+        XCTAssertTrue(same === texture, "drawn as stored rather than not at all")
+        // On a wide surface: the stored picture cropped (aspect fill), as if it weren't turned.
+        commandBuffer = try XCTUnwrap(renderer.queue.makeCommandBuffer())
+        let cropped = try XCTUnwrap(fitter.texture(for: frame, targetWidth: 16, targetHeight: 8,
+                                                   commandBuffer: commandBuffer, renderer: renderer))
+        XCTAssertEqual(cropped.width, 4)
+        XCTAssertEqual(cropped.height, 2)
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        // Once the pipeline is back, the next frame is turned.
+        renderer.fitPipelineUnavailableForTesting = false
+        commandBuffer = try XCTUnwrap(renderer.queue.makeCommandBuffer())
+        let turned = try XCTUnwrap(fitter.texture(for: frame, targetWidth: 16, targetHeight: 8,
+                                                  commandBuffer: commandBuffer, renderer: renderer))
+        XCTAssertEqual(turned.width, 8)
+        XCTAssertEqual(turned.height, 4)
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+    }
+
     private func makeCache(_ device: MTLDevice) throws -> CVMetalTextureCache {
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)

@@ -114,10 +114,17 @@ final class LidSourceFitter {
     /// The texture to draw for `frame` on a `targetWidth` × `targetHeight` surface: the frame's
     /// own texture, or the canvas (its copy or render pass encoded into `commandBuffer` when the
     /// picture is new). Nil if the canvas couldn't be made or the work couldn't be encoded.
+    /// A turned picture whose fit pipeline can't be built (`LidRenderer.fitPipelineState`) is
+    /// drawn as stored, unturned, rather than not at all.
     func texture(for frame: LidSourceFrame, targetWidth: Int, targetHeight: Int,
                  commandBuffer: MTLCommandBuffer, renderer: LidRenderer) -> MTLTexture? {
         let source = frame.texture
-        let geometry = frame.geometry
+        var geometry = frame.geometry
+        var fitPipeline: MTLRenderPipelineState?
+        if !geometry.isIdentity {
+            fitPipeline = renderer.fitPipelineState(pixelFormat: source.pixelFormat)
+            if fitPipeline == nil { geometry = .identity }
+        }
         let turned = !geometry.isIdentity
         let shown = Self.displaySize(width: source.width, height: source.height, geometry: geometry)
         let plan = Self.plan(sourceWidth: shown.width, sourceHeight: shown.height, targetWidth: targetWidth,
@@ -133,8 +140,7 @@ final class LidSourceFitter {
         fitted = nil
         guard let target = canvasTexture(width: canvasWidth, height: canvasHeight, format: source.pixelFormat,
                                          clear: !turned, commandBuffer: commandBuffer) else { return nil }
-        if turned {
-            guard let pipeline = renderer.fitPipelineState(pixelFormat: target.pixelFormat) else { return nil }
+        if turned, let pipeline = fitPipeline {
             let (storedWidth, storedHeight) = Self.scaledSize(width: source.width, height: source.height,
                                                               geometry: geometry)
             let det = geometry.a * geometry.d - geometry.b * geometry.c

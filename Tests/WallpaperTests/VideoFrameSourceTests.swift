@@ -86,6 +86,40 @@ final class VideoFrameSourceTests: XCTestCase {
                        "turned 90° like the player layer shows it, with its non-square pixels")
     }
 
+    func testHeldFrameTakesATransformThatLoadedAfterIt() throws {
+        // A paused video: one buffer, then nothing new. The track's transform loads after that
+        // first frame; the held frame must show it turned from then on, as a new picture.
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let cache = try makeCache(device)
+        let output = FakeVideoOutput()
+        let source = VideoFrameSource(output: output)
+        let buffer = try makePixelBuffer(width: 8, height: 16)
+        let aspect: [CFString: Any] = [kCVImageBufferPixelAspectRatioHorizontalSpacingKey: 4,
+                                       kCVImageBufferPixelAspectRatioVerticalSpacingKey: 3]
+        CVBufferSetAttachment(buffer, kCVImageBufferPixelAspectRatioKey, aspect as CFDictionary, .shouldPropagate)
+        output.push(buffer)
+        let first = try XCTUnwrap(source.frame(forHostTime: 0, cache: cache))
+        XCTAssertEqual(first.geometry, LidSourceGeometry(pixelAspect: 4.0 / 3))
+        let unchanged = try XCTUnwrap(source.frame(forHostTime: 1, cache: cache))
+        XCTAssertEqual(unchanged.identity, first.identity, "nothing changed: the same picture")
+
+        source.setDisplayTransform(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0))
+        let turned = try XCTUnwrap(source.frame(forHostTime: 2, cache: cache))
+        XCTAssertEqual(turned.geometry, LidSourceGeometry(a: 0, b: 1, c: -1, d: 0, pixelAspect: 4.0 / 3),
+                       "the current transform, with the buffer's own pixel aspect")
+        XCTAssertTrue(turned.texture === first.texture, "still the held buffer")
+        XCTAssertGreaterThan(turned.identity, first.identity, "a new geometry is a new picture")
+        let again = try XCTUnwrap(source.frame(forHostTime: 3, cache: cache))
+        XCTAssertEqual(again.identity, turned.identity, "and only once")
+
+        // With no output at all (between items) the held frame follows the transform too.
+        source.replaceOutput(with: nil)
+        source.setDisplayTransform(.identity)
+        let back = try XCTUnwrap(source.frame(forHostTime: 4, cache: cache))
+        XCTAssertEqual(back.geometry, LidSourceGeometry(pixelAspect: 4.0 / 3))
+        XCTAssertGreaterThan(back.identity, turned.identity)
+    }
+
     @MainActor
     func testTransformIsReadFromTheVideoTrack() throws {
         let composition = AVMutableComposition()
