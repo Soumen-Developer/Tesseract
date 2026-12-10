@@ -154,6 +154,11 @@ final class LidMotionModel: @unchecked Sendable {
         }
         if let clear {
             let easing = clear.from.clearing(elapsed: t - clear.start)
+            // Ghost's plane (tilt with its reference) comes as a pair from whichever shows more.
+            if easing.progress > state.progress {
+                state.tilt = easing.tilt
+                state.referenceAngle = easing.referenceAngle
+            }
             state.progress = max(state.progress, easing.progress)
             state.defocus = max(state.defocus, easing.defocus)
         }

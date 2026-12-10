@@ -8,9 +8,9 @@ import TesseractCore
 /// Duo's hinge-anchored expansion. The Metal tests skip without a device.
 final class LidRendererTests: XCTestCase {
     func testUniformLayoutMatchesShader() throws {
-        // float progress, blur, time, defocus; float2 resolution, sourceSize; float fadeStart
-        // → 36 bytes, padded to 40 (float2 alignment).
-        XCTAssertEqual(MemoryLayout<LidUniforms>.stride, 40)
+        // float progress, blur, time, defocus; float2 resolution, sourceSize; float fadeStart, tilt,
+        // referenceAngle, perspective, shadow → 52 bytes, padded to 56 (float2 alignment).
+        XCTAssertEqual(MemoryLayout<LidUniforms>.stride, 56)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.progress), 0)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.blur), 4)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.time), 8)
@@ -18,6 +18,10 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.resolution), 16)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.sourceSize), 24)
         XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.fadeStart), 32)
+        XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.tilt), 36)
+        XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.referenceAngle), 40)
+        XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.perspective), 44)
+        XCTAssertEqual(MemoryLayout<LidUniforms>.offset(of: \.shadow), 48)
 
         // The shader's own view of the struct, from pipeline reflection.
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
@@ -30,6 +34,10 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(members["resolution"], 16)
         XCTAssertEqual(members["sourceSize"], 24)
         XCTAssertEqual(members["fadeStart"], 32)
+        XCTAssertEqual(members["tilt"], 36)
+        XCTAssertEqual(members["referenceAngle"], 40)
+        XCTAssertEqual(members["perspective"], 44)
+        XCTAssertEqual(members["shadow"], 48)
         XCTAssertEqual(try renderer.reflectedUniformSize(), MemoryLayout<LidUniforms>.stride)
         // Tesseract Fold's wireframe buffer: two float4 headers and 32 segments of two float4.
         XCTAssertEqual(try renderer.reflectedFoldSize(), LidTesseract.bufferLength)
@@ -38,7 +46,7 @@ final class LidRendererTests: XCTestCase {
 
     /// The effects with their own shader so far.
     static let writtenEffects: [LidEffect] = [.duo, .fade, .iris, .tilt, .warp, .hologram, .blinds, .eventHorizon,
-                                              .tesseractFold, .glassPlane]
+                                              .tesseractFold, .glassPlane, .ghost, .roll, .shutter, .flex]
 
     func testAllPipelinesBuild() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
@@ -459,6 +467,41 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(LidRenderer.pyramidLevelsNeeded(.fade, uniforms: uniforms, sourceWidth: width, sourceHeight: height), 0)
         XCTAssertEqual(LidRenderer.pyramidLevelsNeeded(.tilt, uniforms: uniforms, sourceWidth: width, sourceHeight: height),
                        LidRenderer.pyramidLevels)
+        // The Mac Duo ports: Roll's edge-on rim reads them all; Shutter with no defocus none;
+        // Ghost and Flex as their largest sigma needs.
+        XCTAssertEqual(LidRenderer.pyramidLevelsNeeded(.roll, uniforms: uniforms, sourceWidth: width, sourceHeight: height),
+                       LidRenderer.pyramidLevels)
+        XCTAssertGreaterThan(LidRenderer.pyramidLevelsNeeded(.ghost, uniforms: uniforms, sourceWidth: width,
+                                                             sourceHeight: height), 0)
+        XCTAssertGreaterThan(LidRenderer.pyramidLevelsNeeded(.flex, uniforms: uniforms, sourceWidth: width,
+                                                            sourceHeight: height), 0)
+        uniforms.defocus = 0
+        XCTAssertEqual(LidRenderer.pyramidLevelsNeeded(.shutter, uniforms: uniforms, sourceWidth: width,
+                                                       sourceHeight: height), 0)
+    }
+
+    func testGhostFollowsTheGivenTiltAndReference() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let width = 96, height = 64
+        let source = try structuredSource(device, width: width, height: height)
+        func render(tilt: Double?, reference: Double = 105) throws -> [UInt8] {
+            readBytes(try renderer.renderOffscreen(source: source, effect: .ghost, progress: 0.5, blur: false,
+                                                   defocus: 0, tilt: tilt, referenceAngle: reference,
+                                                   width: width, height: height), bytesPerPixel: 4)
+        }
+        // Tilt 0: the exact passthrough (only the shared fade-in, full at p = 0.5).
+        let flat = try render(tilt: 0)
+        let expected = readBytes(source, bytesPerPixel: 4)
+        var worst = 0
+        for i in 0..<flat.count { worst = max(worst, abs(Int(flat[i]) - Int(expected[i]))) }
+        XCTAssertLessThanOrEqual(worst, 2, "no tilt, no change: the plane is the desktop")
+        // A real tilt narrows the top into a trapezoid: the top corners go black.
+        let tilted = try render(tilt: 50 * .pi / 180)
+        XCTAssertEqual(tilted[0..<3].max() ?? 255, 0, "the top-left corner is outside the tilted plane")
+        XCTAssertNotEqual(tilted, try render(tilt: 50 * .pi / 180, reference: 135), "the viewer follows the reference")
+        XCTAssertEqual(try render(tilt: nil), try render(tilt: 0.5 * .pi / 2), "no tilt given: p · π/2, as in Mac Duo")
     }
 
     // MARK: - Helpers

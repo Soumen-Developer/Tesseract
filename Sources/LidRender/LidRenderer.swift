@@ -6,15 +6,16 @@ import QuartzCore
 import TesseractCore
 
 /// The uniforms as the shader sees them. Layout matches `LidUniforms` in `LidShaders.source`
-/// (four floats, two float2, one float: 36 bytes, padded to 40).
+/// (four floats, two float2, five floats: 52 bytes, padded to 56).
 public struct LidUniforms: Equatable {
     public var progress: Float
-    /// Blur softness, 0...1 (0: blur off).
+    /// Blur softness, 0...1 (0: blur off). Mac Duo's ported effects also call it `soft`.
     public var blur: Float
     /// Seconds since the session began (drives animated effects).
     public var time: Float
     /// Blur strength 0...1 from Mac Duo's defocus curve (`LidVisualState`); negative means "not
-    /// given", and the shader falls back to `pow(progress, 0.7)`.
+    /// given", and the shader falls back to `pow(progress, 0.7)` (Duo; each Mac Duo port has its
+    /// own fallback).
     public var defocus: Float
     /// Output size in pixels.
     public var resolution: SIMD2<Float>
@@ -24,9 +25,20 @@ public struct LidUniforms: Equatable {
     /// `smoothstep(fadeStart, fadeStart + 0.05, progress)`. 0 unless the session's first frame
     /// came late (`LidSurface`).
     public var fadeStart: Float
+    /// The lid's rotation from its resting plane in radians (`LidVisualState.tilt`, Ghost);
+    /// negative means "not given", and Ghost falls back to `progress · π/2`, as in Mac Duo.
+    public var tilt: Float
+    /// The resting lid angle in degrees (`LidVisualState.referenceAngle`, Ghost's viewer).
+    public var referenceAngle: Float
+    /// Mac Duo's Perspective, 0...1 (`LidRenderer.perspective`).
+    public var perspective: Float
+    /// Mac Duo's Shadow, 0...1 (`LidRenderer.shadow`).
+    public var shadow: Float
 
     public init(progress: Float, blur: Float, time: Float, defocus: Float = -1, resolution: SIMD2<Float>,
-                sourceSize: SIMD2<Float>, fadeStart: Float = 0) {
+                sourceSize: SIMD2<Float>, fadeStart: Float = 0, tilt: Float = -1,
+                referenceAngle: Float = Float(LidVisualState.defaultReferenceAngle),
+                perspective: Float = LidRenderer.perspective, shadow: Float = LidRenderer.shadow) {
         self.progress = progress
         self.blur = blur
         self.time = time
@@ -34,6 +46,10 @@ public struct LidUniforms: Equatable {
         self.resolution = resolution
         self.sourceSize = sourceSize
         self.fadeStart = fadeStart
+        self.tilt = tilt
+        self.referenceAngle = referenceAngle
+        self.perspective = perspective
+        self.shadow = shadow
     }
 }
 
@@ -70,6 +86,7 @@ public final class LidRenderer: @unchecked Sendable {
     /// The effects with their own shader; the rest fall back to fade.
     public static let implementedEffects: Set<LidEffect> = [
         .duo, .fade, .iris, .tilt, .warp, .hologram, .blinds, .eventHorizon, .tesseractFold, .glassPlane,
+        .ghost, .roll, .shutter, .flex,
     ]
     /// The pyramid's level 0 is at most this many pixels on its long side.
     public static let maxPyramidDimension = 1600
@@ -77,6 +94,13 @@ public final class LidRenderer: @unchecked Sendable {
     public static let pyramidLevels = 9
     /// The blur softness used when blur is on: Mac Duo's default Softness.
     public static let blurSoftness: Float = 0.65
+    /// Mac Duo's Perspective for Ghost, Roll, Shutter and Flex: 0.7 matches Mac Duo's own
+    /// recordings of them (`--render-lid-frames` against its site videos; Duo keeps the owner's
+    /// fixed 0.5).
+    public static let perspective: Float = 0.7
+    /// Mac Duo's Shadow for Ghost, Roll, Shutter and Flex: 0.6 matches the same recordings
+    /// (Duo keeps the owner's fixed 1).
+    public static let shadow: Float = 0.6
 
     public let device: MTLDevice
     public let queue: MTLCommandQueue
@@ -116,8 +140,8 @@ public final class LidRenderer: @unchecked Sendable {
     /// Whether `effect` samples the blur pyramid (with this softness).
     public static func usesPyramid(_ effect: LidEffect, blur: Float) -> Bool {
         switch shaderEffect(for: effect) {
-        case .duo: return blur > 0
-        case .tilt, .warp, .eventHorizon, .tesseractFold, .glassPlane: return true
+        case .duo, .shutter: return blur > 0
+        case .tilt, .warp, .eventHorizon, .tesseractFold, .glassPlane, .ghost, .roll, .flex: return true
         default: return false
         }
     }
@@ -129,9 +153,10 @@ public final class LidRenderer: @unchecked Sendable {
     /// How many pyramid levels this frame can sample (0: none, draw from the source alone).
     /// Duo samples up to the LOD of its largest sigma (at the top of the picture), so only the
     /// levels up to that LOD (plus one, for trilinear filtering) are built; with no defocus it
-    /// needs none. Warp and Glass Plane work out their largest sigma the same way. Tilt's,
-    /// Event Horizon's and Tesseract Fold's sigma depends on the per-pixel minification, so they
-    /// get every level.
+    /// needs none. Warp, Glass Plane, Ghost, Shutter and Flex work out their largest sigma the
+    /// same way. Tilt's, Event Horizon's and Tesseract Fold's sigma depends on the per-pixel
+    /// minification, and Roll's edge-on rim reads up to sigma 0.03 at any progress, so they get
+    /// every level.
     public static func pyramidLevelsNeeded(_ effect: LidEffect, uniforms: LidUniforms, sourceWidth: Int,
                                            sourceHeight: Int) -> Int {
         let p = uniforms.progress
@@ -160,6 +185,28 @@ public final class LidRenderer: @unchecked Sendable {
         case .glassPlane:
             // As `lid_glass_plane`: sigma 16 p reference pixels.
             return levels(sigmaUV: 16 * p / 1912)
+        case .ghost:
+            // As `lid_ghost`: softness · 0.045 · focus at the top row (separation 1), or the
+            // minification blur 0.5 (rayScale − 1) of the top row, whichever is larger.
+            let focus = uniforms.defocus >= 0 ? pow(min(uniforms.defocus, 1), 1.25) : p * p
+            let perspective = min(max(uniforms.perspective, 0), 1)
+            let viewerDistance = 2.6 + (1.6 - 2.6) * perspective
+            let reference = min(max(uniforms.referenceAngle, 90), 140) * .pi / 180
+            let eyeZ = viewerDistance * sin(reference) - 1.6 * cos(reference)
+            let angle = min(max(uniforms.tilt >= 0 ? uniforms.tilt : p * .pi / 2, 0), 85 * .pi / 180)
+            let rayScale = eyeZ / (eyeZ - sin(angle))
+            let minify = 0.5 * max(0, rayScale - 1) / Float(max(sourceHeight, 1))
+            return levels(sigmaUV: max(min(max(uniforms.blur, 0), 1) * 0.045 * focus, minify))
+        case .shutter:
+            // As `lid_shutter`: softness · 0.014 · j · focus, j up to 3 (the back panel).
+            let focus = uniforms.defocus >= 0 ? uniforms.defocus : p
+            return levels(sigmaUV: min(max(uniforms.blur, 0), 1) * 0.042 * focus)
+        case .flex:
+            // As `lid_flex`: min(0.45 / (lean · height), 0.02) with lean ≥ 0.02, plus softness ·
+            // focus · (0.012 + 0.030 + 0.014) at most.
+            let focus = uniforms.defocus >= 0 ? uniforms.defocus : p
+            let base = min(0.45 / (0.02 * Float(max(sourceHeight, 1))), 0.02)
+            return levels(sigmaUV: base + min(max(uniforms.blur, 0), 1) * 0.056 * focus)
         default:
             return pyramidLevels
         }
@@ -427,9 +474,12 @@ public final class LidRenderer: @unchecked Sendable {
     }
 
     /// Renders one frame offscreen and waits for it (tests, `--render-lid-frames`). The result is
-    /// CPU-readable. `blur` uses `blurSoftness`; `defocus` nil means the shader's `pow(p, 0.7)`.
+    /// CPU-readable. `blur` uses `blurSoftness`; `defocus` nil means the shader's `pow(p, 0.7)`
+    /// (each Mac Duo port has its own fallback), `tilt` nil Ghost's `p · π/2`.
     public func renderOffscreen(source: MTLTexture, effect: LidEffect, progress: Double, blur: Bool,
-                                defocus: Double? = nil, time: Float = 0, fadeStart: Float = 0, width: Int,
+                                defocus: Double? = nil, tilt: Double? = nil,
+                                referenceAngle: Double = LidVisualState.defaultReferenceAngle,
+                                time: Float = 0, fadeStart: Float = 0, width: Int,
                                 height: Int, pixelFormat: MTLPixelFormat = LidRenderer.pixelFormat,
                                 scratch: LidRenderScratch? = nil) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat, width: width,
@@ -442,7 +492,8 @@ public final class LidRenderer: @unchecked Sendable {
                                    time: time, defocus: defocus.map { Float(min(max($0, 0), 1)) } ?? -1,
                                    resolution: SIMD2(Float(width), Float(height)),
                                    sourceSize: SIMD2(Float(source.width), Float(source.height)),
-                                   fadeStart: fadeStart)
+                                   fadeStart: fadeStart, tilt: tilt.map { Float(max($0, 0)) } ?? -1,
+                                   referenceAngle: Float(referenceAngle))
         guard encode(into: commandBuffer, source: source, sourceChanged: true, target: target, effect: effect,
                      uniforms: uniforms, scratch: scratch ?? LidRenderScratch()) else { throw LidRenderError.encode }
         if target.storageMode == .managed, let blit = commandBuffer.makeBlitCommandEncoder() {

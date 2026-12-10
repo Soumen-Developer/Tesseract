@@ -20,7 +20,8 @@ final class LidEffectBenchmarkTests: XCTestCase {
         descriptor.storageMode = .private
         let target = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
         let frames = 90
-        let effects: [LidEffect] = [.warp, .hologram, .blinds, .eventHorizon, .tesseractFold, .glassPlane, .duo, .tilt]
+        let effects: [LidEffect] = [.warp, .hologram, .blinds, .eventHorizon, .tesseractFold, .glassPlane, .duo, .tilt,
+                                   .ghost, .roll, .shutter, .flex]
         for effect in effects {
             // Two cases: every frame a new picture (the pyramid rebuilt each frame: the worst
             // case, above the surface's 30 Hz rebuild cap) and a still picture (built once).

@@ -1,6 +1,8 @@
 // The Duo effect (`lid_duo`), the blur-pyramid sampler (`lid_sample`) and the pyramid downsample
 // kernel (`lid_downsample`) below are ported from Mac Duo's `Sources/MacDuo/Shader.swift`: the
-// default (Duo) branch of `foldEffectPixel`, `foldSample` and `foldDownsample`.
+// default (Duo) branch of `foldEffectPixel`, `foldSample` and `foldDownsample`. Ghost, Roll,
+// Shutter and Flex (`lid_ghost`, `lid_roll`, `lid_shutter`, `lid_flex`) and the seam onset are
+// ported from the same file; their changes are listed in the comment above them in the source.
 // Changes for Tesseract: renamed; Duo's Perspective is fixed at 0.5 and its Shadow at 1 (the
 // owner's spec: `mix(0.30, 0.66, 0.5)` and shade `1 - 0.12 p^2 height`); the defocus comes from
 // the host (Mac Duo's separate curve, `LidVisualState` in TesseractCore) and, when the host gives
@@ -58,9 +60,10 @@ import Foundation
 ///
 /// Effects (index → function): 0 duo (`lid_duo`, the Mac Duo port), 1 fade, 2 iris, 3 tilt,
 /// 4 warp, 5 hologram, 6 blinds, 7 event horizon, 8 tesseract fold (its wireframe comes from
-/// `LidTesseract`, `buffer(1)`), 9 glass plane; every other index falls back to fade until its
-/// effect is written. Every effect is the source itself at p = 0 and depends only on p and
-/// `time`.
+/// `LidTesseract`, `buffer(1)`), 9 glass plane, and the Mac Duo ports 16 ghost (`lid_ghost`,
+/// which also reads the tilt and reference angle), 17 roll, 18 shutter, 19 flex; every other
+/// index falls back to fade until its effect is written. Every effect is the source itself at
+/// p = 0 and depends only on the uniforms.
 public enum LidShaders {
     public static let vertexFunction = "lid_vertex"
     public static let fragmentFunction = "lid_fragment"
@@ -82,6 +85,10 @@ public enum LidShaders {
         float2 resolution;  // output size in pixels
         float2 sourceSize;  // source size in pixels
         float fadeStart;    // the fade-in runs over [fadeStart, fadeStart + 0.05]
+        float tilt;         // rotation from the resting plane, radians; negative: derive p·pi/2
+        float referenceAngle; // the resting lid angle, degrees
+        float perspective;  // Mac Duo's Perspective, 0...1
+        float shadow;       // Mac Duo's Shadow, 0...1
     };
 
     constant uint effectIndex [[function_constant(0)]];
@@ -216,6 +223,228 @@ public enum LidShaders {
         float shade = 1.0f - shadow * 0.12f * p * p * height;
         float disappear = 1.0f - smoothstep(0.86f, 1.0f, p);
         return float4(color * mask * shade * disappear, 1);
+    }
+
+    // --------------------------------------- Ported from Mac Duo (MIT): Ghost, Roll, Shutter, Flex
+    // `foldGhost`, `foldRoll`, `foldShutter` and `foldFlex` from Mac Duo's `Sources/MacDuo/Shader.swift`,
+    // and the 4 % seam onset of its `foldEffectPixel` (`lid_seam_onset`, applied to Roll, Shutter
+    // and Flex in `lid_fragment`, as Mac Duo does).
+    //
+    // MIT License
+    //
+    // Copyright (c) 2026 Mac Duo contributors
+    //
+    // Permission is hereby granted, free of charge, to any person obtaining a copy
+    // of this software and associated documentation files (the "Software"), to deal
+    // in the Software without restriction, including without limitation the rights
+    // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    // copies of the Software, and to permit persons to whom the Software is
+    // furnished to do so, subject to the following conditions:
+    //
+    // The above copyright notice and this permission notice shall be included in all
+    // copies or substantial portions of the Software.
+    //
+    // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    // AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    // SOFTWARE.
+    //
+    // Changes for Tesseract: renamed (`lid_ghost`, `lid_roll`, `lid_shutter`, `lid_flex`); Mac Duo's
+    // `Uniforms` read as `LidUniforms` (`size` is `resolution`, `blur` is the softness); `foldSample`
+    // is `lid_sample` and the desktop's own reads take `level(0)`; each returns black at p >= 1 itself
+    // (Mac Duo's `foldEffectPixel` does it for all); the output is premultiplied by the shared
+    // fade-in in `lid_fragment`; `pow` with a constant integer exponent or a possibly negative base
+    // is written out as products (undefined under fast math for a negative base), and Ghost's
+    // `pow(height, 1.65)` reads `max(height, 0)`; Mac Duo's Perspective and Shadow settings come in
+    // as `perspective` and `shadow` (`LidRenderer.perspective` 0.7 and `.shadow` 0.6, matched against
+    // Mac Duo's own recordings of these effects). The maths is otherwise Mac Duo's, line by line.
+
+    // ---------------------------------------------------------------- Ghost
+    // Intersect a stationary viewer's ray through the moving panel with the
+    // original desktop plane. The hinge stays fixed; panel pixels compensate
+    // for tilt so the desktop appears anchored behind the physical display.
+    // Fix the viewer relative to the keyboard, not to each new resting screen.
+    static float4 lid_ghost(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                            sampler s, constant LidUniforms& u, float p) {
+        if (p >= 1.0f) return float4(0, 0, 0, 1);
+        float height = 1.0f - uv.y;
+        float perspective = clamp(u.perspective, 0.0f, 1.0f);
+        float viewerDistance = mix(2.6f, 1.6f, perspective);
+        // Shallow resting angles use an upright virtual plane: a real viewer
+        // may otherwise lie behind it. This continuous fallback keeps eyeZ >= 1.6.
+        float reference = clamp(u.referenceAngle, 90.0f, 140.0f) * M_PI_F / 180.0f;
+        float eyeY = 1.6f * sin(reference) + viewerDistance * cos(reference);
+        float eyeZ = viewerDistance * sin(reference) - 1.6f * cos(reference);
+        float angle = clamp(u.tilt >= 0.0f ? u.tilt : p * M_PI_F * 0.5f, 0.0f, 85.0f * M_PI_F / 180.0f);
+        float depth = height * sin(angle);
+        float rayScale = eyeZ / (eyeZ - depth);
+        float2 sourceUV = float2(0.5f + (uv.x - 0.5f) * rayScale,
+                                 1.0f - (eyeY + (height * cos(angle) - eyeY) * rayScale));
+        // Ease the first 1.7 degrees without a pixel jump from exact passthrough.
+        float onset = clamp(angle / 0.03f, 0.0f, 1.0f);
+        onset = onset * onset * onset * (onset * (onset * 6.0f - 15.0f) + 10.0f);
+        sourceUV = mix(uv, sourceUV, onset);
+        float focus = u.defocus >= 0.0f ? pow(clamp(u.defocus, 0.0f, 1.0f), 1.25f) : p * p;
+        // Defocus measures distance from the hinge, while the onset remains
+        // gentle for the first few degrees, independent of the resting angle.
+        float separation = pow(max(height, 0.0f), 1.65f);
+        float sigmaUV = clamp(u.blur, 0.0f, 1.0f) * 0.045f * focus * separation;
+        // Tilt slightly minifies fine content even with user defocus off.
+        sigmaUV = max(sigmaUV, 0.5f * max(0.0f, rayScale - 1.0f) / float(source.get_height()));
+        float3 color = lid_sample(source, pyramid, s, sourceUV, sigmaUV);
+        // Soften the exposed sides along with the content, instead of cutting
+        // a sharp trapezoid out of an already blurred image. At zero tilt the
+        // exact-passthrough branch retains every original edge pixel.
+        float aspect = max(u.resolution.x, 1.0f) / max(u.resolution.y, 1.0f);
+        float2 feather = max(float2(3.0f * sigmaUV / aspect, 3.0f * sigmaUV), fwidth(sourceUV));
+        float2 border = smoothstep(-feather, feather, sourceUV)
+                       * (1.0f - smoothstep(1.0f - feather, 1.0f + feather, sourceUV));
+        float edgeCoverage = mix(1.0f, border.x * border.y, smoothstep(0.0f, 0.025f, angle));
+        float shade = 1.0f - clamp(u.shadow, 0.0f, 1.0f) * 0.10f * focus * height;
+        float disappear = 1.0f - smoothstep(0.86f, 1.0f, p);
+        return float4(color * shade * edgeCoverage * disappear, 1);
+    }
+
+    // ---------------------------------------------------------------- Roll
+    // The sheet stays flat from the hinge up to a tangent height that descends
+    // with the angle. Above it the material wraps a cylinder whose radius grows
+    // like a spiral roll, so arc length is the inverse map: one asin per pixel.
+    static float4 lid_roll(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                           sampler s, constant LidUniforms& u, float p) {
+        if (p >= 1.0f) return float4(0, 0, 0, 1);
+        float persp = clamp(u.perspective, 0.0f, 1.0f);
+        float soft = clamp(u.blur, 0.0f, 1.0f);
+        float shad = clamp(u.shadow, 0.0f, 1.0f);
+        float h = 1.0f - uv.y;
+        float thickness = 0.028f + 0.055f * persp;
+        float tangent = 1.0f - p;
+        float radius = sqrt(0.0001f + thickness * p / M_PI_F);
+        float feather = 0.0022f + 0.004f * soft;
+
+        // The lowest material on the roll: the loose edge stops before the
+        // underside once the whole image has been taken up.
+        float edgeAngle = clamp((1.0f - tangent) / max(radius, 1e-5f), M_PI_F * 0.5f, M_PI_F * 1.5f);
+        float lowest = min(tangent, tangent + radius * sin(edgeAngle));
+
+        float3 plane = source.sample(s, uv, level(0)).rgb;
+        plane *= 1.0f - shad * 0.5f * exp(-max(0.0f, lowest - h) / (0.05f + 0.05f * soft));
+        float3 color = plane * smoothstep(0.0f, feather, tangent - h);
+
+        float k = clamp((h - tangent) / max(radius, 1e-5f), -1.0f, 1.0f);
+        float theta = M_PI_F - asin(k);
+        float arc = tangent + radius * theta;
+        float facing = max(abs(cos(theta)), 0.015f);
+        float sigmaUV = min(0.45f / (facing * float(source.get_height())), 0.03f)
+                      + soft * 0.030f * (u.defocus >= 0.0f ? u.defocus : p) * (0.25f + 0.75f * (1.0f - facing));
+        float3 rolled = lid_sample(source, pyramid, s, float2(uv.x, 1.0f - arc), sigmaUV);
+        float lambert = max(0.0f, 0.548f * sin(theta) - 0.836f * cos(theta));
+        // pow(lambert, 14), written out.
+        float l2 = lambert * lambert, l4 = l2 * l2, l8 = l4 * l4;
+        float gloss = l8 * l4 * l2;
+        rolled *= mix(1.0f, 0.42f + 0.58f * lambert, 0.35f + 0.65f * shad) + gloss * (0.08f + 0.20f * shad);
+        float onRoll = smoothstep(0.0f, feather, radius - abs(h - tangent))
+                     * smoothstep(0.0f, feather * 2.0f + 0.5f * sigmaUV, 1.0f - arc);
+        color = mix(color, rolled, onRoll);
+        return float4(min(color, float3(1.0f)) * (1.0f - smoothstep(0.88f, 1.0f, p)), 1);
+    }
+
+    // ------------------------------------------------------------- Shutter
+    // Four quarter-height panels, each a pure translation of its own band, so
+    // pixels inside a panel stay rigid. Front to back: the first panel that
+    // covers the pixel wins, which is what makes the overlapping rims visible.
+    static float4 lid_shutter(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                              sampler s, constant LidUniforms& u, float p) {
+        if (p >= 1.0f) return float4(0, 0, 0, 1);
+        float persp = clamp(u.perspective, 0.0f, 1.0f);
+        float soft = clamp(u.blur, 0.0f, 1.0f);
+        float shad = clamp(u.shadow, 0.0f, 1.0f);
+        float h = 1.0f - uv.y;
+        float aspect = max(u.resolution.x, 1.0f) / max(u.resolution.y, 1.0f);
+        const float panel = 0.25f;
+        float sink = panel + 0.12f * persp;
+        float relief = shad * smoothstep(0.0f, 0.10f, p);
+        float feather = 0.0016f + 0.004f * soft;
+        float3 color = float3(0.0f);
+        float covered = 0.0f;
+        for (uint j = 0; j < 4; j++) {
+            float drop = p * (panel * float(j) + sink);
+            float row = h + drop;
+            float low = panel * float(j);
+            float inset = persp * 0.022f * float(j) * p / aspect;
+            float cover = smoothstep(0.0f, feather, low + panel - row) * smoothstep(0.0f, feather, row - low)
+                        * smoothstep(0.0f, feather, uv.x - inset) * smoothstep(0.0f, feather, 1.0f - inset - uv.x);
+            cover *= 1.0f - covered;
+            if (cover <= 0.0f) continue;
+            float sigmaUV = soft * 0.014f * float(j) * (u.defocus >= 0.0f ? u.defocus : p);
+            float3 slab = lid_sample(source, pyramid, s, float2(uv.x, 1.0f - row), sigmaUV);
+            // The bevel on this panel's own top edge, then the shadow the panel
+            // in front of it drops across this one.
+            float rim = 1.0f + relief * 0.35f * exp(-(low + panel - row) / (0.004f + 0.008f * soft));
+            float shade = 1.0f - relief * 0.09f * float(j) * p;
+            if (j > 0u) {
+                float frontTop = panel * float(j) - p * (panel * float(j - 1u) + sink);
+                shade *= 1.0f - relief * 0.55f * exp(-max(0.0f, h - frontTop) / (0.012f + 0.03f * soft));
+            }
+            color += min(slab * rim * shade, float3(1.0f)) * cover;
+            covered += cover;
+        }
+        return float4(color * (1.0f - smoothstep(0.90f, 1.0f, p)), 1);
+    }
+
+    // ---------------------------------------------------------------- Flex
+    // One continuous sheet: a dome silhouette, vertical foreshortening toward the
+    // tipped-back top edge, and a horizontal cylindrical unwrap (asin) for the
+    // inward bow. Everything is one continuous deformation of the same image.
+    static float4 lid_flex(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                           sampler s, constant LidUniforms& u, float p) {
+        if (p >= 1.0f) return float4(0, 0, 0, 1);
+        float persp = clamp(u.perspective, 0.0f, 1.0f);
+        float soft = clamp(u.blur, 0.0f, 1.0f);
+        float shad = clamp(u.shadow, 0.0f, 1.0f);
+        float h = 1.0f - uv.y;
+        float lateral = (uv.x - 0.5f) * 2.0f;
+        float collapse = 1.0f - 0.85f * smoothstep(0.72f, 1.0f, p);
+        float top = (1.0f - 0.40f * p) * collapse * (1.0f - p * 0.10f * lateral * lateral);
+        float eta = h / max(top, 1e-4f);
+        float bend = p * (0.45f + 1.15f * persp);
+        float material = eta * (1.0f + bend * eta) / (1.0f + bend);
+        float waist = 1.0f - p * (0.10f + 0.15f * persp) * material * material;
+        float across = lateral / max(waist, 1e-3f);
+        float arc = p * (0.32f + 0.42f * persp);
+        float sweep = sin(arc);
+        float unwrap = arc > 1e-4f ? asin(clamp(across * sweep, -0.99999f, 0.99999f)) / arc : across;
+        float2 src = float2(0.5f + 0.5f * unwrap, 1.0f - material);
+
+        float lean = clamp((1.0f + bend) / (1.0f + 2.0f * bend * eta), 0.02f, 1.0f);
+        float toward = clamp(lean * cos(unwrap * arc), 0.02f, 1.0f);
+        float sigmaUV = min(0.45f / (lean * float(source.get_height())), 0.02f)
+                      + soft * (u.defocus >= 0.0f ? u.defocus : p) * (0.012f + 0.030f * (1.0f - toward) + 0.014f * eta);
+        float3 color = lid_sample(source, pyramid, s, src, sigmaUV);
+        color *= mix(1.0f, 0.35f + 0.65f * toward, 0.30f + 0.70f * shad);
+        // A glossy reflection band placed by the surface normal, not by a timeline.
+        float sheenWidth = 0.10f + 0.35f * arc;
+        float sheenOffset = (unwrap * arc + 0.75f * arc) / sheenWidth;
+        float sheen = exp(-sheenOffset * sheenOffset) * (0.35f + 0.65f * eta);
+        color += sheen * (0.05f + 0.13f * shad) * p;
+        color *= 1.0f - shad * 0.30f * smoothstep(0.0f, 0.10f, p) * exp(-h / 0.03f);
+
+        float fade = 0.0022f + 0.004f * soft + 1.2f * sigmaUV;
+        float mask = smoothstep(0.0f, fade, 1.0f - abs(across)) * smoothstep(0.0f, fade, top - h)
+                   * smoothstep(0.0f, p * (0.012f + 0.025f * soft) + 0.5f * sigmaUV, h);
+        return float4(min(color, float3(1.0f)) * mask * (1.0f - smoothstep(0.90f, 1.0f, p)), 1);
+    }
+
+    // Introduce the material's seams and contact shadows continuously.
+    // Without this short angle-driven onset, fixed antialias widths and
+    // depth shading can flash when the exact-open branch disengages.
+    static float4 lid_seam_onset(float4 result, float2 uv, texture2d<float> source, sampler s, float p) {
+        if (p < 0.04f) {
+            result.rgb = mix(source.sample(s, uv, level(0)).rgb, result.rgb, smoothstep(0.0f, 0.04f, p));
+        }
+        return result;
     }
 
     // ------------------------------------------------------------ Tesseract effects
@@ -572,6 +801,10 @@ public enum LidShaders {
             case 7: effect = lid_event_horizon(uv, source, pyramid, s, u, p); break;
             case 8: effect = lid_tesseract_fold(uv, source, pyramid, s, u, fold, p); break;
             case 9: effect = lid_glass_plane(uv, source, pyramid, s, u, p); break;
+            case 16: effect = lid_ghost(uv, source, pyramid, s, u, p); break;
+            case 17: effect = lid_seam_onset(lid_roll(uv, source, pyramid, s, u, p), uv, source, s, p); break;
+            case 18: effect = lid_seam_onset(lid_shutter(uv, source, pyramid, s, u, p), uv, source, s, p); break;
+            case 19: effect = lid_seam_onset(lid_flex(uv, source, pyramid, s, u, p), uv, source, s, p); break;
             default: effect = lid_fade(uv, source, s, p); break;
         }
         // Fade in over 5 % of progress from where the session's first frame was drawn (0 unless

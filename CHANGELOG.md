@@ -9,8 +9,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `--render-lid-frames <effect> <dir> [image]` (development): renders a test picture, or an image
-  file, through a lid effect offscreen at a few progress values and writes PNGs, then quits.
+- `--render-lid-frames <effect> <dir> [image] [p,p,…]` (development): renders a test picture, or an
+  image file, through a lid effect offscreen at a few progress values (or the given ones) and
+  writes PNGs, then quits.
+- Ghost, Roll, Shutter and Flex lid effects, ported from Mac Duo (MIT): the desktop as a plane
+  tilting away behind the lid (it narrows at the top and defocuses); a sheet curling into a
+  cylinder that travels down to the hinge; four panels sliding and stacking into the hinge; a
+  bowing sheet that squashes down onto the hinge.
 
 ### Changed
 

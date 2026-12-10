@@ -78,6 +78,10 @@ final class LidMotionTests: XCTestCase {
         let defocus = try XCTUnwrap(snapshot.defocusAt)
         XCTAssertEqual(defocus(CACurrentMediaTime()), LidVisualState.at(angle: 50, reference: 100).defocus,
                        accuracy: 1e-9)
+        // Ghost's plane: the tilt from the start angle and that angle, through the same read.
+        let state = try XCTUnwrap(snapshot.stateAt)(CACurrentMediaTime())
+        XCTAssertEqual(state.tilt, 50 * .pi / 180, accuracy: 1e-9)
+        XCTAssertEqual(state.referenceAngle, 100)
         controller.stop()
     }
 

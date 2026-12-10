@@ -332,6 +332,7 @@ final class LidSurfaceTests: XCTestCase {
         }
         clock.tick(at: CACurrentMediaTime())
         XCTAssertNil(surface.stats.lastDefocus)
+        XCTAssertNil(surface.stats.lastTilt, "no tilt given: Ghost derives it from the progress")
         let ended = expectation(description: "ended")
         surface.end { _ in ended.fulfill() }
         wait(for: [ended], timeout: 3)
@@ -370,9 +371,9 @@ final class LidSurfaceTests: XCTestCase {
         let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16))
         let asked = AskedTimes()
         surface.begin(source: source, display: CGMainDisplayID()) {
-            LidMotionSnapshot(effect: .duo, stateAt: { t in
+            LidMotionSnapshot(effect: .ghost, stateAt: { t in
                 asked.append(t)
-                return LidVisualState(progress: 0.4, defocus: 0.2)
+                return LidVisualState(progress: 0.4, defocus: 0.2, tilt: 0.6, referenceAngle: 118)
             }, blur: true, active: true)
         }
         // The clock asks 50 ms ahead: the state is read at about now, once per tick.
@@ -383,6 +384,15 @@ final class LidSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.stats.lead, 0.05, accuracy: 0.01)
         XCTAssertEqual(surface.stats.lastProgress, 0.4)
         XCTAssertEqual(surface.stats.lastDefocus ?? -1, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(surface.stats.lastTilt ?? -1, 0.6, accuracy: 1e-9, "tilt and reference come from the same read")
+        XCTAssertEqual(surface.stats.lastReferenceAngle, 118)
+        // The end ramp scales the tilt with the progress and holds the reference.
+        surface.end { _ in }
+        clock.tick(at: CACurrentMediaTime() + LidSurface.clearDuration * 0.4 * 0.5)
+        let p = try XCTUnwrap(surface.stats.lastProgress)
+        XCTAssertLessThan(p, 0.4)
+        XCTAssertEqual(surface.stats.lastTilt ?? -1, 0.6 * p / 0.4, accuracy: 1e-3)
+        XCTAssertEqual(surface.stats.lastReferenceAngle, 118)
         let ended = expectation(description: "ended")
         surface.end { _ in ended.fulfill() }
         wait(for: [ended], timeout: 3)

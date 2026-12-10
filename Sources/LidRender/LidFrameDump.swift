@@ -5,15 +5,20 @@ import Metal
 import TesseractCore
 import UniformTypeIdentifiers
 
-/// `--render-lid-frames <effect> <dir> [image]`: renders a still picture (the built-in test
-/// picture, or `image`) through `LidRenderer` offscreen at a few progress values and writes
-/// `<effect>-<p>.png`, so an effect can be checked by eye without a lid, or compared with a
-/// reference recording. Blur is on, as in the default settings. The PNGs keep the renderer's
+/// `--render-lid-frames <effect> <dir> [image] [p,p,…]`: renders a still picture (the built-in
+/// test picture, or `image`) through `LidRenderer` offscreen at a few progress values (or the
+/// given ones) and writes `<effect>-<p>.png`, so an effect can be checked by eye without a lid,
+/// or compared with a reference recording. Blur is on, as in the default settings. Defocus, tilt
+/// and reference angle are those of a lid closing from `referenceAngle` at that progress
+/// (`LidVisualState.at(progress:reference:)`), as a real session draws them. The PNGs keep the renderer's
 /// alpha: transparent at p = 0, fading in over the first 5 % of progress.
 public enum LidFrameDump {
     public static let progressValues: [Double] = [0, 0.25, 0.5, 0.75, 0.9]
     /// The M3 Air's built-in display in pixels, so the pyramid's downscale path runs.
     public static let size = (width: 2940, height: 1912)
+    /// The resting angle the frames close from: a lid opened to 130°, as in Mac Duo's own Ghost
+    /// recording (only Ghost's viewer reads the angle itself; it also sets the defocus span).
+    public static let referenceAngle = 130.0
 
     /// Writes the frames (at the picture's size) and returns their URLs.
     public static func write(effect: LidEffect, to directory: URL, image: URL? = nil,
@@ -26,13 +31,24 @@ public enum LidFrameDump {
             ?? makeTestPicture(device: device, width: size.width, height: size.height)
         var written: [URL] = []
         for p in progress {
+            let state = LidVisualState.at(progress: p, reference: referenceAngle)
             let output = try renderer.renderOffscreen(source: picture, effect: effect, progress: p, blur: true,
+                                                      defocus: state.defocus, tilt: state.tilt,
+                                                      referenceAngle: state.referenceAngle,
                                                       width: picture.width, height: picture.height)
             let url = directory.appendingPathComponent("\(effect.name)-\(String(format: "%g", p)).png")
             try writePNG(output, to: url)
             written.append(url)
         }
         return written
+    }
+
+    /// A comma-separated progress list (`0.1,0.35,0.6`), each clamped to 0...1; nil unless every
+    /// item is a number.
+    public static func progressList(_ text: String) -> [Double]? {
+        let values = text.split(separator: ",").map { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard !values.isEmpty, values.allSatisfy({ $0?.isFinite == true }) else { return nil }
+        return values.map { min(max($0!, 0), 1) }
     }
 
     /// An image file as an sRGB bgra8 texture.

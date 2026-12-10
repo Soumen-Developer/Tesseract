@@ -77,16 +77,75 @@ final class LidVisualStateTests: XCTestCase {
         }
     }
 
+    // MARK: - Tilt and reference (Ghost)
+
+    func testTiltIsTheRotationFromTheRestingPlaneInRadiansCappedAt85Degrees() {
+        // Mac Duo: tilt = min(85, Δ)·π/180, independent of the eased progress.
+        for delta in [0.5, 1, 10, 30, 60, 84, 85, 100] {
+            let state = LidVisualState.at(angle: 105 - delta, reference: 105)
+            XCTAssertEqual(state.tilt, min(85, delta) * .pi / 180, accuracy: 1e-12, "Δ = \(delta)")
+        }
+        // Linear in Δ while the progress eases: at Δ 25 of a 100° span the tilt is a quarter of
+        // 100°, the progress well below a quarter.
+        let quarter = LidVisualState.at(angle: 80, reference: 105)
+        XCTAssertEqual(quarter.tilt, 25 * .pi / 180, accuracy: 1e-12)
+        XCTAssertLessThan(quarter.progress, 0.25)
+        XCTAssertEqual(LidVisualState.at(angle: 0, reference: 140).tilt, 85 * .pi / 180, accuracy: 1e-12)
+    }
+
+    func testReferenceAngleIsTheClampedReference() {
+        XCTAssertEqual(LidVisualState.at(angle: 90, reference: 110).referenceAngle, 110)
+        XCTAssertEqual(LidVisualState.at(angle: 90, reference: 170).referenceAngle, 140, "clamped to 140")
+        XCTAssertEqual(LidVisualState.at(angle: 1, reference: 2).referenceAngle, 5, "clamped to 5")
+        // At rest (and for bad input) the state is .clear, with Mac Duo's default reference.
+        XCTAssertEqual(LidVisualState.clear.tilt, 0)
+        XCTAssertEqual(LidVisualState.clear.referenceAngle, 105)
+        XCTAssertEqual(LidVisualState.at(angle: 120, reference: 110), .clear)
+    }
+
+    func testTiltIsMonotonicWhileClosing() {
+        var last = 0.0
+        for angle in stride(from: 120.0, through: 0, by: -0.5) {
+            let tilt = LidVisualState.at(angle: angle, reference: 120).tilt
+            XCTAssertGreaterThanOrEqual(tilt, last)
+            last = tilt
+        }
+    }
+
+    func testStateAtProgressInvertsTheEasedProgress() {
+        for reference in [40.0, 105, 140] {
+            for p in [0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 1] {
+                let state = LidVisualState.at(progress: p, reference: reference)
+                XCTAssertEqual(state.progress, p, accuracy: 1e-9, "p = \(p), reference \(reference)")
+                XCTAssertEqual(state.referenceAngle, reference)
+                // The same state as the angle it stands for.
+                let span = max(20, reference - 5)
+                let delta = state.tilt * 180 / .pi
+                if delta < 85 {
+                    let byAngle = LidVisualState.at(angle: reference - delta, reference: reference)
+                    XCTAssertEqual(state.progress, byAngle.progress, accuracy: 1e-9)
+                    XCTAssertEqual(state.defocus, byAngle.defocus, accuracy: 1e-9)
+                }
+                XCTAssertLessThanOrEqual(delta, span + 1e-9)
+            }
+        }
+        XCTAssertEqual(LidVisualState.at(progress: 0), .clear)
+        XCTAssertEqual(LidVisualState.at(progress: .nan), .clear)
+        XCTAssertEqual(LidVisualState.at(progress: 0.5).referenceAngle, 105, "Mac Duo's default reference")
+    }
+
     // MARK: - Clear
 
     func testClearEasesBothChannelsToZeroOverSixTenthsOfASecond() {
         XCTAssertEqual(LidVisualState.clearDuration, 0.6)
-        let from = LidVisualState(progress: 0.8, defocus: 0.5)
+        let from = LidVisualState(progress: 0.8, defocus: 0.5, tilt: 0.7, referenceAngle: 118)
         XCTAssertEqual(from.clearing(elapsed: 0), from)
         XCTAssertEqual(from.clearing(elapsed: -1), from, "a time before the clear holds the start")
         let mid = from.clearing(elapsed: 0.3)
         XCTAssertEqual(mid.progress, 0.8 * (1 - ease(0.5)), accuracy: 1e-12)
         XCTAssertEqual(mid.defocus, 0.5 * (1 - ease(0.5)), accuracy: 1e-12)
+        XCTAssertEqual(mid.tilt, 0.7 * (1 - ease(0.5)), accuracy: 1e-12, "the tilt eases out with the rest")
+        XCTAssertEqual(mid.referenceAngle, 118, "the plane's reference is held while it clears")
         XCTAssertEqual(from.clearing(elapsed: 0.6), .clear)
         XCTAssertEqual(from.clearing(elapsed: 5), .clear)
         // Starts gently: no step on the first frame.
@@ -94,12 +153,13 @@ final class LidVisualStateTests: XCTestCase {
     }
 
     func testClearingNeverIncreases() {
-        let from = LidVisualState(progress: 1, defocus: 1)
+        let from = LidVisualState(progress: 1, defocus: 1, tilt: 1.2)
         var last = from
         for i in 1...40 {
             let next = from.clearing(elapsed: Double(i) / 60)
             XCTAssertLessThanOrEqual(next.progress, last.progress)
             XCTAssertLessThanOrEqual(next.defocus, last.defocus)
+            XCTAssertLessThanOrEqual(next.tilt, last.tilt)
             last = next
         }
     }

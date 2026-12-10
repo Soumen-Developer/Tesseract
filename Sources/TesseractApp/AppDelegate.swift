@@ -15,10 +15,10 @@ import Wallpaper
 /// - `--start-paused`: starts paused for this session only, without saving it (used for resource checks).
 /// - `--render-screenshots <dir>`: draws the settings pages and the first onboarding step into
 ///   `<dir>/<page>.png` with demo data, then quits. Never plays or touches the system wallpaper.
-/// - `--render-lid-frames <effect> <dir> [image]`: renders a built-in test picture (or `image`)
-///   through the lid effect (`duo`, `fade`, `iris`, `tilt`, … by stored name) offscreen at
-///   p = 0, 0.25, 0.5, 0.75 and 0.9 into `<dir>/<effect>-<p>.png`, then quits. Never starts
-///   AppState.
+/// - `--render-lid-frames <effect> <dir> [image] [p,p,…]`: renders a built-in test picture (or
+///   `image`) through the lid effect (`duo`, `fade`, `iris`, `tilt`, … by stored name) offscreen at
+///   p = 0, 0.25, 0.5, 0.75 and 0.9 (or the comma-separated progress values given) into
+///   `<dir>/<effect>-<p>.png`, then quits. Never starts AppState.
 /// - `--background`: starts without opening Settings (used by the installer, so updates don't pop up
 ///   a window).
 /// - `--lid-diagnostics`: reads the lid-angle sensor for 10 s with lid effects on, printing the
@@ -357,9 +357,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let path = arguments.count > 1 ? arguments[1] : "lid-frames"
         let dir = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         do {
-            let image = arguments.count > 2 && !arguments[2].hasPrefix("--")
-                ? URL(fileURLWithPath: (arguments[2] as NSString).expandingTildeInPath) : nil
-            for url in try LidFrameDump.write(effect: effect, to: dir, image: image) { print(url.path) }
+            // Optional: an image, then a progress list (either may come alone).
+            var extra = Array(arguments.dropFirst(2).prefix { !$0.hasPrefix("--") }.prefix(2))
+            var progress = LidFrameDump.progressValues
+            if let last = extra.last, let list = LidFrameDump.progressList(last) {
+                progress = list
+                extra.removeLast()
+            }
+            let image = extra.first.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+            for url in try LidFrameDump.write(effect: effect, to: dir, image: image, progress: progress) {
+                print(url.path)
+            }
         } catch {
             print("render-lid-frames: \(error)")
         }

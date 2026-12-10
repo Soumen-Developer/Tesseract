@@ -19,8 +19,9 @@ public struct LidMotionSnapshot: Sendable {
     /// lags the fold. Nil: the shader derives it from the progress (`pow(p, 0.7)`). Called on the
     /// clock thread, like `progressAt`.
     public var defocusAt: (@Sendable (CFTimeInterval) -> Double)?
-    /// Progress and defocus together, read once (one lock in the host). When set, the surface
-    /// reads this instead of `progressAt` and `defocusAt`.
+    /// Progress, defocus, tilt and reference angle together, read once (one lock in the host).
+    /// When set, the surface reads this instead of `progressAt` and `defocusAt`. Without it, the
+    /// shader derives the tilt from the progress (Ghost's `p · π/2`).
     public var stateAt: (@Sendable (CFTimeInterval) -> LidVisualState)?
     public var blur: Bool
     /// The host's session is live (diagnostics and the host's watchdog; drawing doesn't use it).
@@ -55,6 +56,10 @@ public struct LidSurfaceStats: Equatable, Sendable {
     public var lastProgress: Double?
     /// The defocus of the last frame drawn, nil before the first or when the snapshot gave none.
     public var lastDefocus: Double?
+    /// The tilt (radians) and reference angle of the last frame drawn, nil before the first or
+    /// when the snapshot gave no `stateAt`.
+    public var lastTilt: Double?
+    public var lastReferenceAngle: Double?
     /// The display lead (presentation time − tick time), smoothed, as last measured.
     public var lead: Double = 0
     /// Blur-pyramid levels encoded so far (each rebuild encodes the levels the frame needs).
@@ -337,10 +342,14 @@ public final class LidSurface: @unchecked Sendable {
         let snapshot = motion()
         var p: Double
         var defocus: Double?
+        var tilt: Double?
+        var referenceAngle: Double?
         if let stateAt = snapshot.stateAt {
             let state = stateAt(tickTime)
             p = state.progress
             defocus = state.defocus
+            tilt = state.tilt.isFinite ? max(state.tilt, 0) : 0
+            referenceAngle = state.referenceAngle.isFinite ? state.referenceAngle : LidVisualState.defaultReferenceAngle
         } else {
             p = snapshot.progressAt(tickTime)
             defocus = snapshot.defocusAt.map { $0(tickTime) }
@@ -351,12 +360,14 @@ public final class LidSurface: @unchecked Sendable {
             let ramp = ending.from > 0
                 ? ending.from * (1 - (t - ending.start) / (Self.clearDuration * ending.from)) : 0
             let ramped = min(p, max(ramp, 0))
-            // The defocus clears with the progress (as Mac Duo's clear scales both alike).
+            // The defocus and tilt clear with the progress (as Mac Duo's clear scales them alike).
             if let d = defocus { defocus = p > 0 ? d * ramped / p : 0 }
+            if let a = tilt { tilt = p > 0 ? a * ramped / p : 0 }
             p = ramped
             if p < 1e-4 {
                 p = 0
                 if defocus != nil { defocus = 0 }
+                if tilt != nil { tilt = 0 }
             }
         }
         lock.lock()
@@ -406,7 +417,9 @@ public final class LidSurface: @unchecked Sendable {
             progress: Float(p), blur: snapshot.blur ? LidRenderer.blurSoftness : 0,
             time: Float(t - session.start), defocus: defocus.map { Float($0) } ?? -1,
             resolution: SIMD2(Float(target.width), Float(target.height)),
-            sourceSize: SIMD2(Float(picture.width), Float(picture.height)), fadeStart: Float(fadeStart))
+            sourceSize: SIMD2(Float(picture.width), Float(picture.height)), fadeStart: Float(fadeStart),
+            tilt: tilt.map { Float($0) } ?? -1,
+            referenceAngle: Float(referenceAngle ?? LidVisualState.defaultReferenceAngle))
         // The pyramid (for effects that read it) is rebuilt only for a picture it hasn't seen,
         // and at most every `pyramidRebuildInterval` while the source keeps changing (a new
         // source always rebuilds); a frame in between reuses the last one and asks for a redraw.
@@ -441,6 +454,8 @@ public final class LidSurface: @unchecked Sendable {
         statistics.drawnFrames += 1
         statistics.lastProgress = p
         statistics.lastDefocus = defocus
+        statistics.lastTilt = tilt
+        statistics.lastReferenceAngle = referenceAngle
         statistics.fadeStart = fadeStart
         statistics.pyramidLevelsEncoded += levelsEncoded
         if deferred { statistics.pyramidReuses += 1 }
