@@ -21,16 +21,20 @@ final class SlideshowTests: XCTestCase {
             var deck = SlideshowDeck()
             var current: UUID? = pool[0]
             var shown: [UUID] = []
-            for _ in 0..<(pool.count * 4) {
+            // The first round leaves out the item on screen (pool[0]); then full rounds.
+            for _ in 0..<(pool.count - 1 + pool.count * 3) {
                 let next = deck.next(after: current, pool: pool, shuffle: true, using: &rng)
                 XCTAssertNotNil(next)
                 XCTAssertNotEqual(next, current, "never the same item twice in a row (seed \(seed))")
                 shown.append(next!)
                 current = next
             }
-            for round in 0..<4 {
-                let slice = shown[(round * pool.count)..<((round + 1) * pool.count)]
-                XCTAssertEqual(Set(slice), Set(pool), "round \(round) shows every item once (seed \(seed))")
+            let first = shown.prefix(pool.count - 1)
+            XCTAssertEqual(Set(first), Set(pool.dropFirst()), "the first round is everything but the item on screen (seed \(seed))")
+            for round in 0..<3 {
+                let start = pool.count - 1 + round * pool.count
+                let slice = shown[start..<(start + pool.count)]
+                XCTAssertEqual(Set(slice), Set(pool), "round \(round + 1) shows every item once (seed \(seed))")
             }
         }
     }

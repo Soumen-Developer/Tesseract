@@ -279,9 +279,16 @@ public final class WallpaperController {
             }
             guard let p = players[s.videoID] else { return nil }
             let w = WallpaperWindow(screen: screen, player: p.player, fit: plan.fit)
-            return PlacedWindow(window: w, videoID: s.videoID, screenKey: s.key, ready: true)
+            // Replacing something on screen: shown once it has a frame (no swap to black).
+            return PlacedWindow(window: w, videoID: s.videoID, screenKey: s.key, ready: shown.isEmpty)
         }
         let transition = settings?.slideshow.transition ?? .crossfade
+        for p in placed where !p.ready && p.window.hasPlayer {
+            let key = p.screenKey
+            p.window.whenReadyForDisplay(timeout: Self.videoReadyTimeout) { [weak self] in
+                self?.windowReady(screenKey: key, generation: generation, transition: transition)
+            }
+        }
         for s in plan.screens where s.kind == .image {
             guard let screen = byKey[s.key] else { continue }
             preparePicture(s, screen: screen, generation: generation, transition: transition)
@@ -325,8 +332,23 @@ public final class WallpaperController {
         if let image {
             pictureCache[key] = image
             placed[index].window.setPicture(image)
+            placed[index].ready = true
+        } else {
+            // Undecodable: no window rather than a black one, so the system wallpaper shows there
+            // (and a lid session uses its still).
+            placed[index].window.tearDown()
+            placed.remove(at: index)
         }
-        placed[index].ready = true   // an undecodable picture shows black rather than nothing forever
+        revealIfReady(generation: generation, transition: transition)
+    }
+
+    /// The longest a swapped-in video waits for its first frame before it is shown anyway.
+    static let videoReadyTimeout: TimeInterval = 1
+
+    private func windowReady(screenKey: String, generation: Int, transition: SlideTransition) {
+        guard generation == rebuildGeneration,
+              let index = placed.firstIndex(where: { $0.screenKey == screenKey && !$0.ready }) else { return }
+        placed[index].ready = true
         revealIfReady(generation: generation, transition: transition)
     }
 
@@ -410,13 +432,16 @@ public final class WallpaperController {
         }
         // A picture "plays" under the same rules: its gentle motion runs or holds still (a static
         // picture has nothing to pause, but counts as shown for the slideshow).
+        // The built-in screen's picture holds its motion still for the whole lid session (the
+        // clear included): the session's source is the frame shown when it began.
         for p in placed where p.window.isPicture && p.ready {
             let visible = p.window.occlusionState.contains(.visible)
             let conditions = PlaybackConditions(userPaused: s.userPaused, asleepOrLocked: asleep,
                                                 anyWindowVisible: visible, lowPowerMode: lowPower,
                                                 onBattery: onBattery)
             let play = PlaybackPolicy.shouldPlay(conditions, rules: s.pause, wallpaperEnabled: s.wallpaperEnabled)
-            p.window.setMotionPaused(!play)
+            let heldForLid = lidKey == p.screenKey
+            p.window.setMotionPaused(!play || heldForLid)
             if play { anyPlaying = true }
         }
         setPlaying(anyPlaying)
@@ -481,18 +506,21 @@ public final class WallpaperController {
     private func showLid() {
         guard let motion = lidMotion, let screen = builtInScreen() else { return }
         let key = Self.screenKey(screen)
-        if let placedWindow = placed.first(where: { $0.screenKey == key }), placedWindow.window.isPicture {
+        if let placedWindow = placed.first(where: { $0.screenKey == key }), placedWindow.window.isPicture,
+           !(revealed && placedWindow.ready && placedWindow.window.pictureImage == nil) {
             cancelStillLoad()
             // Not shown yet: the session starts once it is (`revealIfReady`).
-            guard revealed, placedWindow.ready, let image = placedWindow.window.pictureImage else { return }
+            guard revealed, placedWindow.ready else { return }
             if let session = lidSession, session.window === placedWindow.window, !session.isRemoved {
                 session.begin(motion: motion)
                 return
             }
             lidSession?.tearDownNow()
-            // The shown picture, options and placement baked in, at the screen's size: the effect
-            // starts from exactly what is on screen.
-            guard let renderer = lidRendererInstance(),
+            // The motion is held still for the session (`evaluatePlayback`), then the source is the
+            // frame on screen: the shown picture (options and placement baked in), cropped to what
+            // the zoom and pan show. The aspect-fill fit scales the crop back exactly.
+            evaluatePlayback()
+            guard let image = placedWindow.window.visiblePicture(), let renderer = lidRendererInstance(),
                   let source = lidEnvironment.makeStillSource(image, renderer.device) else { return }
             startSession(window: placedWindow.window, key: key, screen: screen, source: source, ownsWindow: false,
                          motion: motion)
@@ -590,7 +618,8 @@ public final class WallpaperController {
                     self.stillLoading = nil
                     guard let motion = self.lidMotion, self.lidSession == nil || self.lidSession?.isRemoved == true,
                           let screen = self.builtInScreen(), Self.screenKey(screen) == key,
-                          !self.placed.contains(where: { $0.screenKey == key }) else { return }
+                          !self.placed.contains(where: { $0.screenKey == key && ($0.window.hasPlayer || $0.window.pictureImage != nil) })
+                    else { return }
                     guard let image else {
                         self.stillUnavailable("decode-failed")
                         return

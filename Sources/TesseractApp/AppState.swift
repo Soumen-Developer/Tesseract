@@ -42,7 +42,7 @@ final class AppState: ObservableObject {
     }
 
     @Published var isPlaying = false
-    /// Overall progress (0...1) of the running `addVideos` batch; nil when idle.
+    /// Overall progress (0...1) of the running `addItems` batch; nil when idle.
     @Published var importProgress: Double?
     @Published var lastError: String?
     /// `--start-paused`: pauses this session only; never written to the stored settings.

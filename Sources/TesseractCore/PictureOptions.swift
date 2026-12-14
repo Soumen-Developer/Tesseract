@@ -167,7 +167,8 @@ public struct SlideshowSettings: Codable, Equatable, Sendable {
 }
 
 /// Picks the next slideshow item. In order: the one after the current, wrapping around. Shuffled:
-/// a shuffled round of every item, each shown once before any repeats, never the same item twice
+/// a shuffled round of every item, each shown once before any repeats (the first round leaves out
+/// the item already on screen), never the same item twice
 /// in a row (also across rounds); items added to or removed from the pool mid-round join or leave
 /// the round in progress. Not persisted (a relaunch starts a new round).
 public struct SlideshowDeck: Sendable {
@@ -197,13 +198,18 @@ public struct SlideshowDeck: Sendable {
             return pool[(index + 1) % pool.count]
         }
         guard pool.count > 1 else { return pool[0] }
-        // Follow the pool: drop items that left it, add new ones to this round.
         let members = Set(pool)
-        remaining.removeAll { !members.contains($0) }
-        let added = pool.filter { !dealt.contains($0) }
-        if !added.isEmpty {
-            remaining.append(contentsOf: added)
-            remaining.shuffle(using: &rng)
+        if dealt.isEmpty {
+            // The first round: every item except the one already on screen (it has been seen).
+            remaining = pool.filter { $0 != current }.shuffled(using: &rng)
+        } else {
+            // Follow the pool: drop items that left it, add new ones to this round.
+            remaining.removeAll { !members.contains($0) }
+            let added = pool.filter { !dealt.contains($0) }
+            if !added.isEmpty {
+                remaining.append(contentsOf: added)
+                remaining.shuffle(using: &rng)
+            }
         }
         dealt = members
         if remaining.isEmpty || remaining == [current] {

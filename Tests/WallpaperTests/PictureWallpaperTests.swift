@@ -161,6 +161,157 @@ final class PictureWallpaperTests: XCTestCase {
         XCTAssertNil(third.contentView?.layer?.animation(forKey: "tesseract.fade"))
     }
 
+    func testSwappedInVideoWaitsForItsFirstFrame() throws {
+        let (controller, a, _) = try makeController(motion: .off)
+        var settings = Self.settings(id: a, motion: .off)
+        settings.pause.whenCovered = false
+        controller.apply(settings)
+        let picture = try waitForPicture(controller)
+        // A video whose file never yields a frame (empty): the picture stays up until the 1 s
+        // timeout, then the video crossfades in over it.
+        let videoID = UUID()
+        FileManager.default.createFile(atPath: root.appendingPathComponent("v.mov").path, contents: Data())
+        let libraryFile = root.appendingPathComponent("library.json")
+        var items = try JSONDecoder().decode([VideoItem].self, from: Data(contentsOf: libraryFile))
+        items.append(VideoItem(id: videoID, name: "v", fileName: "v.mov", thumbnailName: "v.jpg", pixelWidth: 1920,
+                               pixelHeight: 1080, duration: 1, addedAt: Date()))
+        try JSONEncoder().encode(items).write(to: libraryFile)
+        let second = WallpaperController(library: VideoLibrary(root: root))
+        controller.stop()
+        self.controller = second
+        second.apply(settings)
+        let first = try waitForPicture(second)
+        settings.assignment.allScreensVideoID = videoID
+        second.apply(settings)
+        spin(0.3)
+        XCTAssertTrue(first.isVisible, "the picture stays while the video has no frame")
+        XCTAssertFalse(second.placedWindows.contains { $0.isVisible }, "the video window isn't shown yet")
+        spin(until: { second.placedWindows.contains { $0.isVisible } }, timeout: 2)
+        XCTAssertTrue(second.placedWindows.allSatisfy { $0.hasPlayer && $0.isVisible }, "shown after the timeout")
+        spin(until: { !first.isVisible }, timeout: 2)
+        XCTAssertFalse(first.isVisible, "the old picture goes after the crossfade")
+        _ = picture
+    }
+
+    func testUndecodablePictureShowsNoWindowAndLidUsesTheSystemStill() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("no Metal device") }
+        let (controller, id, calls) = try makeController(motion: .off)
+        // Corrupt the stored picture.
+        let items = try JSONDecoder().decode([VideoItem].self,
+                                             from: Data(contentsOf: root.appendingPathComponent("library.json")))
+        try Data("not a picture".utf8).write(to: root.appendingPathComponent(items[0].fileName))
+        controller.apply(Self.settings(id: id, motion: .off))
+        spin(until: { controller.placedWindows.isEmpty }, timeout: 3)
+        XCTAssertTrue(controller.placedWindows.isEmpty, "no black window in place of the wallpaper")
+        controller.setLid(WallpaperLidState(motion: {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.3 }, blur: true, active: true)
+        }))
+        XCTAssertEqual(calls.urlAsked, 1, "the lid effect falls back to the system wallpaper's still")
+        controller.setLid(nil)
+    }
+
+    // MARK: - Lid source under motion
+
+    /// A horizontal and vertical gradient at `width` × `height`: red follows x, green follows y (top down).
+    static func gradient(width: Int, height: Int) throws -> CGImage {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let o = (y * width + x) * 4
+                pixels[o] = UInt8(x * 255 / max(1, width - 1))
+                pixels[o + 1] = UInt8(y * 255 / max(1, height - 1))
+                pixels[o + 2] = 128
+            }
+        }
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+        return try XCTUnwrap(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                     bytesPerRow: width * 4, space: space,
+                                     bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                     provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent))
+    }
+
+    func testVisiblePictureMatchesTheFrozenZoomAndPan() throws {
+        guard let screen = NSScreen.screens.first else { throw XCTSkip("no screen") }
+        let window = WallpaperWindow(screen: screen, pictureMotion: .medium)
+        windows.append(window)
+        let w = Int(screen.frame.width), h = Int(screen.frame.height)   // 1 px per point is enough here
+        let image = try Self.gradient(width: w, height: h)
+        window.setPicture(image)
+        window.orderFront(nil)
+        spin(0.1)   // the animation starts once committed
+        // Paused half-way through the zoom (15 s of 30): scale 1.05, pan 2 % right and 1 % up.
+        window.setMotionPaused(true)
+        let layer = try XCTUnwrap(window.motionLayer)
+        layer.timeOffset += 15
+        spin(0.05)
+        let t = try XCTUnwrap(layer.presentation()).transform
+        XCTAssertEqual(Double(t.m11), 1.05, accuracy: 0.002, "half-way zoom")
+        XCTAssertEqual(Double(t.m41), 0.02 * Double(w), accuracy: 1, "half-way pan")
+        let rect = try XCTUnwrap(window.visiblePictureRect())
+        XCTAssertEqual(Double(rect.width), Double(w) / 1.05, accuracy: 2)
+        XCTAssertEqual(Double(rect.height), Double(h) / 1.05, accuracy: 2)
+        let crop = try XCTUnwrap(window.visiblePicture())
+
+        // What is on screen, rendered independently from the paused presentation tree.
+        let host = try XCTUnwrap(layer.superlayer?.presentation())
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        host.render(in: context)
+        let shown = try XCTUnwrap(context.makeImage())
+        for fx in [0.1, 0.5, 0.9] {
+            for fy in [0.1, 0.5, 0.9] {
+                let screenPixel = try Self.pixel(shown, x: Int(Double(w) * fx), y: Int(Double(h) * fy))
+                let sourcePixel = try Self.pixel(crop, x: Int(Double(crop.width) * fx), y: Int(Double(crop.height) * fy))
+                XCTAssertEqual(Double(screenPixel[0]), Double(sourcePixel[0]), accuracy: 2, "red at (\(fx), \(fy))")
+                XCTAssertEqual(Double(screenPixel[1]), Double(sourcePixel[1]), accuracy: 2, "green at (\(fx), \(fy))")
+            }
+        }
+        // Without motion the whole picture is the source, untouched.
+        let still = WallpaperWindow(screen: screen, pictureMotion: .off)
+        windows.append(still)
+        still.setPicture(image)
+        XCTAssertTrue(still.visiblePicture() === image)
+    }
+
+    func testLidSessionHoldsMotionAndUsesTheVisibleRegion() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("no Metal device") }
+        let (controller, id, calls) = try makeController(motion: .medium)
+        var settings = Self.settings(id: id, motion: .medium)
+        settings.pause.whenCovered = false
+        controller.apply(settings)
+        let window = try waitForPicture(controller)
+        let layer = try XCTUnwrap(window.motionLayer)
+        XCTAssertFalse(window.isMotionPaused)
+        // Somewhere mid-zoom when the lid starts.
+        window.setMotionPaused(true)
+        layer.timeOffset += 15
+        spin(0.05)
+        controller.setLid(WallpaperLidState(motion: {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.3 }, blur: true, active: true)
+        }))
+        XCTAssertTrue(window.isMotionPaused, "held still for the session")
+        let source = try XCTUnwrap(calls.stillImages.first)
+        let rect = try XCTUnwrap(window.visiblePictureRect())
+        let picture = try XCTUnwrap(window.pictureImage)
+        XCTAssertLessThan(source.width, picture.width, "the source is the zoomed-in region")
+        XCTAssertEqual(source.width, Int(rect.width))
+        XCTAssertEqual(source.height, Int(rect.height))
+        let expected = try XCTUnwrap(picture.cropping(to: rect))
+        for (x, y) in [(0, 0), (source.width / 2, source.height / 2), (source.width - 1, source.height - 1)] {
+            XCTAssertEqual(try Self.pixel(source, x: x, y: y), try Self.pixel(expected, x: x, y: y))
+        }
+        let pausedAt = layer.timeOffset
+        controller.setLid(nil)
+        spin(until: { !controller.lidStatus.running })
+        XCTAssertFalse(controller.lidStatus.running)
+        XCTAssertFalse(window.isMotionPaused, "the motion resumes after the clear")
+        XCTAssertEqual(layer.speed, 1)
+        XCTAssertGreaterThan(layer.convertTime(CACurrentMediaTime(), from: nil), pausedAt - 0.01,
+                             "from where it stopped, not from the start")
+    }
+
     // MARK: - Lid source
 
     func testPictureWindowLidUsesItsPreparedImage() throws {

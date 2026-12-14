@@ -141,6 +141,37 @@ public final class WallpaperWindow: NSWindow {
 
     public var isMotionPaused: Bool { motionPaused }
 
+    /// The part of `pictureImage` on screen right now, in its pixels (origin top left): the whole
+    /// image without motion, else the region the zoom and pan show (read from the presentation
+    /// layer, so it is exact while the motion is paused). Nil before the picture is set.
+    public func visiblePictureRect() -> CGRect? {
+        guard let image = pictureImage, let layer = motionLayer else { return nil }
+        let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        guard layer.animation(forKey: Self.motionKey) != nil else { return full }
+        let t = (layer.presentation() ?? layer).transform
+        let w = layer.bounds.width, h = layer.bounds.height
+        guard t.m11 > 0, t.m22 > 0, w > 0, h > 0 else { return full }
+        // Around the layer's centre a content point p shows at (m11·px + m41, m22·py + m42). The
+        // screen spans ±w/2, ±h/2, so the content shown is ((±w/2 − m41) / m11, (±h/2 − m42) / m22).
+        let left = (-w / 2 - t.m41) / t.m11 + w / 2
+        let width = w / t.m11
+        // Layer y grows up unless the geometry is flipped; the image's rows run top down.
+        let lowY = (-h / 2 - t.m42) / t.m22 + h / 2
+        let height = h / t.m22
+        let top = layer.contentsAreFlipped() ? lowY : h - (lowY + height)
+        let kx = CGFloat(image.width) / w, ky = CGFloat(image.height) / h
+        let rect = CGRect(x: left * kx, y: top * ky, width: width * kx, height: height * ky).integral
+        return rect.intersection(full)
+    }
+
+    /// `pictureImage` cropped to what is on screen (`visiblePictureRect`): the lid source, so an
+    /// effect starts from exactly the frame shown even mid-zoom.
+    public func visiblePicture() -> CGImage? {
+        guard let image = pictureImage, let rect = visiblePictureRect() else { return nil }
+        if rect.size == CGSize(width: image.width, height: image.height) { return image }
+        return image.cropping(to: rect) ?? image
+    }
+
     private func pause(_ layer: CALayer) {
         let now = layer.convertTime(CACurrentMediaTime(), from: nil)
         layer.speed = 0
@@ -173,6 +204,29 @@ public final class WallpaperWindow: NSWindow {
         animation.isRemovedOnCompletion = false
         animation.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30)
         return animation
+    }
+
+    // MARK: Ready for display
+
+    private var readyObservation: NSKeyValueObservation?
+
+    /// Calls `ready` once (on the main thread) when the player layer has a frame to show, at once if
+    /// it has one already (or the window has no player), or after `timeout` at the latest, so a
+    /// video swapped in never fades in from black.
+    func whenReadyForDisplay(timeout: TimeInterval, _ ready: @escaping () -> Void) {
+        guard let playerLayer, !playerLayer.isReadyForDisplay else { ready(); return }
+        var fired = false
+        let fire: () -> Void = { [weak self] in
+            guard !fired else { return }
+            fired = true
+            self?.readyObservation = nil
+            ready()
+        }
+        readyObservation = playerLayer.observe(\.isReadyForDisplay, options: [.new]) { layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { fire() } }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { MainActor.assumeIsolated { fire() } }
     }
 
     // MARK: Fade in
@@ -242,6 +296,7 @@ public final class WallpaperWindow: NSWindow {
 
     /// Detaches the player and removes the window from screen.
     public func tearDown() {
+        readyObservation = nil
         playerLayer?.player = nil
         motionLayer?.removeAllAnimations()
         motionLayer?.contents = nil

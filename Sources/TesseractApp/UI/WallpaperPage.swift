@@ -154,7 +154,7 @@ struct WallpaperPage: View {
             }
             RowDivider()
             SettingRow(symbol: "lock.display", tint: Color(red: 0.25, green: 0.55, blue: 0.85), title: "Match lock screen",
-                       detail: "Use a still from the video as your lock screen and desktop picture. "
+                       detail: "Use a still from the video, or the picture itself, as your lock screen and desktop picture. "
                            + "Turning this off puts your original wallpaper back. "
                            + "Dynamic and Aerial wallpapers come back as a still picture.") {
                 Toggle("Match lock screen", isOn: Binding(get: { state.settings.matchLockScreen },
@@ -177,7 +177,8 @@ struct WallpaperPage: View {
                 .toggleStyle(.switch)
         }
         RowDivider()
-        SettingRow(symbol: "square.on.square", tint: Color(red: 0.55, green: 0.35, blue: 0.95), title: "Transition") {
+        SettingRow(symbol: "square.on.square", tint: Color(red: 0.55, green: 0.35, blue: 0.95), title: "Transition",
+                   detail: "Used for every wallpaper change, not only the slideshow's.") {
             Picker("Transition", selection: Binding(get: { state.settings.slideshow.transition },
                                                     set: { state.settings.slideshow.transition = $0 })) {
                 Text("Crossfade").tag(SlideTransition.crossfade)
@@ -267,7 +268,9 @@ private struct LibrarySection: View {
                 if library.items.isEmpty {
                     emptyState
                 } else {
-                    if library.items.contains(where: \.isPicture), library.items.contains(where: { !$0.isPicture }) {
+                    // Shown while both kinds exist, or while a filter is on (so it can be turned off).
+                    if filter != .all
+                        || (library.items.contains(where: \.isPicture) && library.items.contains(where: { !$0.isPicture })) {
                         Picker("Show", selection: $filter) {
                             Text("All").tag(LibraryFilter.all)
                             Text("Videos").tag(LibraryFilter.videos)
@@ -295,6 +298,12 @@ private struct LibrarySection: View {
                     .strokeBorder(Theme.cyan, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
                     .opacity(dropTargeted ? 0.9 : 0)
             )
+            .onChange(of: library.items.map(\.kind)) { kinds in
+                // The filtered kind ran out (its last item removed): show everything again.
+                if filter == .videos && !kinds.contains(.video) || filter == .pictures && !kinds.contains(.image) {
+                    filter = .all
+                }
+            }
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
                 VideoFiles.load(from: providers, into: state) { urls in add(urls) }
             }

@@ -123,26 +123,31 @@ struct PictureOptionsSheet: View {
 
     /// The preview is baked the way the wallpaper is (`PictureCompositor`), at preview scale: the
     /// screen's pixel width maps to the preview's, so centre, tile and blur look as they will.
+    /// Resizing and baking both run off the main thread.
     private func renderPreview() async {
         guard let source, let screen else { return }
         let options = draft
-        let screenPixels = screen.frame.width * screen.backingScaleFactor
+        let screenWidth = screen.frame.width * screen.backingScaleFactor
+        let screenHeight = screen.frame.height * screen.backingScaleFactor
         let width = Int(Self.previewWidth * 2)
         let height = Int((Self.previewWidth * 2 / aspect).rounded())
-        let factor = CGFloat(width) / max(screenPixels, 1)
-        // The stored picture is shown at its own pixel size for centre and tile: scale it the same.
-        let fullWidth = CGFloat(item.pixelWidth) * factor
-        let scaled = Self.resized(source, width: max(1, Int(fullWidth.rounded())),
-                                  height: max(1, Int((CGFloat(item.pixelHeight) * factor).rounded())))
+        let factor = CGFloat(width) / max(screenWidth, 1)
+        // Centre and tile show the picture at the size the wallpaper decodes it to: its own pixel
+        // size, capped at twice the screen's long side (as `WallpaperController` does).
+        let cap = 2 * max(screenWidth, screenHeight)
+        let longSide = CGFloat(max(item.pixelWidth, item.pixelHeight, 1))
+        let decoded = min(1, cap / longSide)
+        let shownWidth = max(1, Int((CGFloat(item.pixelWidth) * decoded * factor).rounded()))
+        let shownHeight = max(1, Int((CGFloat(item.pixelHeight) * decoded * factor).rounded()))
         let scale = screen.backingScaleFactor * factor
         let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-            guard let scaled else { return nil }
+            guard let scaled = Self.resized(source, width: shownWidth, height: shownHeight) else { return nil }
             return PictureCompositor.render(scaled, options: options, width: width, height: height, scale: scale)
         }.value
         if !Task.isCancelled { preview = image }
     }
 
-    private static func resized(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+    private nonisolated static func resized(_ image: CGImage, width: Int, height: Int) -> CGImage? {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
