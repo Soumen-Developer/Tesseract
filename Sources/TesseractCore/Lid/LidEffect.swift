@@ -12,11 +12,11 @@ public enum LidEffectGroup: String, CaseIterable {
         }
     }
 
-    /// The group's effects, in display order.
+    /// The group's effects, in display order (10, 6 and 4: shown four to a row).
     public var effects: [LidEffect] {
         switch self {
-        case .classic: return [.duo, .ghost, .roll, .shutter, .flex, .fade, .iris, .tilt, .glassPlane, .curtain, .blinds]
-        case .sciFi: return [.warp, .hologram, .eventHorizon, .tesseractFold, .matrixRain]
+        case .classic: return [.duo, .ghost, .roll, .shutter, .flex, .fade, .iris, .tilt, .curtain, .blinds]
+        case .sciFi: return [.warp, .hologram, .eventHorizon, .tesseractFold, .glassPlane, .matrixRain]
         case .playful: return [.pixelDissolve, .melt, .ripple, .shatter]
         }
     }
@@ -128,40 +128,41 @@ public enum LidEffect: Int, CaseIterable, Codable, Sendable {
         }
     }
 
-    /// An SF Symbol name. Resolve through the app's `SymbolCompat` before showing it.
+    /// An SF Symbol name, available on macOS 13 except `macbook` (macOS 14), which the app's
+    /// `SymbolCompat` swaps for `laptopcomputer` there. Resolve through it before showing one.
     public var symbol: String {
         switch self {
         case .duo: return "macbook"
         case .fade: return "circle.lefthalf.filled"
         case .iris: return "camera.aperture"
         case .tilt: return "rotate.3d"
-        case .warp: return "tornado"
+        case .warp: return "wind"
         case .hologram: return "cube.transparent"
         case .blinds: return "blinds.horizontal.closed"
-        case .eventHorizon: return "smallcircle.filled.circle"
+        case .eventHorizon: return "hurricane"
         case .tesseractFold: return "cube"
         case .glassPlane: return "rectangle.on.rectangle.angled"
         case .matrixRain: return "terminal"
-        case .pixelDissolve: return "square.grid.3x3"
+        case .pixelDissolve: return "checkerboard.rectangle"
         case .melt: return "drop"
-        case .ripple: return "wave.3.right"
+        case .ripple: return "water.waves"
         case .shatter: return "burst"
-        case .curtain: return "rectangle.split.2x1"
+        case .curtain: return "curtains.closed"
         case .ghost: return "trapezoid.and.line.horizontal"
         case .roll: return "scroll"
-        case .shutter: return "rectangle.grid.1x2"
+        case .shutter: return "roller.shade.closed"
         case .flex: return "rectangle.compress.vertical"
         }
     }
 
-    /// One plain sentence for the effect picker.
+    /// One plain sentence for the effect picker, short enough for three lines of a grid tile.
     public var summary: String {
         switch self {
         case .duo: return "Your desktop shrinks into the hinge as the lid closes."
         case .fade: return "Your desktop gently fades to black."
         case .iris: return "A circle closes in on your desktop, like a camera lens."
         case .tilt: return "Your desktop tips backwards and dims as the lid closes."
-        case .warp: return "Your desktop streaks toward the hinge like a jump to light speed."
+        case .warp: return "Your desktop streaks away like a jump to light speed."
         case .hologram: return "Your desktop flickers into a cyan hologram and fades out."
         case .blinds: return "Slats close one by one, like window blinds."
         case .eventHorizon: return "Your desktop swirls into a black hole."
@@ -171,11 +172,11 @@ public enum LidEffect: Int, CaseIterable, Codable, Sendable {
         case .pixelDissolve: return "Your desktop breaks into big pixels that fall away."
         case .melt: return "Your desktop drips down the screen like melting wax."
         case .ripple: return "Waves ripple out from the hinge and wash your desktop away."
-        case .shatter: return "Your desktop cracks like glass and the pieces fall to the hinge."
+        case .shatter: return "Your desktop cracks like glass and the pieces fall away."
         case .curtain: return "Your desktop draws to the middle like a pair of curtains."
         case .ghost: return "Your desktop tilts away behind the lid and softly blurs."
-        case .roll: return "Your desktop curls up like a poster and rolls down to the hinge."
-        case .shutter: return "Panels slide down and stack at the hinge like a roller shutter."
+        case .roll: return "Your desktop rolls up like a poster, down to the hinge."
+        case .shutter: return "Panels slide down and stack up like a roller shutter."
         case .flex: return "Your screen bends and squashes down onto the hinge."
         }
     }

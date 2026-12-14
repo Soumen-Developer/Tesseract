@@ -70,19 +70,6 @@ public struct LidSettings: Codable, Equatable {
     }
     public var blur = true
 
-    /// Legacy bridge onto `effect` for code not yet moved to `LidEffect`. Effects without a
-    /// wallpaper preset read as `.duo`. Not stored: only `effect` is encoded.
-    public var wallpaperPreset: WallpaperLidPreset {
-        get { WallpaperLidPreset(rawValue: effect.name) ?? .duo }
-        set { effect = LidEffect(newValue) }
-    }
-
-    /// Legacy bridge onto `effect`, as `wallpaperPreset`. Effects without a desktop preset read as `.duo`.
-    public var desktopPreset: DesktopLidPreset {
-        get { DesktopLidPreset(rawValue: effect.name) ?? .duo }
-        set { effect = LidEffect(newValue) }
-    }
-
     private enum CodingKeys: String, CodingKey {
         case enabled, mode, effect, useFixedStart, thresholdDegrees, clearSeconds, blur
         // Decode-only: settings saved before the single effect.

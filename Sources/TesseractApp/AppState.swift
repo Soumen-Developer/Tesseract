@@ -369,7 +369,7 @@ final class AppState: ObservableObject {
         return allowed
     }
 
-    /// The Lid Effects page's "Try it": plays the 3 s demo sweep with the selected presets in the
+    /// The Lid Effects page's "Try it": plays the 3 s demo sweep with the selected effect in the
     /// effective mode (full desktop only with Screen Recording already allowed), through the same
     /// override path as `--lid-demo`. Never changes the stored settings; ignored while one plays.
     func tryLidEffect() {

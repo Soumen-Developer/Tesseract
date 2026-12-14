@@ -14,7 +14,8 @@ import Wallpaper
 ///   Open at login item (`SMAppService.mainApp`), quits (used by uninstall).
 /// - `--start-paused`: starts paused for this session only, without saving it (used for resource checks).
 /// - `--render-screenshots <dir>`: draws the settings pages and the first onboarding step into
-///   `<dir>/<page>.png` with demo data, then quits. Never plays or touches the system wallpaper.
+///   `<dir>/<page>.png` with demo data (plus `lid-effects.png`, the whole effect grid, and
+///   `lid-finetune.png`), then quits. Never plays or touches the system wallpaper.
 /// - `--render-lid-frames <effect> <dir> [image] [p,p,…]`: renders a built-in test picture (or
 ///   `image`) through the lid effect (`duo`, `fade`, `iris`, `tilt`, … by stored name) offscreen at
 ///   p = 0, 0.25, 0.5, 0.75 and 0.9 (or the comma-separated progress values given) into

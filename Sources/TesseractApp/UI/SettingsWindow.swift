@@ -422,8 +422,9 @@ struct PageScroll<Content: View>: View {
 // MARK: - Screenshots (--render-screenshots <dir>)
 
 /// Draws each settings page into `<dir>/<page>.png` and the first and features steps of the guide
-/// into `onboarding.png` and `onboarding-features.png` (plus `lid-finetune.png`, the Lid Effects
-/// page scrolled to Fine-tune), at 2×, using a throwaway demo library and
+/// into `onboarding.png` and `onboarding-features.png` (plus `lid-effects.png`, the whole effect
+/// grid in a window made tall enough for it, and `lid-finetune.png`, the Lid Effects page scrolled
+/// to Fine-tune with "Fixed starting angle" on), at 2×, using a throwaway demo library and
 /// settings domain, then quits. Never starts playback or touches the system wallpaper. The lid
 /// controls are drawn as if the Mac had the lid-angle sensor (`assumeLidSensor`).
 @MainActor
@@ -462,12 +463,24 @@ enum ScreenshotRenderer {
                 // The Advanced page needs a few one-second samples for its numbers and sparklines.
                 try await Task.sleep(nanoseconds: page == .advanced ? 3_200_000_000 : 700_000_000)
                 try capture(settings.window, to: dir.appendingPathComponent("\(page.rawValue).png"))
-                if page == .lid {
-                    // The lower half of the page: the sliders and Soft blur.
+                if page == .lid, let window = settings.window {
+                    // The whole effect grid: the window grows to fit it, scrolled to the section.
+                    let frame = window.frame
+                    window.setFrame(NSRect(origin: frame.origin,
+                                           size: NSSize(width: frame.width, height: Self.effectsWindowHeight)),
+                                    display: false)
+                    settings.navigation.lidScrollTarget = LidPage.effectsAnchor
+                    try await Task.sleep(nanoseconds: 900_000_000)
+                    try capture(window, to: dir.appendingPathComponent("lid-effects.png"))
+                    window.setFrame(frame, display: false)
+                    // The lower half of the page: the starting angle, the clear time and Soft blur,
+                    // with the fixed angle on so its slider shows.
+                    state.settings.lid.useFixedStart = true
                     settings.navigation.lidScrollTarget = LidPage.fineTuneAnchor
                     try await Task.sleep(nanoseconds: 700_000_000)
-                    try capture(settings.window, to: dir.appendingPathComponent("lid-finetune.png"))
+                    try capture(window, to: dir.appendingPathComponent("lid-finetune.png"))
                     settings.navigation.lidScrollTarget = nil
+                    state.settings.lid.useFixedStart = false
                 }
             }
             settings.close()
@@ -487,6 +500,9 @@ enum ScreenshotRenderer {
     }
 
     private struct CaptureError: Error {}
+
+    /// Tall enough for the Lid Effects page's whole Effect section (its three groups of tiles).
+    static let effectsWindowHeight: CGFloat = 1000
 
     /// `bitmapImageRepForCachingDisplay` + `cacheDisplay`, at 2× whatever the backing scale.
     static func capture(_ window: NSWindow?, to url: URL) throws {

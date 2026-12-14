@@ -4,8 +4,9 @@ import SwiftUI
 import TesseractCore
 
 // The Lid Effects page: the main switch, where the effect shows (wallpaper only or the whole
-// desktop), the preset, a "Try it" preview and the fine-tuning. On a Mac without the lid-angle
-// sensor it only explains why there is nothing to set.
+// desktop), the effect (one grid of 20, grouped Classic, Sci-fi and Playful, shared by both
+// modes), a "Try it" preview and the fine-tuning. On a Mac without the lid-angle sensor (or one
+// that can't be checked yet) it only explains why there is nothing to set.
 
 private struct AssumeLidSensorKey: EnvironmentKey {
     static let defaultValue = false
@@ -25,7 +26,8 @@ struct LidPage: View {
     @EnvironmentObject private var navigation: SettingsNavigation
     @Environment(\.assumeLidSensor) private var assumeLidSensor
 
-    /// The Fine-tune section's scroll anchor (used by `--render-screenshots`).
+    /// The Effect and Fine-tune sections' scroll anchors (used by `--render-screenshots`).
+    static let effectsAnchor = "lid.effects"
     static let fineTuneAnchor = "lid.fineTune"
 
     /// The knob's value while a slider is dragged (written to the settings on release).
@@ -35,8 +37,9 @@ struct LidPage: View {
     static let screenRecordingURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
 
     private var sensorAvailable: Bool { assumeLidSensor || state.lidSensorAvailable == true }
-    /// Never probed: the Mac has been in clamshell mode (lid closed on an external display) since
-    /// launch, so there was no built-in screen to check with.
+    /// Never probed: there has been no built-in screen to check with since launch, either because
+    /// the lid is closed on an external display or because this Mac has no lid at all (a Mac mini,
+    /// say). The copy has to fit both.
     private var sensorUnknown: Bool { state.lidSensorAvailable == nil }
     private var lid: LidSettings { state.settings.lid }
     /// Everything below the main switch is dimmed and locked while lid effects are off ("Try it"
@@ -63,10 +66,10 @@ struct LidPage: View {
         HStack(alignment: .top, spacing: 14) {
             IconBadge(symbol: SettingsPage.lid.symbol, tint: .gray, size: 30)
             VStack(alignment: .leading, spacing: 3) {
-                Text(sensorUnknown ? "Open the lid to check" : "Not available on this Mac")
+                Text(sensorUnknown ? "Can't check for the lid sensor yet" : "Not available on this Mac")
                     .font(.system(size: 13, weight: .medium))
                 Text(sensorUnknown
-                     ? "The lid is closed, so Tesseract can't check for the lid-angle sensor yet. Open your MacBook's lid and this page updates."
+                     ? "If this Mac has a lid, open it and this page updates. Macs without a lid (like a Mac mini) can't use lid effects."
                      : "This Mac doesn't have the lid-angle sensor lid effects need. They work on most recent Apple-silicon MacBooks.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -93,7 +96,8 @@ struct LidPage: View {
         }
 
         modeSection
-        presetSection
+        effectSection
+            .id(Self.effectsAnchor)
         fineTuneSection
             .id(Self.fineTuneAnchor)
             .disabled(dimmed)
@@ -168,29 +172,24 @@ struct LidPage: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.5))
     }
 
-    // MARK: Presets
+    // MARK: Effect
 
-    private var presetSection: some View {
+    /// One grid for both modes: the selected effect with "Try it" on top, then the three groups.
+    private var effectSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Effect")
-            VStack(alignment: .leading, spacing: 14) {
-                presetGrid
-                    .disabled(dimmed)
-                    .opacity(dimmed ? 0.45 : 1)
-                HStack(spacing: 12) {
-                    Text(tryItHint)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button {
-                        state.tryLidEffect()
-                    } label: {
-                        Label(state.isLidDemoRunning ? "Playing…" : "Try it", systemImage: "play.fill")
+            VStack(alignment: .leading, spacing: 16) {
+                selectedEffect
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 0.5)
+                VStack(alignment: .leading, spacing: 18) {
+                    ForEach(LidEffectGroup.allCases, id: \.self) { group in
+                        effectGroup(group)
                     }
-                    .buttonStyle(GlowButtonStyle())
-                    .disabled(state.isLidDemoRunning)
                 }
+                .disabled(dimmed)
+                .opacity(dimmed ? 0.45 : 1)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,73 +197,120 @@ struct LidPage: View {
         }
     }
 
-    /// Says what "Try it" will play: it previews the effective mode, so while Whole desktop waits
-    /// for permission it plays the wallpaper preset, and says which. Wallpaper-only previews fade
-    /// Settings out for the demo (see `AppState.settingsStepsAside`).
-    private var tryItHint: String {
-        let stepAside = "Settings steps aside for 3 seconds so you can watch."
-        if lid.mode == .fullDesktop {
-            return state.screenCaptureAllowed
-                ? "Plays the effect for 3 seconds over your built-in screen."
-                : "Until Screen Recording is allowed, this plays the wallpaper effect (\(lid.wallpaperPreset.title)). \(stepAside)"
-        }
-        return "Plays on your built-in screen's wallpaper. \(stepAside)"
-    }
-
-    private var presetColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 12), count: 4)
-    }
-
-    @ViewBuilder
-    private var presetGrid: some View {
-        // Full desktop shows its own presets even while it waits for permission: they're what the
-        // user picked, and they apply as soon as Screen Recording is allowed.
-        LazyVGrid(columns: presetColumns, alignment: .leading, spacing: 12) {
-            if lid.mode == .fullDesktop {
-                ForEach(DesktopLidPreset.allCases, id: \.self) { preset in
-                    PresetTile(symbol: SymbolCompat.resolve(preset.symbol), title: preset.title, summary: Self.summary(preset),
-                               selected: lid.desktopPreset == preset) {
-                        state.settings.lid.desktopPreset = preset
-                    }
+    /// The chosen effect, said in full, and the "Try it" button that plays it.
+    private var selectedEffect: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                IconBadge(symbol: SymbolCompat.resolve(lid.effect.symbol), tint: Theme.deepCyan, size: 38)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lid.effect.title)
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(lid.effect.summary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            } else {
-                ForEach(WallpaperLidPreset.allCases, id: \.self) { preset in
-                    PresetTile(symbol: SymbolCompat.resolve(preset.symbol), title: preset.title, summary: Self.summary(preset),
-                               selected: lid.wallpaperPreset == preset) {
-                        state.settings.lid.wallpaperPreset = preset
+                Spacer(minLength: 12)
+                Button {
+                    state.tryLidEffect()
+                } label: {
+                    Label(state.isLidDemoRunning ? "Playing…" : "Try it", systemImage: "play.fill")
+                }
+                .buttonStyle(GlowButtonStyle())
+                .disabled(state.isLidDemoRunning)
+                .help("Preview \(lid.effect.title) for 3 seconds")
+            }
+            Text(tryItHint)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func effectGroup(_ group: LidEffectGroup) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(group.title.uppercased())
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundColor(Self.groupTint(group))
+                Text(Self.groupCaption(group))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.leading, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: effectColumns, alignment: .leading, spacing: 10) {
+                ForEach(group.effects, id: \.self) { effect in
+                    EffectTile(symbol: SymbolCompat.resolve(effect.symbol), title: effect.title,
+                               summary: effect.summary, selected: lid.effect == effect) {
+                        state.settings.lid.effect = effect
                     }
                 }
             }
         }
     }
 
-    static func summary(_ preset: WallpaperLidPreset) -> String {
-        switch preset {
-        case .duo: return "Tips back and fades, like a second lid."
-        case .fade: return "Fades gently away."
-        case .tilt: return "Leans back in 3D."
-        case .iris: return "Closes to a circle, like a camera."
+    /// Four per row, whatever the window's width.
+    private var effectColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4)
+    }
+
+    /// A few words on what a group feels like, for someone choosing for the first time.
+    static func groupCaption(_ group: LidEffectGroup) -> String {
+        switch group {
+        case .classic: return "Calm folds, fades and slides"
+        case .sciFi: return "Bold, futuristic and glowing"
+        case .playful: return "Fun, a little silly"
         }
     }
 
-    static func summary(_ preset: DesktopLidPreset) -> String {
-        switch preset {
-        case .duo: return "Grows from the hinge and dims."
-        case .fade: return "Fades to black."
-        case .iris: return "Closes to a circle, like a camera."
+    static func groupTint(_ group: LidEffectGroup) -> Color {
+        switch group {
+        case .classic: return Theme.cyan
+        case .sciFi: return Color(red: 0.62, green: 0.52, blue: 1.0)
+        case .playful: return Color(red: 1.0, green: 0.55, blue: 0.70)
         }
+    }
+
+    /// Says what "Try it" will play: it previews the effective mode, so while Whole desktop waits
+    /// for permission it plays on the wallpaper, and says so. Wallpaper-only previews fade Settings
+    /// out for the demo (see `AppState.settingsStepsAside`).
+    private var tryItHint: String {
+        let stepAside = "Settings steps aside for 3 seconds so you can watch."
+        if lid.mode == .fullDesktop {
+            return state.screenCaptureAllowed
+                ? "Try it plays the effect for 3 seconds over your built-in screen."
+                : "Until Screen Recording is allowed, Try it plays on your wallpaper only. \(stepAside)"
+        }
+        return "Try it plays on your built-in screen's wallpaper. \(stepAside)"
     }
 
     // MARK: Fine-tune
 
     private var fineTuneSection: some View {
         SettingsSection("Fine-tune") {
-            SettingRow(symbol: "angle", tint: Color(red: 0.30, green: 0.50, blue: 0.95), title: "Starts at",
-                       detail: "How far open the lid is when the effect begins. Higher starts sooner.") {
-                sliderControl(value: Binding(get: { lid.thresholdDegrees },
-                                             set: { state.settings.lid.thresholdDegrees = $0 }),
-                              draft: $draftThreshold, range: LidSettings.thresholdRange, step: 5,
-                              low: "60°", high: "140°", label: { "\(Int($0.rounded()))°" })
+            SettingRow(symbol: "pin.fill", tint: Color(red: 0.30, green: 0.50, blue: 0.95), title: "Fixed starting angle",
+                       detail: lid.useFixedStart
+                           ? "The effect begins when the lid passes the angle below."
+                           : "Off: the effect begins as soon as you start closing the lid, wherever it was.") {
+                Toggle("Fixed starting angle", isOn: Binding(get: { lid.useFixedStart },
+                                                             set: { state.settings.lid.useFixedStart = $0 }))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            if lid.useFixedStart {
+                RowDivider()
+                SettingRow(symbol: "angle", tint: Color(red: 0.36, green: 0.42, blue: 0.90),
+                           title: "Starts at",
+                           detail: "How far open the lid is when the effect begins. Higher starts sooner.") {
+                    sliderControl(value: Binding(get: { lid.thresholdDegrees },
+                                                 set: { state.settings.lid.thresholdDegrees = $0 }),
+                                  draft: $draftThreshold, range: LidSettings.thresholdRange, step: 5,
+                                  low: "60°", high: "140°", label: { "\(Int($0.rounded()))°" })
+                }
             }
             RowDivider()
             SettingRow(symbol: "timer", tint: Color(red: 0.95, green: 0.55, blue: 0.15), title: "Clear after holding still",
@@ -367,8 +413,8 @@ private struct ModeCard: View {
     }
 }
 
-/// A preset: its symbol, name and a one-line summary.
-private struct PresetTile: View {
+/// One effect in the grid: its symbol, name and a short summary (up to three lines).
+private struct EffectTile: View {
     let symbol: String
     let title: String
     let summary: String
@@ -378,15 +424,25 @@ private struct PresetTile: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6) {
-                IconBadge(symbol: symbol, tint: selected ? Theme.deepCyan : Color.gray.opacity(0.7), size: 28)
+                HStack(alignment: .top) {
+                    IconBadge(symbol: symbol, tint: selected ? Theme.deepCyan : Color.gray.opacity(0.7), size: 28)
+                    Spacer(minLength: 4)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundColor(Theme.cyan)
+                    }
+                }
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Text(summary)
-                    .font(.system(size: 11))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(3, reservesSpace: true)
             }
-            .padding(12)
+            .padding(10)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.white.opacity(selected ? 0.10 : 0.04)))
@@ -397,6 +453,7 @@ private struct PresetTile: View {
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
+        .help(summary)
         .accessibilityLabel("\(title): \(summary)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

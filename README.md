@@ -29,15 +29,16 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshots/lid.jpg" width="820" alt="Tesseract's Lid Effects settings page: the main switch, Wallpaper only or Whole desktop, and the Duo, Fade, Tilt and Iris effects">
+  <img src="docs/assets/screenshots/lid.jpg" width="820" alt="Tesseract's Lid Effects settings page: the main switch, Wallpaper only or Whole desktop, and the effect picker with Duo selected and a Try it button">
 </p>
 
 ---
 
 A tesseract is a cube that unfolds into the fourth dimension. **Tesseract** does something
 similar for your desktop: it adds a dimension your Mac didn't have. Drop in any video (or a
-picture) and it becomes a living, looping wallpaper on every screen, then quietly powers down the moment nobody
-can see it. Close your MacBook's lid slowly and the desktop folds away with it.
+picture) and it becomes a living, looping wallpaper on every screen, then quietly powers down
+the moment nobody can see it. Close your MacBook's lid slowly and the desktop folds away with
+it.
 
 It lives in the menu bar, has no Dock icon, asks for **no permissions** unless you choose the
 whole-desktop lid effect, and is free and open source under the GPL.
@@ -55,8 +56,9 @@ whole-desktop lid effect, and is free and open source under the GPL.
     <td width="33%" valign="top">
       <h3>◢ Lid effects</h3>
       <sub><b>AVAILABLE NOW · v0.2</b></sub>
-      <p>Your desktop reacts as you close the MacBook lid, with Duo, Fade, Tilt and Iris presets.
-      Choose wallpaper-only (no permissions) or the whole desktop.</p>
+      <p>Your desktop reacts as you close the MacBook lid, with 20 effects, from a gentle Duo
+      fold to Matrix Rain and Shatter. Choose wallpaper-only (no permissions) or the whole
+      desktop.</p>
     </td>
     <td width="33%" valign="top">
       <h3>⬭ Notch island</h3>
@@ -84,9 +86,9 @@ whole-desktop lid effect, and is free and open source under the GPL.
 - **Smart pausing.** Playback stops when the desktop is covered (including full-screen apps),
   when the Mac sleeps or locks, and in Low Power Mode. Pausing on battery is there too, off by
   default. Every rule is a switch under **Advanced**.
-- **Matching lock screen.** A still frame of the video (or the picture itself) becomes your macOS wallpaper, so the lock
-  screen and Mission Control match. Your original wallpaper is saved first and put back when you
-  switch the live wallpaper off or uninstall.
+- **Matching lock screen.** A still frame of the video (or the picture itself) becomes your
+  macOS wallpaper, so the lock screen and Mission Control match. Your original wallpaper is
+  saved first and put back when you switch the live wallpaper off or uninstall.
 - **Glass settings window**, a four-step first-run guide, and **Open at login**.
 
 ## ◈ Install in one command
@@ -156,8 +158,9 @@ The code is all here, and every release is built from it by GitHub Actions
 
 ## ◈ Lid effects
 
-Close your MacBook's lid slowly and the desktop reacts: it folds back, fades or closes like a
-camera, following the lid as it moves and coming back as you open it again. Lid effects are
+Close your MacBook's lid slowly and the desktop reacts: it folds back, fades, closes like a
+camera or does one of 17 other things, following the lid as it moves and coming back as you
+open it again. Lid effects are
 **off until you switch them on**. The first-run guide offers them already switched on if your
 Mac has the sensor.
 
@@ -168,19 +171,26 @@ Mac has the sensor.
 2. Click **Lid Effects** in the sidebar.
 3. Turn on the **Lid effects** switch. Pick an effect, and press **Try it** to preview it right
    away.
-4. Close the lid **slowly**. Once it passes about 100° the effect starts, and it grows as the
-   lid closes. Open the lid again and it reverses. Stop moving the lid for 2 seconds and the
-   screen goes back to normal.
+4. Close the lid **slowly**. The effect starts as soon as the lid moves down from where it was
+   resting, and it grows as the lid closes. Open the lid again and it reverses. Stop moving the
+   lid for 2 seconds and the screen goes back to normal.
 
 ### The choices
 
 | Setting | What it does |
 |---|---|
-| **Wallpaper only** (default) | Only your wallpaper moves; your windows stay put. Effects: **Duo**, **Fade**, **Tilt**, **Iris**. No permission needed. |
-| **Whole desktop** | Everything on the built-in screen folds away, windows too. Effects: **Duo**, **Fade**, **Iris**. Needs Screen Recording (see below). |
-| **Starts at** | How far open the lid is when the effect begins: 60° to 140°, default 100°. |
+| **Wallpaper only** (default) | Only your wallpaper moves; your windows stay put. No permission needed. |
+| **Whole desktop** | Everything on the built-in screen folds away, windows too. Needs Screen Recording (see below). |
+| **Effect** | One of 20, the same in both modes, grouped as **Classic** (Duo, Ghost, Roll, Shutter, Flex, Fade, Iris, Tilt, Curtain, Blinds), **Sci-fi** (Warp, Hologram, Event Horizon, Tesseract Fold, Glass Plane, Matrix Rain) and **Playful** (Pixel Dissolve, Melt, Ripple, Shatter). Each card says what it does in one line; **Try it** plays the chosen one for 3 seconds. Default: Duo. |
+| **Fixed starting angle** | Off (default): the effect starts as soon as you begin closing the lid, from wherever it was resting. On: it starts at the **Starts at** angle instead. |
+| **Starts at** | Shown with **Fixed starting angle** on: how far open the lid is when the effect begins, 60° to 140°, default 100°. |
 | **Clear after holding still** | Stop moving the lid for this long and the screen goes back to normal: 1 to 5 seconds, default 2. |
 | **Soft blur** | Softly blurs the picture as it folds away. |
+
+<p align="center">
+  <img src="docs/assets/screenshots/lid-effects.jpg" width="560" alt="The Lid Effects page's effect picker: 20 effects in Classic, Sci-fi and Playful groups, each card with a symbol and a one-line summary, and Try it for the selected one">
+  <br><sub><b>The effect picker.</b> Pick a card, then <b>Try it</b>.</sub>
+</p>
 
 You can also switch lid effects on and off from the menu-bar cube (**Lid Effects**, checked
 while they're on).
@@ -191,9 +201,9 @@ Only the **built-in screen** is animated. External screens are never touched.
 To fold your windows away too, Tesseract needs a live picture of the built-in screen, and macOS
 only allows that with the **Screen Recording** permission. Tesseract asks for it only when you
 pick **Whole desktop**, never before. The picture stays in memory, is never saved or sent
-anywhere, and is only taken while the effect is showing: from when the lid moves below the
-**Starts at** angle until the effect has cleared (you opened the lid back past that angle, or
-held it still for the **Clear after holding still** time).
+anywhere, and is only taken while the effect is showing: from when the lid starts closing (or
+passes the **Starts at** angle, with **Fixed starting angle** on) until the effect has cleared
+(you opened the lid back, or held it still for the **Clear after holding still** time).
 
 1. Choose **Whole desktop** on the Lid Effects page. macOS shows a permission prompt, and an
    orange banner appears on the page.
@@ -219,12 +229,16 @@ Lid effects need the continuous lid-angle sensor found in newer Apple-silicon Ma
 - **Not yet confirmed:** other recent Apple-silicon MacBook Air and 14-inch or 16-inch MacBook
   Pro models probably have it too, but nobody has checked yet. If yours works (or doesn't), please
   [open an issue](https://github.com/Soumen-Developer/Tesseract/issues) so this list can grow.
-- **No sensor:** Intel Macs, the M1 MacBook Air, and the 13-inch M1 and M2 MacBook Pro. Desktop
-  Macs have no lid. On these, the Lid Effects page explains this instead of showing the
-  controls, the menu item is hidden, and nothing runs.
+- **No sensor:** Intel Macs, the M1 MacBook Air, and the 13-inch M1 and M2 MacBook Pro. On
+  these, the Lid Effects page explains this instead of showing the controls, the menu item is
+  hidden, and nothing runs.
+- **No lid:** desktop Macs (like a Mac mini) have no built-in screen, so there is nothing to
+  check and lid effects can't be used. The menu item is hidden and nothing runs.
 
-If Tesseract starts while the lid is closed on an external display, it can't check for the
-sensor yet: the Lid Effects page asks you to open the lid, and updates once you do.
+Tesseract checks for the sensor with the built-in screen. When there isn't one (a desktop Mac,
+or a MacBook started with its lid closed on an external display), the Lid Effects page says it
+can't check yet: if this Mac has a lid, open it and the page updates. Macs without a lid (like
+a Mac mini) can't use lid effects.
 
 **Honest note:** the sensor reading is tested on hardware; the effects are unit-tested and
 demo-tested. Closing a real lid with the effect on, and the whole-desktop mode with Screen
@@ -258,13 +272,17 @@ Lightness is a hard rule here: nothing renders, decodes or polls while it can't 
 | Playing, lid effects on, lid open and at rest | **≈ 2.9 %** (2.3–3.3 %) | 22 MB |
 | Covered by windows or a full-screen app | **≈ 0 %** for the wallpaper | unchanged |
 
-Lid effects cost about **0.2–0.3 % CPU** at rest (the lid open above the **Starts at** angle,
-or the effect cleared): the sensor is read 4 times a second, and no picture is drawn or
-captured. While the lid moves, it's read 60 times a second and the effect is drawn. Only the
-polling drops back to 4 times a second after 1.5 s without movement: if you hold the lid still
-below the **Starts at** angle, the effect stays on screen (and Whole desktop keeps capturing)
-until the "clear after holding still" time has passed. With lid effects off, or with the lid closed on an external
-display, nothing reads the sensor at all.
+Lid effects cost about **0.2–0.3 % CPU** at rest (the lid open and still, or the effect
+cleared): the sensor is read 4 times a second, and no picture is drawn or captured. While the
+lid moves, it's read 60 times a second and the effect is drawn. Only the polling drops back to
+4 times a second after 1.5 s without movement: if you hold the lid still part-way closed, the
+effect stays on screen (and Whole desktop keeps capturing) until the "clear after holding
+still" time has passed.
+
+With lid effects off, nothing polls the sensor. Tesseract only makes brief one-shot checks
+that it exists (open, read once, close): once at launch and, while it hasn't been found, when
+the screens change or the Lid Effects page opens, at most once a second. With the lid closed
+on an external display, nothing reads or checks the sensor at all.
 
 <sub>Measured for v0.2 on a MacBook Air M3, macOS 27.2, with an external 1080p display attached,
 playing one 2560×1440 HEVC video, with `footprint` and `top -l 6 -s 2` (first sample ignored),
@@ -280,7 +298,8 @@ How it stays this light:
   polling loops.
 - Lid effects read the sensor 4 times a second while the lid is still and 60 times a second
   only while it moves. Whole-desktop capture runs only while the effect is showing, from when
-  the lid moves below the **Starts at** angle until the effect has cleared. A sensor that stops answering is retried once every 5 seconds.
+  the lid starts closing until the effect has cleared. A sensor that stops answering is retried
+  once every 5 seconds.
 - The live CPU and memory readout on the Advanced page samples once a second, and only while
   that page is open.
 
@@ -304,8 +323,8 @@ How it stays this light:
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/lid-finetune.jpg" alt="Lid Effects page, Fine-tune: Starts at 100 degrees, Clear after holding still 2 seconds, Soft blur">
-      <p align="center"><sub><b>Lid Effects.</b> Wallpaper only or Whole desktop, four effects, Try it, and fine-tuning.</sub></p>
+      <img src="docs/assets/screenshots/lid-finetune.jpg" alt="Lid Effects page, Fine-tune: Fixed starting angle on, Starts at 100 degrees, Clear after holding still 2 seconds, Soft blur">
+      <p align="center"><sub><b>Lid Effects.</b> Wallpaper only or Whole desktop, 20 effects, Try it, and fine-tuning.</sub></p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/screenshots/advanced.jpg" alt="Advanced page: pause rules, the optimize switch and the resource monitor">
@@ -325,7 +344,8 @@ How it stays this light:
 </table>
 
 From the menu-bar cube you can also **Pause/Play**, skip to the **Next Wallpaper**, switch
-**Lid Effects** on and off (a checkmark shows it's on; on Macs with the sensor), open **Settings…** (<kbd>⌘</kbd> <kbd>,</kbd>) or **Quit**. On macOS 26 and later the panels use
+**Lid Effects** on and off (a checkmark shows it's on; on Macs with the sensor), open
+**Settings…** (<kbd>⌘</kbd> <kbd>,</kbd>) or **Quit**. On macOS 26 and later the panels use
 Liquid Glass. Older versions get the classic frosted blur.
 
 ## ◈ For AI agents

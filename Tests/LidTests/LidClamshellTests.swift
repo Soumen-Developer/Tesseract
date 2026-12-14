@@ -209,9 +209,14 @@ final class LidClamshellTests: XCTestCase {
         XCTAssertEqual(probeCount(), 2)
     }
 
-    func testReprobesAreLimitedToOnePerSecond() async throws {
+    func testReprobesAreLimitedToOnePerSecond() {
         sensorFound = false
         let (controller, probeCount) = makeCachedController()
+        // A test clock and a scheduler that holds the deferred re-probe until the test runs it.
+        var clock: TimeInterval = 1000
+        var scheduled: [(delay: TimeInterval, work: DispatchWorkItem)] = []
+        controller.reprobeClock = { clock }
+        controller.scheduleReprobe = { scheduled.append((delay: $0, work: $1)) }
         var reported: [Bool] = []
         controller.onSensorAvailabilityChange = { reported.append($0) }
         controller.apply(LidSettings(), screenCaptureAllowed: false)
@@ -222,14 +227,47 @@ final class LidClamshellTests: XCTestCase {
         for _ in 0..<6 { controller.screenParametersChanged() }
         controller.refreshSensorAvailability()
         XCTAssertEqual(probeCount(), 2)
-        try await Task.sleep(nanoseconds: 600_000_000)
-        XCTAssertEqual(probeCount(), 2, "nothing more within the second")
+        XCTAssertEqual(scheduled.count, 1, "one deferred re-probe for the whole burst")
+        XCTAssertEqual(scheduled.first?.delay ?? 0, 1, accuracy: 1e-9)
 
+        clock += 0.6
+        controller.screenParametersChanged()
+        XCTAssertEqual(probeCount(), 2, "nothing more within the second")
+        XCTAssertEqual(scheduled.count, 1, "still the one pending re-probe")
+
+        clock += 0.4
         sensorFound = true
-        try await waitUntil(timeout: 2) { probeCount() == 3 }
+        scheduled[0].work.perform()
+        XCTAssertEqual(probeCount(), 3)
         XCTAssertEqual(reported, [false, true], "the deferred answer is reported")
-        try await Task.sleep(nanoseconds: 1_200_000_000)
-        XCTAssertEqual(probeCount(), 3, "one deferred probe, not a poll")
+
+        clock += 1.2
+        controller.screenParametersChanged()
+        XCTAssertEqual(probeCount(), 3, "one deferred probe, not a poll (a found sensor is kept)")
+        XCTAssertEqual(scheduled.count, 1)
+        controller.stop()
+    }
+
+    func testDeferredReprobeWaitsOnlyForTheRestOfTheSecond() {
+        sensorFound = false
+        let (controller, probeCount) = makeCachedController()
+        var clock: TimeInterval = 50
+        var scheduled: [(delay: TimeInterval, work: DispatchWorkItem)] = []
+        controller.reprobeClock = { clock }
+        controller.scheduleReprobe = { scheduled.append((delay: $0, work: $1)) }
+        controller.apply(LidSettings(), screenCaptureAllowed: false)
+        XCTAssertEqual(controller.knownSensorAvailability, false)
+        controller.refreshSensorAvailability()
+        XCTAssertEqual(probeCount(), 2)
+        clock += 0.75
+        controller.refreshSensorAvailability()
+        XCTAssertEqual(scheduled.count, 1)
+        XCTAssertEqual(scheduled[0].delay, 0.25, accuracy: 1e-9)
+        // Past the second: probes at once and drops the pending one.
+        clock += 0.5
+        controller.refreshSensorAvailability()
+        XCTAssertEqual(probeCount(), 3)
+        XCTAssertTrue(scheduled[0].work.isCancelled, "the pending re-probe is cancelled")
         controller.stop()
     }
 

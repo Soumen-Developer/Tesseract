@@ -2,17 +2,14 @@ import XCTest
 @testable import TesseractCore
 
 final class LidPresetsTests: XCTestCase {
-    func testDesktopUniformsIndices() {
-        XCTAssertEqual(DesktopFoldUniforms.make(.duo, progress: 0.5, blur: true).effect, 0)
-        XCTAssertEqual(DesktopFoldUniforms.make(.fade, progress: 0.5, blur: true).effect, 1)
-        XCTAssertEqual(DesktopFoldUniforms.make(.iris, progress: 0.5, blur: false).effect, 2)
-        XCTAssertEqual(DesktopFoldUniforms.make(.iris, progress: 0.5, blur: false).blur, 0)
-        XCTAssertEqual(DesktopFoldUniforms.make(.iris, progress: 0.5, blur: true).blur, 1)
+    /// The stage-2 presets migrate to the effects with the same shader index they had then
+    /// (duo 0, fade 1, iris 2, tilt 3), so a saved choice looks the same after the update.
+    func testLegacyPresetsKeepTheirShaderIndex() {
+        XCTAssertEqual(DesktopLidPreset.allCases.map { LidEffect($0).rawValue }, [0, 1, 2])
+        XCTAssertEqual(WallpaperLidPreset.allCases.map { LidEffect($0).rawValue }, [0, 1, 3, 2])
     }
 
-    func testTitlesAndSymbolsNonEmpty() {
+    func testModeTitlesAndSymbolsNonEmpty() {
         for m in LidMode.allCases { XCTAssertFalse(m.title.isEmpty); XCTAssertFalse(m.symbol.isEmpty) }
-        for m in WallpaperLidPreset.allCases { XCTAssertFalse(m.title.isEmpty); XCTAssertFalse(m.symbol.isEmpty) }
-        for m in DesktopLidPreset.allCases { XCTAssertFalse(m.title.isEmpty); XCTAssertFalse(m.symbol.isEmpty) }
     }
 }

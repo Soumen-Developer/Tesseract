@@ -156,6 +156,13 @@ public final class LidController {
     /// At most one re-probe per this many seconds; a request within it is deferred to its end
     /// (one pending at most), so a burst of screen changes probes once now and once after it.
     var reprobeInterval: TimeInterval = 1
+    /// The clock the re-probe limit reads (tests inject their own).
+    var reprobeClock: () -> TimeInterval = { LidController.now() }
+    /// Runs a deferred re-probe after `delay` seconds on the main queue (tests inject their own,
+    /// to run it when they choose).
+    var scheduleReprobe: (_ delay: TimeInterval, _ work: DispatchWorkItem) -> Void = { delay, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
     /// The last probe answer (nil before the first probe).
     private var lastSensorAnswer: Bool?
     private var lastReprobe: TimeInterval?
@@ -296,7 +303,7 @@ public final class LidController {
     /// request inside it is deferred to its end.
     private func reprobeSensorIfDue() {
         guard lastSensorAnswer != true, builtInScreenPresent() else { return }
-        let now = Self.now()
+        let now = reprobeClock()
         if let last = lastReprobe, now - last < reprobeInterval {
             guard deferredReprobe == nil else { return }
             let item = DispatchWorkItem { [weak self] in
@@ -307,7 +314,7 @@ public final class LidController {
                 }
             }
             deferredReprobe = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + (reprobeInterval - (now - last)), execute: item)
+            scheduleReprobe(reprobeInterval - (now - last), item)
             return
         }
         cancelDeferredReprobe()

@@ -110,8 +110,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(l.mode, .wallpaperOnly)
         XCTAssertEqual(l.effect, .duo)
         XCTAssertFalse(l.useFixedStart)
-        XCTAssertEqual(l.wallpaperPreset, .duo)
-        XCTAssertEqual(l.desktopPreset, .duo)
         XCTAssertEqual(l.thresholdDegrees, 100)
         XCTAssertEqual(l.clearSeconds, 2)
         XCTAssertTrue(l.blur)
@@ -170,16 +168,16 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(store.load().lid.effect, .eventHorizon)
     }
 
-    func testLegacyPresetAccessorsShareTheEffect() {
+    /// One effect for both modes: switching the mode keeps it (the Lid Effects page shows one grid).
+    func testOneEffectIsSharedByBothModes() throws {
         var l = LidSettings()
-        l.desktopPreset = .iris
-        XCTAssertEqual(l.effect, .iris)
-        XCTAssertEqual(l.wallpaperPreset, .iris)
-        l.wallpaperPreset = .tilt
-        XCTAssertEqual(l.effect, .tilt)
-        XCTAssertEqual(l.desktopPreset, .duo, "tilt has no Whole-desktop preset yet")
-        l.effect = .warp
-        XCTAssertEqual(l.wallpaperPreset, .duo)
+        l.effect = .shatter
+        l.mode = .fullDesktop
+        XCTAssertEqual(l.effect, .shatter)
+        l.mode = .wallpaperOnly
+        XCTAssertEqual(l.effect, .shatter)
+        let round = try JSONDecoder().decode(LidSettings.self, from: JSONEncoder().encode(l))
+        XCTAssertEqual(round.effect, .shatter)
     }
 
     // MARK: - Pictures and slideshow
