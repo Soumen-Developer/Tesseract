@@ -32,8 +32,10 @@ public final class VideoLibrary: ObservableObject {
     }
 
     /// Full-resolution still frame (used as the system wallpaper). Written once, then reused.
-    /// The frame is generated and JPEG-encoded off the main actor.
+    /// The frame is generated and JPEG-encoded off the main actor. For a picture it is the stored
+    /// picture itself.
     public func stillFrameURL(for item: VideoItem) async throws -> URL {
+        if item.isPicture { return fileURL(for: item) }
         let url = stillURL(for: item)
         if FileManager.default.fileExists(atPath: url.path) { return url }
         let source = fileURL(for: item)
@@ -92,6 +94,153 @@ public final class VideoLibrary: ObservableObject {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         items[index].name = name
         save()
+    }
+
+    /// Imports a picture (`public.image`) with `importPicture`, anything else with `importVideo`.
+    /// `progress` may be called on any thread.
+    public func importItem(from url: URL, optimize: Bool, maxLongSide: Int,
+                           progress: @escaping (Double) -> Void) async throws -> VideoItem {
+        if Self.isPicture(url) {
+            progress(0)
+            let item = try await importPicture(from: url, optimize: optimize, maxLongSide: maxLongSide)
+            progress(1)
+            return item
+        }
+        return try await importVideo(from: url, optimize: optimize, maxLongSide: maxLongSide, progress: progress)
+    }
+
+    /// The file's type (from its resource values, else its extension) is a picture.
+    public nonisolated static func isPicture(_ url: URL) -> Bool {
+        let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            ?? UTType(filenameExtension: url.pathExtension)
+        return type?.conforms(to: .image) ?? false
+    }
+
+    /// Imports a static picture (JPEG, PNG, HEIC, TIFF, WebP, BMP…; the first frame of a GIF or
+    /// APNG). With `optimize`, it is decoded with ImageIO at most `maxLongSide` pixels on its long
+    /// side, its EXIF orientation applied, and stored as HEIC at quality 0.9 (JPEG where HEIC
+    /// can't be encoded); without, the original file is copied. A 640-pixel thumbnail is made
+    /// either way. All file work runs off the main actor.
+    public func importPicture(from url: URL, optimize: Bool, maxLongSide: Int) async throws -> VideoItem {
+        let displayName = url.lastPathComponent
+        let fm = FileManager.default
+        let id = UUID()
+        let root = self.root
+        let thumbnailName = "\(id.uuidString).jpg"
+        let thumbURL = root.appendingPathComponent(thumbnailName)
+        var written: [URL] = []
+        do {
+            let stored = try await Task.detached(priority: .userInitiated) { () throws -> PictureImport in
+                try Self.storePicture(from: url, id: id, root: root, optimize: optimize, maxLongSide: maxLongSide,
+                                      thumbnail: thumbURL)
+            }.value
+            written = [stored.file, thumbURL]
+            let item = VideoItem(id: id, name: (displayName as NSString).deletingPathExtension,
+                                 fileName: stored.file.lastPathComponent, thumbnailName: thumbnailName,
+                                 pixelWidth: stored.width, pixelHeight: stored.height, duration: 0, addedAt: Date(),
+                                 kind: .image)
+            items.append(item)
+            save()
+            return item
+        } catch {
+            for file in written { try? fm.removeItem(at: file) }
+            throw error
+        }
+    }
+
+    private struct PictureImport: Sendable {
+        var file: URL
+        var width: Int
+        var height: Int
+    }
+
+    /// Writes the picture (`<id>-picture.<ext>`, through a `.partial` file) and its thumbnail;
+    /// leaves nothing behind on failure. Any thread.
+    private nonisolated static func storePicture(from url: URL, id: UUID, root: URL, optimize: Bool,
+                                                 maxLongSide: Int, thumbnail: URL) throws -> PictureImport {
+        let name = url.lastPathComponent
+        let fm = FileManager.default
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let typeID = CGImageSourceGetType(source) as String?,
+              UTType(typeID)?.conforms(to: .image) == true,
+              CGImageSourceGetCount(source) > 0,
+              let shown = shownSize(source) else {
+            throw LibraryError.notAnImage(name)
+        }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        var cleanup: [URL] = []
+        do {
+            let file: URL
+            var size = shown
+            if optimize {
+                guard let image = decode(source, maxPixelSize: max(1, maxLongSide)) else {
+                    throw LibraryError.notAnImage(name)
+                }
+                size = (image.width, image.height)
+                file = try encodeOptimized(image, id: id, root: root, name: name, cleanup: &cleanup)
+            } else {
+                let ext = url.pathExtension.isEmpty ? "img" : url.pathExtension.lowercased()
+                file = root.appendingPathComponent("\(id.uuidString)-picture.\(ext)")
+                let partial = file.appendingPathExtension("partial")
+                cleanup.append(partial)
+                do { try fm.copyItem(at: url, to: partial) } catch { throw LibraryError.copyFailed(name) }
+                try fm.moveItem(at: partial, to: file)
+            }
+            cleanup.append(file)
+            cleanup.append(thumbnail)
+            guard let thumb = decode(source, maxPixelSize: 640),
+                  let dest = CGImageDestinationCreateWithURL(thumbnail as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+            else { throw LibraryError.thumbnailFailed(name) }
+            CGImageDestinationAddImage(dest, thumb, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+            guard CGImageDestinationFinalize(dest) else { throw LibraryError.thumbnailFailed(name) }
+            return PictureImport(file: file, width: size.0, height: size.1)
+        } catch {
+            for file in cleanup { try? fm.removeItem(at: file) }
+            throw error
+        }
+    }
+
+    /// HEIC at quality 0.9, or JPEG when this Mac can't encode HEIC.
+    private nonisolated static func encodeOptimized(_ image: CGImage, id: UUID, root: URL, name: String,
+                                                    cleanup: inout [URL]) throws -> URL {
+        let options = [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary
+        for (type, ext) in [(UTType.heic, "heic"), (UTType.jpeg, "jpg")] {
+            let file = root.appendingPathComponent("\(id.uuidString)-picture.\(ext)")
+            let partial = file.appendingPathExtension("partial")
+            guard let dest = CGImageDestinationCreateWithURL(partial as CFURL, type.identifier as CFString, 1, nil)
+            else { continue }
+            cleanup.append(partial)
+            CGImageDestinationAddImage(dest, image, options)
+            guard CGImageDestinationFinalize(dest) else {
+                try? FileManager.default.removeItem(at: partial)
+                continue
+            }
+            try? FileManager.default.removeItem(at: file)
+            try FileManager.default.moveItem(at: partial, to: file)
+            return file
+        }
+        throw LibraryError.exportFailed(name)
+    }
+
+    /// The first frame, at most `maxPixelSize` on its long side, EXIF orientation applied.
+    nonisolated static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixelSize),
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    /// The first frame's size as shown (orientations 5-8 swap width and height).
+    private nonisolated static func shownSize(_ source: CGImageSource) -> (Int, Int)? {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0 else { return nil }
+        let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        return (5...8).contains(orientation) ? (height, width) : (width, height)
     }
 
     /// `progress` may be called on any thread; callers must hop to the main actor before touching UI.

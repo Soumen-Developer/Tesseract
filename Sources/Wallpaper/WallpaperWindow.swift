@@ -4,8 +4,9 @@ import LidRender
 import TesseractCore
 
 /// One borderless window at desktop level (behind the icons) covering a single screen, showing a
-/// shared player through an `AVPlayerLayer`, or nothing (a transparent host for a lid session
-/// drawn from the system wallpaper).
+/// shared player through an `AVPlayerLayer`, a static picture (a `CALayer` holding one image
+/// baked at the screen's pixel size, optionally with a slow Core Animation zoom and pan), or
+/// nothing (a transparent host for a lid session drawn from the system wallpaper).
 ///
 /// View tree: the content view → `videoView` (whose layer holds the player layer) → during a lid
 /// session, the lid surface's view on top. The player layer is never hidden or transformed: the
@@ -15,6 +16,15 @@ import TesseractCore
 public final class WallpaperWindow: NSWindow {
     private let playerLayer: AVPlayerLayer?
     private let videoView: NSView
+    /// The picture's layer (a picture window only); its `transform` carries the gentle motion.
+    private(set) var motionLayer: CALayer?
+    private let pictureMotion: PictureMotion
+    /// The image shown (a picture window only, once set): the picture with its options baked in.
+    public private(set) var pictureImage: CGImage?
+    private var motionPaused = false
+
+    /// The key of the gentle-motion animation on `motionLayer`.
+    static let motionKey = "tesseract.motion"
     /// The lid surface's view while a lid session shows on this window.
     public private(set) var lidSurfaceView: NSView?
 
@@ -23,15 +33,42 @@ public final class WallpaperWindow: NSWindow {
         let layer = AVPlayerLayer(player: player)
         layer.videoGravity = Self.gravity(for: fit)
         playerLayer = layer
+        pictureMotion = .off
         videoView = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         configure(screen: screen, opaque: true)
+    }
+
+    /// A window for a static picture, shown once `setPicture(_:)` hands it the baked image. With
+    /// `pictureMotion` other than `.off`, the image layer gets one repeating, autoreversing
+    /// zoom-and-pan animation (run by the render server; no timers in the app).
+    public init(screen: NSScreen, pictureMotion: PictureMotion) {
+        playerLayer = nil
+        self.pictureMotion = pictureMotion
+        videoView = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        configure(screen: screen, opaque: true)
+        let layer = CALayer()
+        layer.contentsGravity = .resize
+        layer.contentsScale = screen.backingScaleFactor
+        layer.backgroundColor = NSColor.black.cgColor
+        layer.isOpaque = true
+        // No implicit animations when the contents or bounds change.
+        layer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull()]
+        if let host = videoView.layer {
+            layer.frame = host.bounds
+            layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+            host.masksToBounds = true
+            host.addSublayer(layer)
+        }
+        motionLayer = layer
     }
 
     /// A transparent window with no content of its own, to host a lid session on a screen
     /// without a video window (the real system wallpaper shows through at rest).
     public init(lidHostOn screen: NSScreen) {
         playerLayer = nil
+        pictureMotion = .off
         videoView = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         configure(screen: screen, opaque: false)
@@ -71,8 +108,101 @@ public final class WallpaperWindow: NSWindow {
     public override var canBecomeKey: Bool { false }
     public override var canBecomeMain: Bool { false }
 
-    /// The window plays a video (false for a still's host window).
+    /// The window plays a video (false for a picture or a still's host window).
     public var hasPlayer: Bool { playerLayer != nil }
+
+    /// The window shows a static picture.
+    public var isPicture: Bool { motionLayer != nil }
+
+    // MARK: Picture
+
+    /// Shows `image` (already baked at the screen's pixel size) and, the first time, starts the
+    /// gentle motion if the window has one. A picture window only.
+    public func setPicture(_ image: CGImage) {
+        guard let layer = motionLayer else { return }
+        pictureImage = image
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.contents = image
+        CATransaction.commit()
+        guard pictureMotion != .off, layer.animation(forKey: Self.motionKey) == nil else { return }
+        layer.add(Self.motionAnimation(pictureMotion, size: layer.bounds.size), forKey: Self.motionKey)
+        if motionPaused { pause(layer) }
+    }
+
+    /// Pauses (`speed = 0`, holding the current frame) or resumes the gentle motion from where it
+    /// stopped. Nothing to do without motion.
+    public func setMotionPaused(_ paused: Bool) {
+        guard paused != motionPaused else { return }
+        motionPaused = paused
+        guard let layer = motionLayer, layer.animation(forKey: Self.motionKey) != nil else { return }
+        if paused { pause(layer) } else { resume(layer) }
+    }
+
+    public var isMotionPaused: Bool { motionPaused }
+
+    private func pause(_ layer: CALayer) {
+        let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+        layer.speed = 0
+        layer.timeOffset = now
+    }
+
+    private func resume(_ layer: CALayer) {
+        let pausedAt = layer.timeOffset
+        layer.speed = 1
+        layer.timeOffset = 0
+        layer.beginTime = 0
+        layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - pausedAt
+    }
+
+    /// Scale 1 → `motion.scale` with a pan of `motion.pan` of the width (half that vertically)
+    /// over `motion.duration`, autoreversing, forever. The pan never exceeds the zoom's margin
+    /// (`(scale − 1) / 2` per side), so no edge shows. Capped at 30 fps: the zoom is slow.
+    static func motionAnimation(_ motion: PictureMotion, size: CGSize) -> CABasicAnimation {
+        let scale = CGFloat(motion.scale)
+        var end = CATransform3DMakeScale(scale, scale, 1)
+        end = CATransform3DTranslate(end, CGFloat(motion.pan) * size.width / scale,
+                                     CGFloat(motion.pan) * 0.5 * size.height / scale, 0)
+        let animation = CABasicAnimation(keyPath: "transform")
+        animation.fromValue = CATransform3DIdentity
+        animation.toValue = end
+        animation.duration = motion.duration
+        animation.autoreverses = true
+        animation.repeatCount = .infinity
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        animation.isRemovedOnCompletion = false
+        animation.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30)
+        return animation
+    }
+
+    // MARK: Fade in
+
+    /// Fades the window in over `seconds` on top of whatever is below it (a crossfade from the
+    /// previous wallpaper), then calls `completion`. The window is see-through only while it fades.
+    func fadeIn(seconds: Double, completion: @escaping () -> Void) {
+        guard let root = contentView?.layer else { completion(); return }
+        let wasOpaque = isOpaque
+        let background = backgroundColor
+        isOpaque = false
+        backgroundColor = .clear
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                if let self {
+                    self.isOpaque = wasOpaque
+                    self.backgroundColor = background
+                }
+                completion()
+            }
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = seconds
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        root.add(fade, forKey: "tesseract.fade")
+        CATransaction.commit()
+    }
 
     /// The window has a player layer and it is shown (always, while the window is up).
     public var isPlayerLayerVisible: Bool {
@@ -81,6 +211,7 @@ public final class WallpaperWindow: NSWindow {
     }
 
     /// The player layer's gravity, for a lid source drawn over it (aspect fill without a player).
+    /// A picture's image is already the screen's size, so aspect fill is exact for it too.
     public var lidGravity: LidSourceGravity {
         playerLayer?.videoGravity == .resizeAspect ? .aspectFit : .aspectFill
     }
@@ -112,6 +243,8 @@ public final class WallpaperWindow: NSWindow {
     /// Detaches the player and removes the window from screen.
     public func tearDown() {
         playerLayer?.player = nil
+        motionLayer?.removeAllAnimations()
+        motionLayer?.contents = nil
         lidSurfaceView?.removeFromSuperview()
         lidSurfaceView = nil
         orderOut(nil)

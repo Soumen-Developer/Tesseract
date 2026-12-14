@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A hyper-dimensional desktop for your Mac.</b><br>
-  <sub>Live video wallpapers and lid effects today. A notch island on the way. One tiny menu-bar app.</sub>
+  <sub>Live video and picture wallpapers and lid effects today. A notch island on the way. One tiny menu-bar app.</sub>
 </p>
 
 <p align="center">
@@ -35,8 +35,8 @@
 ---
 
 A tesseract is a cube that unfolds into the fourth dimension. **Tesseract** does something
-similar for your desktop: it adds a dimension your Mac didn't have. Drop in any video and it
-becomes a living, looping wallpaper on every screen, then quietly powers down the moment nobody
+similar for your desktop: it adds a dimension your Mac didn't have. Drop in any video (or a
+picture) and it becomes a living, looping wallpaper on every screen, then quietly powers down the moment nobody
 can see it. Close your MacBook's lid slowly and the desktop folds away with it.
 
 It lives in the menu bar, has no Dock icon, asks for **no permissions** unless you choose the
@@ -49,7 +49,7 @@ whole-desktop lid effect, and is free and open source under the GPL.
     <td width="33%" valign="top">
       <h3>▶ Live wallpapers</h3>
       <sub><b>AVAILABLE NOW · v0.1</b></sub>
-      <p>Any video becomes your desktop: the same one on every screen or a different one per screen.
+      <p>Any video or picture becomes your desktop: the same one on every screen or a different one per screen.
       It pauses by itself when windows cover it, so the battery barely notices.</p>
     </td>
     <td width="33%" valign="top">
@@ -70,17 +70,21 @@ whole-desktop lid effect, and is free and open source under the GPL.
 ### Live wallpapers, in detail
 
 - **Any video you like.** MOV, MP4, M4V and anything else macOS can play (HEVC, H.264, ProRes).
-  Drag it into the window or use **Add Videos**.
-- **Every screen covered.** Show one video everywhere, or choose a video for each screen.
-- **Your way.** Fill or Fit, playback speed from 0.5× to 2×, and an optional timer that changes
-  the wallpaper every few minutes.
+  Drag it into the window or use **Add Videos or Pictures**.
+- **Pictures too.** JPEG, PNG, HEIC, TIFF, WebP and more, each with its own options: fill, fit,
+  stretch, centre or tile (with black or blurred bars), dim, blur, a tint, and an optional slow
+  zoom and pan. The options are baked in once, so a still picture costs about 0 % CPU.
+- **Every screen covered.** Show one wallpaper everywhere, or choose one for each screen.
+- **Your way.** Fill or Fit, playback speed from 0.5× to 2×, and a slideshow that changes the
+  wallpaper every 1 to 60 minutes: all items or the ones you choose, in order or shuffled, with a
+  crossfade.
 - **Battery-friendly copies.** By default each new video is re-encoded once, using your Mac's
   hardware encoder, to HEVC no bigger than your largest screen, at most 30 fps, with no audio.
   Your original file is never touched, and you can switch this off.
 - **Smart pausing.** Playback stops when the desktop is covered (including full-screen apps),
   when the Mac sleeps or locks, and in Low Power Mode. Pausing on battery is there too, off by
   default. Every rule is a switch under **Advanced**.
-- **Matching lock screen.** A still frame of the video becomes your macOS wallpaper, so the lock
+- **Matching lock screen.** A still frame of the video (or the picture itself) becomes your macOS wallpaper, so the lock
   screen and Mission Control match. Your original wallpaper is saved first and put back when you
   switch the live wallpaper off or uninstall.
 - **Glass settings window**, a four-step first-run guide, and **Open at login**.

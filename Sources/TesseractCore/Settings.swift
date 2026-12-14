@@ -139,8 +139,12 @@ public struct TesseractSettings: Codable, Equatable {
             if clamped != speed { speed = clamped }
         }
     }
-    /// 0 = off; allowed values 0/5/15/30/60.
+    /// The slideshow interval; 0 = off; allowed values `SlideshowSettings.intervalChoices`.
     public var rotateMinutes = 0
+    /// Which items the slideshow cycles through, shuffle and transition.
+    public var slideshow = SlideshowSettings()
+    /// Options for each picture in the library (no entry = defaults). Stored keyed by the id's string.
+    public var pictureOptions: [UUID: PictureOptions] = [:]
     public var matchLockScreen = true
     public var optimizeOnImport = true
     public var pause = PauseRules()
@@ -168,5 +172,43 @@ public struct TesseractSettings: Codable, Equatable {
         savedSystemWallpapers = (try? c.decodeIfPresent([String: URL].self, forKey: .savedSystemWallpapers)) ?? [:]
         lid = (try? c.decodeIfPresent(LidSettings.self, forKey: .lid)) ?? LidSettings()
         schemaVersion = (try? c.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? 1
+        slideshow = (try? c.decodeIfPresent(SlideshowSettings.self, forKey: .slideshow)) ?? SlideshowSettings()
+        let options = (try? c.decodeIfPresent([String: PictureOptions].self, forKey: .pictureOptions)) ?? [:]
+        pictureOptions = [:]
+        for (key, value) in options {
+            if let id = UUID(uuidString: key) { pictureOptions[id] = value }
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case wallpaperEnabled, assignment, fit, speed, rotateMinutes, slideshow, pictureOptions, matchLockScreen,
+             optimizeOnImport, pause, userPaused, onboardingDone, savedSystemWallpapers, lid, schemaVersion
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(wallpaperEnabled, forKey: .wallpaperEnabled)
+        try c.encode(assignment, forKey: .assignment)
+        try c.encode(fit, forKey: .fit)
+        try c.encode(speed, forKey: .speed)
+        try c.encode(rotateMinutes, forKey: .rotateMinutes)
+        try c.encode(slideshow, forKey: .slideshow)
+        // A [UUID: _] dictionary would encode as a flat array; keys as strings keep it readable.
+        var options: [String: PictureOptions] = [:]
+        for (id, value) in pictureOptions { options[id.uuidString] = value }
+        try c.encode(options, forKey: .pictureOptions)
+        try c.encode(matchLockScreen, forKey: .matchLockScreen)
+        try c.encode(optimizeOnImport, forKey: .optimizeOnImport)
+        try c.encode(pause, forKey: .pause)
+        try c.encode(userPaused, forKey: .userPaused)
+        try c.encode(onboardingDone, forKey: .onboardingDone)
+        try c.encode(savedSystemWallpapers, forKey: .savedSystemWallpapers)
+        try c.encode(lid, forKey: .lid)
+        try c.encode(schemaVersion, forKey: .schemaVersion)
+    }
+
+    /// The options for picture `id` (defaults when none are stored).
+    public func options(for id: UUID) -> PictureOptions {
+        pictureOptions[id] ?? PictureOptions()
     }
 }

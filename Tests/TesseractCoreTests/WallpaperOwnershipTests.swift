@@ -21,4 +21,8 @@ final class WallpaperOwnershipTests: XCTestCase {
     func testSystemPictureNotOwned() {
         XCTAssertFalse(WallpaperOwnership.isOwnedImage(URL(fileURLWithPath: "/System/Library/Desktop Pictures/x.heic"), libraryRoot: root))
     }
+    func testLibraryPictureIsOwned() {
+        XCTAssertTrue(WallpaperOwnership.isOwnedImage(root.appendingPathComponent("A-picture.heic"), libraryRoot: root))
+        XCTAssertFalse(WallpaperOwnership.isOwnedImage(URL(fileURLWithPath: "/tmp/other/A-picture.heic"), libraryRoot: root))
+    }
 }

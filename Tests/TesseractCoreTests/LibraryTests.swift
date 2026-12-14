@@ -1,5 +1,6 @@
 import AVFoundation
 import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import TesseractCore
 
@@ -135,5 +136,163 @@ final class LibraryTests: XCTestCase {
         // remove() deletes the still too.
         lib.remove(item.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: still.path))
+    }
+
+    // MARK: - Pictures
+
+    /// A `width` × `height` picture, left half red and right half blue, written as `type`, with an
+    /// optional EXIF orientation. Nil (the caller skips) if this Mac can't write `type`.
+    private func makePicture(name: String, type: UTType, width: Int, height: Int,
+                             orientation: Int? = nil) throws -> URL? {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width / 2, height: height))
+        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        context.fill(CGRect(x: width / 2, y: 0, width: width - width / 2, height: height))
+        let image = try XCTUnwrap(context.makeImage())
+        let url = dir.appendingPathComponent(name)
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        var properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.95]
+        if let orientation { properties[kCGImagePropertyOrientation] = orientation }
+        CGImageDestinationAddImage(dest, image, properties as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return url
+    }
+
+    /// The stored file's pixels as decoded, without applying any orientation: (width, height, RGBA at (x, y)).
+    private func rawPixel(_ url: URL, x: Int, y: Int) throws -> (width: Int, height: Int, rgba: [UInt8]) {
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: image.width, height: image.height,
+                                          bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        let offset = (y * image.width + x) * 4   // row 0 is the top row in memory
+        return (image.width, image.height, Array(pixels[offset..<offset + 4]))
+    }
+
+    func testImportPictureMakesItemAndThumbnail() async throws {
+        let lib = VideoLibrary(root: root)
+        // PNG, optimized: downsampled to maxLongSide and stored as HEIC (or JPEG without a HEIC encoder).
+        let png = try XCTUnwrap(try makePicture(name: "wide.png", type: .png, width: 400, height: 200))
+        let a = try await lib.importPicture(from: png, optimize: true, maxLongSide: 100)
+        XCTAssertEqual(a.kind, .image)
+        XCTAssertTrue(a.isPicture)
+        XCTAssertEqual(a.name, "wide")
+        XCTAssertEqual(a.duration, 0)
+        XCTAssertEqual(a.pixelWidth, 100)
+        XCTAssertEqual(a.pixelHeight, 50)
+        let stored = lib.fileURL(for: a)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+        let storedType = CGImageSourceCreateWithURL(stored as CFURL, nil).flatMap { CGImageSourceGetType($0) } as String?
+        XCTAssertTrue(storedType == UTType.heic.identifier || storedType == UTType.jpeg.identifier,
+                      "optimized pictures are HEIC (JPEG fallback), got \(storedType ?? "nil")")
+        XCTAssertEqual(try rawPixel(stored, x: 0, y: 0).width, 100)
+        let thumb = lib.thumbnailURL(for: a)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thumb.path), "a thumbnail, like a video's")
+        XCTAssertNotEqual(thumb, stored)
+
+        // HEIC, not optimized: the original is copied byte for byte.
+        guard let heic = try makePicture(name: "photo.heic", type: .heic, width: 64, height: 48) else {
+            throw XCTSkip("no HEIC encoder on this Mac")
+        }
+        let b = try await lib.importPicture(from: heic, optimize: false, maxLongSide: 100)
+        XCTAssertEqual(b.kind, .image)
+        XCTAssertEqual(try Data(contentsOf: lib.fileURL(for: b)), try Data(contentsOf: heic))
+        XCTAssertEqual(b.pixelWidth, 64)
+        XCTAssertEqual(b.pixelHeight, 48)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lib.thumbnailURL(for: b).path))
+
+        XCTAssertEqual(VideoLibrary(root: root).items, [a, b], "persisted with their kind")
+        // `importItem` routes by type.
+        let c = try await lib.importItem(from: png, optimize: false, maxLongSide: 1000, progress: { _ in })
+        XCTAssertEqual(c.kind, .image)
+        XCTAssertEqual(c.pixelWidth, 400)
+        lib.remove(a.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: thumb.path))
+    }
+
+    func testImportPictureAppliesExifOrientation() async throws {
+        // Stored 40 × 20 (red left, blue right) with orientation 6: shown turned 90° clockwise,
+        // 20 wide and 40 tall, red on top.
+        let url = try XCTUnwrap(try makePicture(name: "turned.jpg", type: .jpeg, width: 40, height: 20, orientation: 6))
+        let lib = VideoLibrary(root: root)
+        let item = try await lib.importPicture(from: url, optimize: true, maxLongSide: 1000)
+        XCTAssertEqual(item.pixelWidth, 20)
+        XCTAssertEqual(item.pixelHeight, 40)
+        // The optimized copy has the turn baked in (its pixels are upright, no orientation needed).
+        let top = try rawPixel(lib.fileURL(for: item), x: 10, y: 3)
+        let bottom = try rawPixel(lib.fileURL(for: item), x: 10, y: 36)
+        XCTAssertEqual(top.width, 20)
+        XCTAssertEqual(top.height, 40)
+        XCTAssertGreaterThan(Int(top.rgba[0]), 180, "red on top: \(top.rgba)")
+        XCTAssertLessThan(Int(top.rgba[2]), 80)
+        XCTAssertGreaterThan(Int(bottom.rgba[2]), 180, "blue at the bottom: \(bottom.rgba)")
+        XCTAssertLessThan(Int(bottom.rgba[0]), 80)
+        // Not optimized: the original is kept, and its size is the size as shown.
+        let copy = try await lib.importPicture(from: url, optimize: false, maxLongSide: 1000)
+        XCTAssertEqual(copy.pixelWidth, 20)
+        XCTAssertEqual(copy.pixelHeight, 40)
+    }
+
+    func testImportRejectsNonImageAsPicture() async throws {
+        let txt = dir.appendingPathComponent("notes.txt")
+        try "hello".write(to: txt, atomically: true, encoding: .utf8)
+        let lib = VideoLibrary(root: root)
+        do {
+            _ = try await lib.importPicture(from: txt, optimize: true, maxLongSide: 1000)
+            XCTFail("expected notAnImage")
+        } catch LibraryError.notAnImage(let name) {
+            XCTAssertEqual(name, "notes.txt")
+            XCTAssertEqual(LibraryError.notAnImage(name).errorDescription,
+                           "\u{201C}notes.txt\u{201D} isn't a picture Tesseract can open.")
+        }
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        XCTAssertTrue(files.filter { $0 != "library.json" }.isEmpty, "no files left behind: \(files)")
+        XCTAssertTrue(lib.items.isEmpty)
+    }
+
+    func testOldLibraryJSONDecodesAsVideo() throws {
+        let old = #"[{"addedAt":818317471.8,"duration":30.8,"fileName":"A.mov","id":"790A0523-4494-4436-8443-78D13A205D48","name":"wallpaper","pixelHeight":1440,"pixelWidth":2560,"thumbnailName":"A.jpg"}]"#
+        let items = try JSONDecoder().decode([VideoItem].self, from: Data(old.utf8))
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].kind, .video)
+        XCTAssertFalse(items[0].isPicture)
+        XCTAssertEqual(items[0].name, "wallpaper")
+        // An unknown kind (a newer version's) also reads as a video, not a failed library.
+        let future = old.replacingOccurrences(of: #""name""#, with: #""kind":"hologram","name""#)
+        XCTAssertEqual(try JSONDecoder().decode([VideoItem].self, from: Data(future.utf8))[0].kind, .video)
+        // A picture round-trips.
+        var picture = items[0]
+        picture.kind = .image
+        let again = try JSONDecoder().decode(VideoItem.self, from: JSONEncoder().encode(picture))
+        XCTAssertEqual(again, picture)
+        // And through a library on disk.
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(old.utf8).write(to: root.appendingPathComponent("library.json"))
+        FileManager.default.createFile(atPath: root.appendingPathComponent("A.mov").path, contents: Data())
+        XCTAssertEqual(VideoLibrary(root: root).items.first?.kind, .video)
+    }
+
+    func testPictureStillIsTheStoredPicture() async throws {
+        let png = try XCTUnwrap(try makePicture(name: "p.png", type: .png, width: 32, height: 16))
+        let lib = VideoLibrary(root: root)
+        let item = try await lib.importPicture(from: png, optimize: true, maxLongSide: 1000)
+        let still = try await lib.stillFrameURL(for: item)
+        XCTAssertEqual(still, lib.fileURL(for: item), "the lock screen shows the stored picture itself")
+        XCTAssertTrue(WallpaperOwnership.isOwnedImage(still, libraryRoot: lib.root),
+                      "so restoring knows it is Tesseract's, not the user's original")
     }
 }

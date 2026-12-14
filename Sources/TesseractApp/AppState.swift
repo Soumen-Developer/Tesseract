@@ -63,6 +63,8 @@ final class AppState: ObservableObject {
     var isUserPaused: Bool { settings.userPaused || pauseOverride }
 
     private let store: SettingsStore
+    /// One shuffled round per slideshow slot ("" for all screens, else the screen key); not stored.
+    private var slideshowDecks: [String: SlideshowDeck] = [:]
     private var importQueue: [URL] = []
     private var isImporting = false
     /// False until `start()`: settings changes are only saved, nothing is shown or matched.
@@ -146,9 +148,10 @@ final class AppState: ObservableObject {
 
     // MARK: - Library actions
 
-    /// Imports `urls` one after another. If a batch is already running, the files join it and this call
-    /// returns at once. The first import also becomes the all-screens video when none is selected.
-    func addVideos(_ urls: [URL]) async {
+    /// Imports `urls` (videos and pictures) one after another. If a batch is already running, the
+    /// files join it and this call returns at once. The first import also becomes the all-screens
+    /// wallpaper when none is selected.
+    func addItems(_ urls: [URL]) async {
         importQueue.append(contentsOf: urls)
         guard !isImporting, !importQueue.isEmpty else { return }
         isImporting = true
@@ -164,8 +167,8 @@ final class AppState: ObservableObject {
             let total = Double(done + 1 + importQueue.count)
             let base = Double(done)
             do {
-                let item = try await library.importVideo(from: url, optimize: settings.optimizeOnImport,
-                                                         maxLongSide: maxSide) { [weak self] fraction in
+                let item = try await library.importItem(from: url, optimize: settings.optimizeOnImport,
+                                                        maxLongSide: maxSide) { [weak self] fraction in
                     // Called on any thread: hop to the main actor before touching published state.
                     Task { @MainActor [weak self] in
                         guard let self, let current = self.importProgress else { return }
@@ -199,9 +202,10 @@ final class AppState: ObservableObject {
         commit(s)
     }
 
-    /// Deletes a video. If it was the all-screens selection, its neighbour takes over; if nothing is
-    /// left to show, the original system wallpaper is restored (when lock-screen matching is on).
-    func removeVideo(_ id: UUID) {
+    /// Deletes a video or picture (and its options and slideshow entry). If it was the all-screens
+    /// selection, its neighbour takes over; if nothing is left to show, the original system
+    /// wallpaper is restored (when lock-screen matching is on).
+    func removeItem(_ id: UUID) {
         // Neighbour must be computed before removal; with a single item, next(after:) returns the item itself.
         var neighbour = library.next(after: id)
         if neighbour == id { neighbour = nil }
@@ -210,6 +214,15 @@ final class AppState: ObservableObject {
         var s = settings
         if s.assignment.allScreensVideoID == id { s.assignment.allScreensVideoID = neighbour }
         s.assignment.perScreen = s.assignment.perScreen.filter { $0.value != id }
+        s.pictureOptions[id] = nil
+        s.slideshow.items.removeAll { $0 == id }
+        commit(s)
+    }
+
+    /// Stores a picture's options (the Picture Options sheet, on close). Defaults are stored as no entry.
+    func setPictureOptions(_ options: PictureOptions, for id: UUID) {
+        var s = settings
+        s.pictureOptions[id] = options == PictureOptions() ? nil : options
         commit(s)
     }
 
@@ -232,13 +245,26 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Advances the all-screens video (and each per-screen video) to the next one in the library.
+    /// Advances the all-screens wallpaper (and each per-screen one) to the next slideshow item: the
+    /// chosen items (or the whole library), in order or shuffled (`SlideshowDeck`).
     func nextWallpaper() {
-        guard library.items.count > 1 else { return }
+        let pool = settings.slideshow.pool(library: library.items.map(\.id))
+        guard pool.count > 1 else {
+            // One item to show: show it (it may not be the current one).
+            guard let only = pool.first, settings.assignment.allScreensVideoID != only,
+                  !settings.assignment.usePerScreen else { return }
+            var s = settings
+            s.assignment.allScreensVideoID = only
+            commit(s)
+            return
+        }
+        let shuffle = settings.slideshow.shuffle
         var s = settings
-        s.assignment.allScreensVideoID = library.next(after: s.assignment.allScreensVideoID)
+        s.assignment.allScreensVideoID = slideshowDecks["", default: SlideshowDeck()]
+            .next(after: s.assignment.allScreensVideoID, pool: pool, shuffle: shuffle)
         for (key, id) in s.assignment.perScreen {
-            s.assignment.perScreen[key] = library.next(after: id)
+            s.assignment.perScreen[key] = slideshowDecks[key, default: SlideshowDeck()]
+                .next(after: id, pool: pool, shuffle: shuffle)
         }
         commit(s)
     }

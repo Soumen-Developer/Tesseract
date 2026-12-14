@@ -378,19 +378,20 @@ struct TesseractLogo: NSViewRepresentable {
     }
 }
 
-// MARK: - Video picking and dropping
+// MARK: - Video and picture picking and dropping
 
 enum VideoFiles {
-    /// Shows an open panel for movies (as a sheet on the key window when there is one).
+    /// Shows an open panel for movies and pictures (as a sheet on the key window when there is one).
     @MainActor
     static func choose(multiple: Bool, completion: @escaping ([URL]) -> Void) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie]
+        panel.allowedContentTypes = [.movie, .image]
         panel.allowsMultipleSelection = multiple
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.prompt = multiple ? "Add" : "Choose"
-        panel.message = multiple ? "Choose videos to add to Tesseract." : "Choose a video for your desktop."
+        panel.message = multiple ? "Choose videos or pictures to add to Tesseract."
+            : "Choose a video or picture for your desktop."
         let handler: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK else { return }
             completion(panel.urls)
@@ -403,7 +404,7 @@ enum VideoFiles {
         }
     }
 
-    /// Resolves dropped file URLs, keeping only local movie files, and hands them over on the main
+    /// Resolves dropped file URLs, keeping only local movie and picture files, and hands them over on the main
     /// actor. When nothing usable was dropped, `state.lastError` explains why instead.
     @MainActor
     static func load(from providers: [NSItemProvider], into state: AppState,
@@ -420,7 +421,11 @@ enum VideoFiles {
                 defer { group.leave() }
                 guard let url, url.isFileURL else { return }
                 lock.lock()
-                if isMovie(url) { urls.append(url) } else { rejected.append(url.lastPathComponent) }
+                if isMovie(url) || VideoLibrary.isPicture(url) {
+                    urls.append(url)
+                } else {
+                    rejected.append(url.lastPathComponent)
+                }
                 lock.unlock()
             }
         }
@@ -429,9 +434,9 @@ enum VideoFiles {
                 if !urls.isEmpty {
                     completion(urls)
                 } else if rejected.count == 1 {
-                    state.lastError = "\u{201C}\(rejected[0])\u{201D} isn't a video Tesseract can play."
+                    state.lastError = "\u{201C}\(rejected[0])\u{201D} isn't a video or picture Tesseract can show."
                 } else {
-                    state.lastError = "That file isn't a video Tesseract can play."
+                    state.lastError = "That file isn't a video or picture Tesseract can show."
                 }
             }
         }
@@ -450,6 +455,7 @@ enum VideoFiles {
 /// A 16:9 thumbnail loaded off the main thread and cached in memory.
 struct ThumbnailImage: View {
     let url: URL
+    var isPicture = false
     @State private var image: NSImage?
 
     private static let cache = NSCache<NSURL, NSImage>()
@@ -464,7 +470,7 @@ struct ThumbnailImage: View {
                             .resizable()
                             .scaledToFill()
                     } else {
-                        Image(systemName: "film")
+                        Image(systemName: isPicture ? "photo" : "film")
                             .font(.system(size: 22))
                             .foregroundStyle(.tertiary)
                     }
@@ -488,10 +494,10 @@ struct ThumbnailImage: View {
 }
 
 extension VideoItem {
-    /// "0:12 · 4K" style caption.
+    /// "0:12 · 4K" style caption ("Picture · 4K" for a picture).
     var caption: String {
         let seconds = Int(duration.rounded())
-        let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
+        let time = isPicture ? "Picture" : String(format: "%d:%02d", seconds / 60, seconds % 60)
         let longSide = max(pixelWidth, pixelHeight)
         let quality: String
         switch longSide {

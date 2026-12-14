@@ -64,6 +64,11 @@ struct WallpaperLidEnvironment {
 /// Low Power Mode, on battery).
 ///
 /// - One `AVQueuePlayer` + `AVPlayerLooper` per distinct video, shared by every screen showing it.
+/// - A picture is decoded and baked with its options (`PictureCompositor`) once per screen size
+///   off the main thread, cached, and shown as a plain layer: no timers, no per-frame work. Its
+///   gentle motion (if any) is a Core Animation that pauses under the same rules as a video.
+/// - New content replaces the old once it is ready: a cut, or a 0.8 s crossfade
+///   (`SlideshowSettings.transition`), the old windows staying up underneath until then.
 /// - `apply(_:)` is idempotent: windows/players are rebuilt only when what is shown changes;
 ///   everything else just re-evaluates playback.
 /// - Call `stop()` to release every window, player and observer.
@@ -87,6 +92,15 @@ public final class WallpaperController {
     private var lastPlan: Plan?
     private var players: [UUID: SharedPlayer] = [:]
     private var placed: [PlacedWindow] = []
+    /// The previous windows (and players only they used), kept on screen until the new ones are
+    /// shown (and, with a crossfade, have faded in over them).
+    private var retiring: (windows: [WallpaperWindow], players: [SharedPlayer]) = ([], [])
+    /// Bumped per rebuild; a picture prepared for an older one is dropped.
+    private var rebuildGeneration = 0
+    /// The current rebuild's windows have been ordered in.
+    private var revealed = true
+    /// Baked pictures by file, options and screen pixel size (kept for what is shown).
+    private var pictureCache: [PictureKey: CGImage] = [:]
 
     private var observers: ObserverBag?
     private var screensAsleep = false
@@ -139,6 +153,9 @@ public final class WallpaperController {
         lidMotion = nil
         cancelStillLoad()
         lidSession?.tearDownNow()
+        rebuildGeneration += 1
+        retireNow()
+        pictureCache.removeAll()
         rotateTimer?.invalidate()
         rotateTimer = nil
         rotateMinutes = 0
@@ -160,6 +177,9 @@ public final class WallpaperController {
             let frame: CGRect
             let videoID: UUID
             let url: URL
+            let kind: MediaKind
+            /// A picture's options (nil for a video).
+            let options: PictureOptions?
         }
         var fit: FitMode
         var screens: [Screen]
@@ -171,7 +191,22 @@ public final class WallpaperController {
         let window: WallpaperWindow
         let videoID: UUID
         let screenKey: String
+        /// Shown on screen (a picture: once its image is ready).
+        var ready: Bool
     }
+
+    /// A baked picture: the file, its options (without motion, which doesn't change the image)
+    /// and the screen's pixel size.
+    private struct PictureKey: Hashable {
+        let url: URL
+        let options: PictureOptions
+        let width: Int
+        let height: Int
+        let scale: CGFloat
+    }
+
+    /// The windows of the current layout (tests).
+    var placedWindows: [WallpaperWindow] { placed.map(\.window) }
 
     private func makePlan(_ s: TesseractSettings) -> Plan {
         guard s.wallpaperEnabled else { return Plan(fit: s.fit, screens: []) }
@@ -183,7 +218,8 @@ public final class WallpaperController {
                   let item = library.items.first(where: { $0.id == id }) else { continue }
             let url = library.fileURL(for: item)
             guard fm.fileExists(atPath: url.path) else { continue }
-            screens.append(Plan.Screen(key: key, frame: screen.frame, videoID: id, url: url))
+            screens.append(Plan.Screen(key: key, frame: screen.frame, videoID: id, url: url, kind: item.kind,
+                                       options: item.isPicture ? s.options(for: id) : nil))
         }
         return Plan(fit: s.fit, screens: screens)
     }
@@ -205,33 +241,118 @@ public final class WallpaperController {
     }
 
     private func rebuild(_ plan: Plan) {
-        // A session on a window about to close goes with it (a new one starts below).
+        // A session on a window about to go goes with it (a new one starts once the new windows show).
         if let session = lidSession, placed.contains(where: { $0.window === session.window }) {
             session.tearDownNow()
         }
-        tearDownWindows()
+        // A replacement still in progress finishes at once; the windows shown now stay up until
+        // the new ones are ready, those never shown go now.
+        retireNow()
+        let shown = placed.filter(\.ready).map(\.window)
+        for p in placed where !p.ready { p.window.tearDown() }
+        placed.removeAll()
 
         var needed: [UUID: URL] = [:]
-        for s in plan.screens { needed[s.videoID] = s.url }
-        // Release players no longer shown (or whose file moved); keep the rest decoding-ready.
+        for s in plan.screens where s.kind == .video { needed[s.videoID] = s.url }
+        // Release players no longer shown (or whose file moved), after the old windows go; keep
+        // the rest decoding-ready.
+        var oldPlayers: [SharedPlayer] = []
         for (id, p) in players where needed[id] != p.url {
-            p.invalidate()
             players[id] = nil
+            if shown.isEmpty { p.invalidate() } else { oldPlayers.append(p) }
         }
         for (id, url) in needed where players[id] == nil {
             players[id] = SharedPlayer(url: url)
         }
+        retiring = (shown, oldPlayers)
 
+        rebuildGeneration += 1
+        let generation = rebuildGeneration
+        revealed = false
         var byKey: [String: NSScreen] = [:]
         for screen in NSScreen.screens { byKey[Self.screenKey(screen)] = screen }
         placed = plan.screens.compactMap { s in
-            guard let screen = byKey[s.key], let p = players[s.videoID] else { return nil }
+            guard let screen = byKey[s.key] else { return nil }
+            if s.kind == .image {
+                let w = WallpaperWindow(screen: screen, pictureMotion: s.options?.motion ?? .off)
+                return PlacedWindow(window: w, videoID: s.videoID, screenKey: s.key, ready: false)
+            }
+            guard let p = players[s.videoID] else { return nil }
             let w = WallpaperWindow(screen: screen, player: p.player, fit: plan.fit)
-            w.orderFront(nil)
-            return PlacedWindow(window: w, videoID: s.videoID, screenKey: s.key)
+            return PlacedWindow(window: w, videoID: s.videoID, screenKey: s.key, ready: true)
         }
+        let transition = settings?.slideshow.transition ?? .crossfade
+        for s in plan.screens where s.kind == .image {
+            guard let screen = byKey[s.key] else { continue }
+            preparePicture(s, screen: screen, generation: generation, transition: transition)
+        }
+        revealIfReady(generation: generation, transition: transition)
+    }
+
+    /// Bakes (or takes from the cache) the picture for screen `s`, off the main thread, then shows it.
+    private func preparePicture(_ s: Plan.Screen, screen: NSScreen, generation: Int, transition: SlideTransition) {
+        let scale = screen.backingScaleFactor
+        let width = Int((s.frame.width * scale).rounded())
+        let height = Int((s.frame.height * scale).rounded())
+        var options = s.options ?? PictureOptions()
+        options.motion = .off
+        let key = PictureKey(url: s.url, options: options, width: width, height: height, scale: scale)
+        if let cached = pictureCache[key] {
+            pictureReady(cached, key: key, screenKey: s.key, generation: generation, transition: transition)
+            return
+        }
+        let url = s.url
+        // Decoded large enough for any placement, never the full size of a huge original.
+        let maxPixels = max(width, height) * 2
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let image = StillFrameSource.downsampledImage(at: url, maxPixelSize: maxPixels).flatMap {
+                PictureCompositor.render($0, options: options, width: width, height: height, scale: scale)
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, generation == self.rebuildGeneration else { return }
+                    if image == nil { Self.log.log("picture could not be shown file=\(url.lastPathComponent, privacy: .public)") }
+                    self.pictureReady(image, key: key, screenKey: s.key, generation: generation, transition: transition)
+                }
+            }
+        }
+    }
+
+    private func pictureReady(_ image: CGImage?, key: PictureKey, screenKey: String, generation: Int,
+                              transition: SlideTransition) {
+        guard generation == rebuildGeneration,
+              let index = placed.firstIndex(where: { $0.screenKey == screenKey && !$0.ready }) else { return }
+        if let image {
+            pictureCache[key] = image
+            placed[index].window.setPicture(image)
+        }
+        placed[index].ready = true   // an undecodable picture shows black rather than nothing forever
+        revealIfReady(generation: generation, transition: transition)
+    }
+
+    /// Once every new window is ready: orders them in (fading in over the old ones with a
+    /// crossfade), then removes the old ones and drops cached pictures no longer shown.
+    private func revealIfReady(generation: Int, transition: SlideTransition) {
+        guard generation == rebuildGeneration, !revealed, placed.allSatisfy(\.ready) else { return }
+        revealed = true
+        let fade = transition == .crossfade && !retiring.windows.isEmpty && !placed.isEmpty
+        var fading = placed.count
+        for p in placed {
+            p.window.orderFront(nil)
+            if fade {
+                p.window.fadeIn(seconds: SlideshowSettings.crossfadeSeconds) { [weak self] in
+                    fading -= 1
+                    guard fading == 0, let self, generation == self.rebuildGeneration else { return }
+                    self.retireNow()
+                }
+            }
+        }
+        if !fade { retireNow() }
+        let shownKeys = Set(placed.compactMap { p in p.window.pictureImage.map { ObjectIdentifier($0) } })
+        pictureCache = pictureCache.filter { shownKeys.contains(ObjectIdentifier($0.value)) }
         // The lid is mid-effect: carry it over to the new built-in window (or a still).
         if lidMotion != nil { showLid() }
+        evaluatePlayback()
         // A freshly ordered window's first occlusion notification can arrive late (or not at all if
         // nothing changes), which would leave playback paused. Read the occlusion state once more
         // shortly after ordering front.
@@ -242,9 +363,17 @@ public final class WallpaperController {
         }
     }
 
+    /// Removes the previous windows and releases the players only they used.
+    private func retireNow() {
+        for window in retiring.windows { window.tearDown() }
+        for player in retiring.players { player.invalidate() }
+        retiring = ([], [])
+    }
+
     private func tearDownWindows() {
         for p in placed { p.window.tearDown() }
         placed.removeAll()
+        revealed = true
     }
 
     // MARK: - Playback
@@ -278,6 +407,17 @@ public final class WallpaperController {
             } else if p.player.rate != 0 {
                 p.player.pause()
             }
+        }
+        // A picture "plays" under the same rules: its gentle motion runs or holds still (a static
+        // picture has nothing to pause, but counts as shown for the slideshow).
+        for p in placed where p.window.isPicture && p.ready {
+            let visible = p.window.occlusionState.contains(.visible)
+            let conditions = PlaybackConditions(userPaused: s.userPaused, asleepOrLocked: asleep,
+                                                anyWindowVisible: visible, lowPowerMode: lowPower,
+                                                onBattery: onBattery)
+            let play = PlaybackPolicy.shouldPlay(conditions, rules: s.pause, wallpaperEnabled: s.wallpaperEnabled)
+            p.window.setMotionPaused(!play)
+            if play { anyPlaying = true }
         }
         setPlaying(anyPlaying)
     }
@@ -341,6 +481,23 @@ public final class WallpaperController {
     private func showLid() {
         guard let motion = lidMotion, let screen = builtInScreen() else { return }
         let key = Self.screenKey(screen)
+        if let placedWindow = placed.first(where: { $0.screenKey == key }), placedWindow.window.isPicture {
+            cancelStillLoad()
+            // Not shown yet: the session starts once it is (`revealIfReady`).
+            guard revealed, placedWindow.ready, let image = placedWindow.window.pictureImage else { return }
+            if let session = lidSession, session.window === placedWindow.window, !session.isRemoved {
+                session.begin(motion: motion)
+                return
+            }
+            lidSession?.tearDownNow()
+            // The shown picture, options and placement baked in, at the screen's size: the effect
+            // starts from exactly what is on screen.
+            guard let renderer = lidRendererInstance(),
+                  let source = lidEnvironment.makeStillSource(image, renderer.device) else { return }
+            startSession(window: placedWindow.window, key: key, screen: screen, source: source, ownsWindow: false,
+                         motion: motion)
+            return
+        }
         if let placedWindow = placed.first(where: { $0.screenKey == key }),
            let player = players[placedWindow.videoID]?.player {
             cancelStillLoad()

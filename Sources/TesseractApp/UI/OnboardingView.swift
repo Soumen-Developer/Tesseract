@@ -349,13 +349,13 @@ struct OnboardingView: View {
         VideoFiles.choose(multiple: false) { urls in add(urls) }
     }
 
-    /// Imports `urls` and puts the first new video on the desktop (addVideos alone keeps an
+    /// Imports `urls` and puts the first new video on the desktop (addItems alone keeps an
     /// existing valid selection, so a re-pick would otherwise change nothing).
     private func add(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         Task {
             let before = Set(library.items.map(\.id))
-            await state.addVideos(urls)
+            await state.addItems(urls)
             if let added = library.items.first(where: { !before.contains($0.id) }) {
                 state.select(added.id, screenKey: nil)
             }
