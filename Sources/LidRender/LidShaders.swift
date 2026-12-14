@@ -795,7 +795,9 @@ public enum LidShaders {
         if (rain <= 0.0f) return float4(desk * end, 1);
         // Cells between this one and the front (negative: the cell the front is crossing).
         float behind = front - cell.y - 1.0f;
-        float tick = floor(u.time * 8.0f + lid_hash(cell + 0.71f));
+        // Wrapped before it forms the hash key: an unwrapped tick grows with the time, and after a
+        // few hours `cell + tick * (17, 59)` loses the float precision the hash needs.
+        float tick = fmod(floor(u.time * 8.0f + lid_hash(cell + 0.71f)), 61.0f);
         float2 key = cell + tick * float2(17.0f, 59.0f);
         float4 h = float4(lid_hash(key + 0.13f), lid_hash(key + 3.71f), lid_hash(key + 9.17f), lid_hash(key + 5.53f));
         // The glyph's dots: 5 across the middle 70 % of the cell, 7 down its middle 88 %.
@@ -836,7 +838,7 @@ public enum LidShaders {
         return clamp((p - pow(v, 2.0f / 3.0f)) / 0.3f, 0.0f, 1.0f);
     }
 
-    // Pixel Dissolve: the desktop becomes a mosaic of mix(1, 48, p) px cells, anchored at the
+    // Pixel Dissolve: the desktop becomes a mosaic of 1 + 47 p px cells, anchored at the
     // hinge, each the average colour around its centre (a pyramid read as wide as the cell, so
     // cells don't flicker as they grow). Cells whose 48 px block has hash < p^1.5 fall toward the
     // hinge by up to 0.3 p of the screen height while fading out, leaving black. The fall is
@@ -849,7 +851,8 @@ public enum LidShaders {
         float2 pixel = uv * res;
         // On a pixel corner, so 1 px cells at p = 0 are the pixels themselves.
         float2 anchor = float2(floor(0.5f * res.x), res.y);
-        float size = max(mix(1.0f, 48.0f, p) * unit, 1.0f);
+        // 1 + 47 p unit, not mix(1, 48, p) unit: exactly 1 px at p = 0 whatever the panel's unit.
+        float size = 1.0f + 47.0f * p * unit;
         float block = 48.0f * unit;
         LidBlur blur = lid_blur(source, pyramid, 0.35f * (size - 1.0f) / max(res.y, 1.0f));
         // This pixel's cell centre, and the block that centre lies in.
@@ -939,6 +942,7 @@ public enum LidShaders {
         float4 shard[36];    // seed x, y (reference px, row-major 9 × 4), fall, sin of its turn
         float4 cracks[216];  // per shard, its 8 cracks as (normal x, normal y, distance): 6 words
     };
+    static_assert(sizeof(LidShards) == 4032, "LidShards must match LidShatter.bufferLength");
 
     // Shatter: the desktop cracks into the Voronoi cells of 36 seeds (a jittered 9 × 4 grid); each
     // shard falls toward the hinge by p^2 (0.5 + hash) of the height, turns by up to ±40 p degrees
@@ -1013,7 +1017,8 @@ public enum LidShaders {
     // the folds and lit on the crests; the cloth also bunches into the folds (a small sideways
     // warp). A dark seam marks where the halves meet, and each outer edge falls into a soft
     // shadow. The squeezed picture is read with four taps across each pixel plus a matching
-    // pyramid blur, so text doesn't alias.
+    // pyramid blur, so text doesn't alias. Fades to black over p 0.9...1, so no sliver of the
+    // gathered cloth is left at the centre line when the lid closes.
     static float4 lid_curtain(float2 uv, texture2d<float> source, texture2d<float> pyramid,
                               sampler s, constant LidUniforms& u, float p) {
         float unit = lid_unit(u);
@@ -1047,7 +1052,7 @@ public enum LidShaders {
         float seam = 1.0f - 0.6f * smoothstep(0.0f, 0.1f, p) * exp(-abs(off) * u.resolution.x / (3.0f * unit));
         float shadow = 1.0f - 0.35f * p * exp(-max(fromEdge, 0.0f) / (24.0f * unit));
         color = min(color * fold + sheen, float3(1.0f)) * seam * shadow;
-        return float4(color * inside, 1);
+        return float4(color * inside * (1.0f - smoothstep(0.9f, 1.0f, p)), 1);
     }
 
     // ------------------------------------------------------------- Source fitting

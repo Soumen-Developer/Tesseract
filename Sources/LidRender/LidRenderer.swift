@@ -199,14 +199,16 @@ public final class LidRenderer: @unchecked Sendable {
             // As `lid_glass_plane`: sigma 16 p reference pixels.
             return levels(sigmaUV: 16 * p / 1912)
         case .pixelDissolve:
-            // As `lid_pixel_dissolve`: 0.35 (cell − 1) px, the cell mix(1, 48, p) reference px.
+            // As `lid_pixel_dissolve`: 0.35 (cell − 1) px, the cell 1 + 47 p reference px.
             return levels(sigmaUV: 0.35 * 47 * p / 1912)
         case .ripple:
-            // As `lid_ripple`'s minification blur: the displacement's slope is at most
-            // 28 p · 0.045, so a pixel spans at most 1 + 1.26 p of its own width in the source
-            // (times the source's scale over the output).
+            // As `lid_ripple`'s minification blur, which reads `fwidth` (|∂x| + |∂y| per axis):
+            // a pixel spans at most 1 + 1.9 p of its own width in the source (times the source's
+            // scale over the output). The wave's own slope, 28 p · 0.045 = 1.26 p, isn't the
+            // whole bound: the amplitude's ramp near the hinge adds to it and a diagonal pixel
+            // footprint sums both axes (a numerical scan peaks near 1 + 1.46 p); 1.9 keeps margin.
             let scale = Float(max(sourceHeight, 1)) / max(uniforms.resolution.y, 1)
-            return levels(sigmaUV: 0.5 * max(0, (1 + 1.26 * p) * scale - 1) / Float(max(sourceHeight, 1)))
+            return levels(sigmaUV: 0.5 * max(0, (1 + 1.9 * p) * scale - 1) / Float(max(sourceHeight, 1)))
         case .curtain:
             // As `lid_curtain`: four taps across a pixel squeezed by 1 − p (and up to 1 + 0.6 p
             // more in the pleats), each blurred by 0.5 (minify / 4 − 1) source px.

@@ -506,8 +506,7 @@ public final class WallpaperController {
     private func showLid() {
         guard let motion = lidMotion, let screen = builtInScreen() else { return }
         let key = Self.screenKey(screen)
-        if let placedWindow = placed.first(where: { $0.screenKey == key }), placedWindow.window.isPicture,
-           !(revealed && placedWindow.ready && placedWindow.window.pictureImage == nil) {
+        if let placedWindow = placed.first(where: { $0.screenKey == key }), placedWindow.window.isPicture {
             cancelStillLoad()
             // Not shown yet: the session starts once it is (`revealIfReady`).
             guard revealed, placedWindow.ready else { return }
@@ -529,6 +528,9 @@ public final class WallpaperController {
         if let placedWindow = placed.first(where: { $0.screenKey == key }),
            let player = players[placedWindow.videoID]?.player {
             cancelStillLoad()
+            // Not shown yet (a swapped-in video waiting for its first frame): the session starts
+            // once it is (`revealIfReady`), never on a window still ordered out.
+            guard revealed, placedWindow.ready else { return }
             if let session = lidSession, session.window === placedWindow.window, !session.isRemoved {
                 session.begin(motion: motion)
                 return
@@ -618,8 +620,7 @@ public final class WallpaperController {
                     self.stillLoading = nil
                     guard let motion = self.lidMotion, self.lidSession == nil || self.lidSession?.isRemoved == true,
                           let screen = self.builtInScreen(), Self.screenKey(screen) == key,
-                          !self.placed.contains(where: { $0.screenKey == key && ($0.window.hasPlayer || $0.window.pictureImage != nil) })
-                    else { return }
+                          !self.placed.contains(where: { $0.screenKey == key }) else { return }
                     guard let image else {
                         self.stillUnavailable("decode-failed")
                         return

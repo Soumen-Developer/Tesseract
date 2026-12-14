@@ -561,8 +561,9 @@ final class LidRendererTests: XCTestCase {
     /// whose seed is within 0.75 of a cell's diagonal, testing each against its eight neighbours.
     /// That holds only if every shard of the fixed jittered grid is local: check that exactly one
     /// shard passes the eight-neighbour test at every point (the nearest of all 36 seeds), that
-    /// it lies in the point's column or next to it, within 0.75 diagonals of its seed and within a
-    /// cell above or below its own row (the shader's margins add the turn on top).
+    /// it lies in the point's column or next to it, within 0.75 diagonals of its seed and within 0.6
+    /// of a cell above and 1.6 below its row's top edge, the shader's row margins at p = 0 (they
+    /// add the turn on top).
     func testShatterShardsAreLocal() {
         XCTAssertLessThanOrEqual(LidShatter.bufferLength, 4096, "small enough for setFragmentBytes")
         let resolution = SIMD2<Float>(2940, 1912)
@@ -587,7 +588,7 @@ final class LidRendererTests: XCTestCase {
                 }
                 if passing != [nearest] || abs(min(Int(x / cell.x), 8) - i) > 1
                     || distances[nearest].squareRoot() >= reach
-                    || y <= (Float(j) - 1) * cell.y || y >= (Float(j) + 2) * cell.y {
+                    || y <= (Float(j) - 0.6) * cell.y || y >= (Float(j) + 1.6) * cell.y {
                     failures += 1
                 }
             }
