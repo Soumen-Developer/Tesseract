@@ -86,6 +86,7 @@ public final class LidRenderer: @unchecked Sendable {
     /// The effects with their own shader; the rest fall back to fade.
     public static let implementedEffects: Set<LidEffect> = [
         .duo, .fade, .iris, .tilt, .warp, .hologram, .blinds, .eventHorizon, .tesseractFold, .glassPlane,
+        .matrixRain, .pixelDissolve, .melt, .ripple, .shatter, .curtain,
         .ghost, .roll, .shutter, .flex,
     ]
     /// The pyramid's level 0 is at most this many pixels on its long side.
@@ -94,10 +95,19 @@ public final class LidRenderer: @unchecked Sendable {
     public static let pyramidLevels = 9
     /// The blur softness used when blur is on: Mac Duo's default Softness.
     public static let blurSoftness: Float = 0.65
-    /// Mac Duo's Perspective for Ghost, Roll, Shutter and Flex: 0.7 matches Mac Duo's own
-    /// recordings of them (`--render-lid-frames` against its site videos; Duo keeps the owner's
-    /// fixed 0.5).
+    /// Mac Duo's Perspective for Roll, Shutter and Flex: 0.7 matches Mac Duo's own recordings of
+    /// them (`--render-lid-frames` against its site videos; Duo keeps the owner's fixed 0.5,
+    /// Ghost has `ghostPerspective`).
     public static let perspective: Float = 0.7
+    /// Mac Duo's Perspective for Ghost: 1.0 matches Mac Duo's Ghost recording better than the
+    /// shared 0.7 (the dock stretches as high as in the video at the 40–50 % peak).
+    public static let ghostPerspective: Float = 1.0
+
+    /// The Perspective the uniforms carry for `effect`: `ghostPerspective` for Ghost, otherwise
+    /// `perspective` (only the Mac Duo ports read it).
+    public static func perspective(for effect: LidEffect) -> Float {
+        shaderEffect(for: effect) == .ghost ? ghostPerspective : perspective
+    }
     /// Mac Duo's Shadow for Ghost, Roll, Shutter and Flex: 0.6 matches the same recordings
     /// (Duo keeps the owner's fixed 1).
     public static let shadow: Float = 0.6
@@ -141,7 +151,9 @@ public final class LidRenderer: @unchecked Sendable {
     public static func usesPyramid(_ effect: LidEffect, blur: Float) -> Bool {
         switch shaderEffect(for: effect) {
         case .duo, .shutter: return blur > 0
-        case .tilt, .warp, .eventHorizon, .tesseractFold, .glassPlane, .ghost, .roll, .flex: return true
+        case .tilt, .warp, .eventHorizon, .tesseractFold, .glassPlane, .pixelDissolve, .ripple, .curtain,
+             .ghost, .roll, .flex:
+            return true
         default: return false
         }
     }
@@ -153,10 +165,11 @@ public final class LidRenderer: @unchecked Sendable {
     /// How many pyramid levels this frame can sample (0: none, draw from the source alone).
     /// Duo samples up to the LOD of its largest sigma (at the top of the picture), so only the
     /// levels up to that LOD (plus one, for trilinear filtering) are built; with no defocus it
-    /// needs none. Warp, Glass Plane, Ghost, Shutter and Flex work out their largest sigma the
-    /// same way. Tilt's, Event Horizon's and Tesseract Fold's sigma depends on the per-pixel
-    /// minification, and Roll's edge-on rim reads up to sigma 0.03 at any progress, so they get
-    /// every level.
+    /// needs none. Warp, Glass Plane, Ghost, Shutter, Flex, Pixel Dissolve (the cell average),
+    /// Ripple and Curtain (their largest minification) work out their largest sigma the same way.
+    /// Tilt's, Event Horizon's and Tesseract Fold's sigma depends on the per-pixel minification,
+    /// and Roll's edge-on rim reads up to sigma 0.03 at any progress, so they get every level.
+    /// Matrix Rain, Melt and Shatter read no pyramid.
     public static func pyramidLevelsNeeded(_ effect: LidEffect, uniforms: LidUniforms, sourceWidth: Int,
                                            sourceHeight: Int) -> Int {
         let p = uniforms.progress
@@ -185,9 +198,25 @@ public final class LidRenderer: @unchecked Sendable {
         case .glassPlane:
             // As `lid_glass_plane`: sigma 16 p reference pixels.
             return levels(sigmaUV: 16 * p / 1912)
+        case .pixelDissolve:
+            // As `lid_pixel_dissolve`: 0.35 (cell − 1) px, the cell mix(1, 48, p) reference px.
+            return levels(sigmaUV: 0.35 * 47 * p / 1912)
+        case .ripple:
+            // As `lid_ripple`'s minification blur: the displacement's slope is at most
+            // 28 p · 0.045, so a pixel spans at most 1 + 1.26 p of its own width in the source
+            // (times the source's scale over the output).
+            let scale = Float(max(sourceHeight, 1)) / max(uniforms.resolution.y, 1)
+            return levels(sigmaUV: 0.5 * max(0, (1 + 1.26 * p) * scale - 1) / Float(max(sourceHeight, 1)))
+        case .curtain:
+            // As `lid_curtain`: four taps across a pixel squeezed by 1 − p (and up to 1 + 0.6 p
+            // more in the pleats), each blurred by 0.5 (minify / 4 − 1) source px.
+            let minify = Float(max(sourceWidth, 1)) / max((1 - p) * uniforms.resolution.x, 1e-3) * (1 + 0.6 * p)
+            return levels(sigmaUV: 0.5 * max(0, 0.25 * minify - 1) / Float(max(sourceHeight, 1)))
         case .ghost:
             // As `lid_ghost`: softness · 0.045 · focus at the top row (separation 1), or the
-            // minification blur 0.5 (rayScale − 1) of the top row, whichever is larger.
+            // minification blur 0.5 (rayScale − 1) of the top row, whichever is larger. The
+            // viewer distance follows Ghost's own Perspective (`ghostPerspective`, which the
+            // uniforms carry for Ghost: `perspective(for:)`).
             let focus = uniforms.defocus >= 0 ? pow(min(uniforms.defocus, 1), 1.25) : p * p
             let perspective = min(max(uniforms.perspective, 0), 1)
             let viewerDistance = 2.6 + (1.6 - 2.6) * perspective
@@ -459,15 +488,20 @@ public final class LidRenderer: @unchecked Sendable {
         encoder.setFragmentTexture(pyramid, index: 1)
         encoder.setFragmentBytes(&shaderUniforms, length: MemoryLayout<LidUniforms>.stride, index: 0)
         // Tesseract Fold's wireframe, projected here once per frame into the scratch's fixed
-        // buffer (no allocation); other effects never read it, but it is bound for every
-        // pipeline since they share a signature, with a count of 0. `setFragmentBytes` copies it.
-        if Self.shaderEffect(for: effect) == .tesseractFold {
+        // buffer (no allocation), or Shatter's shards (`LidShatter`) in the same buffer; other
+        // effects never read it, but it is bound for every pipeline since they share a
+        // signature, with a fold count of 0. `setFragmentBytes` copies it.
+        switch Self.shaderEffect(for: effect) {
+        case .tesseractFold:
             LidTesseract.write(progress: uniforms.progress, time: uniforms.time, resolution: uniforms.resolution,
                                into: scratch.foldWords)
-        } else {
+        case .shatter:
+            LidShatter.write(progress: uniforms.progress, resolution: uniforms.resolution, into: scratch.foldWords)
+        default:
             scratch.foldWords[1] = .zero
         }
-        encoder.setFragmentBytes(scratch.foldWords, length: LidTesseract.bufferLength, index: 1)
+        let wordsLength = Self.shaderEffect(for: effect) == .shatter ? LidShatter.bufferLength : LidTesseract.bufferLength
+        encoder.setFragmentBytes(scratch.foldWords, length: wordsLength, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         return true
@@ -493,7 +527,7 @@ public final class LidRenderer: @unchecked Sendable {
                                    resolution: SIMD2(Float(width), Float(height)),
                                    sourceSize: SIMD2(Float(source.width), Float(source.height)),
                                    fadeStart: fadeStart, tilt: tilt.map { Float(max($0, 0)) } ?? -1,
-                                   referenceAngle: Float(referenceAngle))
+                                   referenceAngle: Float(referenceAngle), perspective: Self.perspective(for: effect))
         guard encode(into: commandBuffer, source: source, sourceChanged: true, target: target, effect: effect,
                      uniforms: uniforms, scratch: scratch ?? LidRenderScratch()) else { throw LidRenderError.encode }
         if target.storageMode == .managed, let blit = commandBuffer.makeBlitCommandEncoder() {
@@ -566,15 +600,17 @@ public final class LidRenderScratch {
     public private(set) var levelZeroEncodes = 0
     /// Tesseract Fold's `LidFold` for the frame being encoded (`LidTesseract.wordCount` words),
     /// allocated once with the scratch and rewritten in place each frame.
+    /// Shatter's `LidShards` (`LidShatter.wordCount` words) shares it.
     let foldWords: UnsafeMutablePointer<SIMD4<Float>>
+    static let foldWordCount = max(LidTesseract.wordCount, LidShatter.wordCount)
 
     public init() {
-        foldWords = .allocate(capacity: LidTesseract.wordCount)
-        foldWords.initialize(repeating: .zero, count: LidTesseract.wordCount)
+        foldWords = .allocate(capacity: Self.foldWordCount)
+        foldWords.initialize(repeating: .zero, count: Self.foldWordCount)
     }
 
     deinit {
-        foldWords.deinitialize(count: LidTesseract.wordCount)
+        foldWords.deinitialize(count: Self.foldWordCount)
         foldWords.deallocate()
     }
 

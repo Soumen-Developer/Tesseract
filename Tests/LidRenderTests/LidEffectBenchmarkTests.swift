@@ -21,7 +21,8 @@ final class LidEffectBenchmarkTests: XCTestCase {
         let target = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
         let frames = 90
         let effects: [LidEffect] = [.warp, .hologram, .blinds, .eventHorizon, .tesseractFold, .glassPlane, .duo, .tilt,
-                                   .ghost, .roll, .shutter, .flex]
+                                   .ghost, .roll, .shutter, .flex,
+                                   .matrixRain, .pixelDissolve, .melt, .ripple, .shatter, .curtain]
         for effect in effects {
             // Two cases: every frame a new picture (the pyramid rebuilt each frame: the worst
             // case, above the surface's 30 Hz rebuild cap) and a still picture (built once).
@@ -32,7 +33,8 @@ final class LidEffectBenchmarkTests: XCTestCase {
                     let p = 0.05 + 0.9 * Float(frame % frames) / Float(frames - 1)
                     let uniforms = LidUniforms(progress: p, blur: LidRenderer.blurSoftness, time: Float(frame) / 60,
                                                resolution: SIMD2(Float(width), Float(height)),
-                                               sourceSize: SIMD2(Float(width), Float(height)))
+                                               sourceSize: SIMD2(Float(width), Float(height)),
+                                               perspective: LidRenderer.perspective(for: effect))
                     let commandBuffer = try XCTUnwrap(renderer.queue.makeCommandBuffer())
                     XCTAssertTrue(renderer.encode(into: commandBuffer, source: source, sourceChanged: rebuild || frame == 0,
                                                   target: target, effect: effect, uniforms: uniforms, scratch: scratch))

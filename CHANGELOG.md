@@ -16,6 +16,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tilting away behind the lid (it narrows at the top and defocuses); a sheet curling into a
   cylinder that travels down to the hinge; four panels sliding and stacking into the hinge; a
   bowing sheet that squashes down onto the hinge.
+- Matrix Rain, Pixel Dissolve, Melt, Ripple, Shatter and Curtain lid effects: green code rains
+  down over the desktop; the desktop breaks into growing pixels that fall away; it drips down the
+  screen in columns like wax; waves ripple out from the hinge; it cracks into glass shards that
+  fall and turn; it gathers into two pleated curtains drawn to the middle.
 
 ### Changed
 

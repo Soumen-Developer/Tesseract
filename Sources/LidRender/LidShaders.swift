@@ -61,9 +61,9 @@ import Foundation
 /// Effects (index → function): 0 duo (`lid_duo`, the Mac Duo port), 1 fade, 2 iris, 3 tilt,
 /// 4 warp, 5 hologram, 6 blinds, 7 event horizon, 8 tesseract fold (its wireframe comes from
 /// `LidTesseract`, `buffer(1)`), 9 glass plane, and the Mac Duo ports 16 ghost (`lid_ghost`,
-/// which also reads the tilt and reference angle), 17 roll, 18 shutter, 19 flex; every other
-/// index falls back to fade until its effect is written. Every effect is the source itself at
-/// p = 0 and depends only on the uniforms.
+/// which also reads the tilt and reference angle), 17 roll, 18 shutter, 19 flex, and 10 matrix
+/// rain, 11 pixel dissolve, 12 melt, 13 ripple, 14 shatter, 15 curtain; an unknown index draws
+/// fade. Every effect is the source itself at p = 0 and depends only on the uniforms.
 public enum LidShaders {
     public static let vertexFunction = "lid_vertex"
     public static let fragmentFunction = "lid_fragment"
@@ -259,8 +259,9 @@ public enum LidShaders {
     // fade-in in `lid_fragment`; `pow` with a constant integer exponent or a possibly negative base
     // is written out as products (undefined under fast math for a negative base), and Ghost's
     // `pow(height, 1.65)` reads `max(height, 0)`; Mac Duo's Perspective and Shadow settings come in
-    // as `perspective` and `shadow` (`LidRenderer.perspective` 0.7 and `.shadow` 0.6, matched against
-    // Mac Duo's own recordings of these effects). The maths is otherwise Mac Duo's, line by line.
+    // as `perspective` and `shadow` (`LidRenderer.perspective` 0.7, Ghost's own
+    // `LidRenderer.ghostPerspective` 1.0, and `.shadow` 0.6, matched against Mac Duo's own
+    // recordings of these effects). The maths is otherwise Mac Duo's, line by line.
 
     // ---------------------------------------------------------------- Ghost
     // Intersect a stationary viewer's ray through the moving panel with the
@@ -756,6 +757,299 @@ public enum LidShaders {
         return float4(clamp(color, 0.0f, 1.0f), 1);
     }
 
+    // ------------------------------------------------------------ Playful effects (and Matrix Rain)
+
+    // Matrix Rain's glyph: dot (x, y) of a 5×7 glyph (y from the top) built from a few strokes
+    // chosen by four random numbers: a vertical stroke, a cross-bar on one side of it, sometimes
+    // a top bar, a foot or a slanted tail, so each cell reads as a character rather than noise.
+    static inline bool lid_glyph_dot(int x, int y, float4 h) {
+        int stem = 1 + int(h.x * 2.99f);              // the vertical stroke's column, 1...3
+        int bar = 1 + int(h.y * 4.99f);               // the cross-bar's row, 1...5
+        bool on = x == stem && (h.z < 0.6f || y >= 2);
+        on = on || (y == bar && (h.w < 0.5f ? x <= stem : x >= stem));
+        on = on || (y == 0 && h.z > 0.4f && x >= int(h.w * 1.99f) && x <= 4 - int(h.y * 1.99f));
+        on = on || (y == 6 && h.w > 0.7f && x >= 1 && x <= 3);
+        on = on || (h.z > 0.75f && y >= 3 && x == stem + (h.x < 0.5f ? (y - 2) : -(y - 2)));
+        on = on || (h.y > 0.82f && y == bar + 2 && (x == 0 || x == 4));
+        return on;
+    }
+
+    // Matrix Rain: a 14 px cell grid. Each column's front f = 1.3 p - 0.3 hash(column) descends
+    // from the top; above it every cell shows a green (#3BFF8A) 5×7 glyph that changes 8 times a
+    // second (at a per-cell phase) over black, brightest at the front (a near-white head) and
+    // dimmer up the trail, with faint drops running down it; below it the desktop darkens by
+    // 0.5 p. The cell the front is crossing fades in, so the front moves smoothly. At p = 1 it is
+    // all rain, fading to black over p 0.9...1.
+    static float4 lid_matrix_rain(float2 uv, texture2d<float> source, sampler s, constant LidUniforms& u, float p) {
+        const float3 green = float3(0.2314f, 1.0f, 0.5412f);
+        float unit = lid_unit(u);
+        float cellPx = 14.0f * unit;
+        float2 pixel = uv * u.resolution;
+        float2 cell = floor(pixel / cellPx);
+        float column = lid_hash(float2(cell.x, 0.5f));
+        // The front, in cell rows from the top.
+        float front = (1.3f * p - 0.3f * column) * u.resolution.y / cellPx;
+        float rain = clamp(front - cell.y, 0.0f, 1.0f);
+        float end = 1.0f - smoothstep(0.9f, 1.0f, p);
+        float3 desk = source.sample(s, uv, level(0)).rgb * (1.0f - 0.5f * p);
+        if (rain <= 0.0f) return float4(desk * end, 1);
+        // Cells between this one and the front (negative: the cell the front is crossing).
+        float behind = front - cell.y - 1.0f;
+        float tick = floor(u.time * 8.0f + lid_hash(cell + 0.71f));
+        float2 key = cell + tick * float2(17.0f, 59.0f);
+        float4 h = float4(lid_hash(key + 0.13f), lid_hash(key + 3.71f), lid_hash(key + 9.17f), lid_hash(key + 5.53f));
+        // The glyph's dots: 5 across the middle 70 % of the cell, 7 down its middle 88 %.
+        float2 local = pixel / cellPx - cell;
+        float2 g = (local - float2(0.15f, 0.06f)) / float2(0.70f, 0.88f) * float2(5.0f, 7.0f);
+        float2 d = floor(g);
+        float2 f = abs(g - d - 0.5f);
+        // Each dot a square 0.9 of its pitch, with a one-pixel edge (dots under a pixel blend).
+        float2 pitch = cellPx * float2(0.70f / 5.0f, 0.88f / 7.0f);
+        float2 m = clamp((0.45f - f) * pitch + 0.5f, 0.0f, 1.0f);
+        bool inGlyph = all(d >= 0.0f) && d.x < 5.0f && d.y < 7.0f;
+        float lit = inGlyph && lid_glyph_dot(int(d.x), int(d.y), h) ? m.x * m.y : 0.0f;
+        // Some cells are blank for a tick.
+        lit *= step(0.12f, lid_hash(key + 7.07f));
+        // Brightness: the front's head and a trail up from it, plus streams running down the
+        // column behind it, each with its own pale head.
+        float head = clamp(1.0f - behind, 0.0f, 1.0f);
+        float trail = exp(-max(behind, 0.0f) / 22.0f);
+        float rate = 6.0f + 10.0f * lid_hash(float2(cell.x, 2.5f));
+        float drop = fract((cell.y - u.time * rate) / 19.0f + column * 7.0f);
+        float drops = drop * drop;
+        head = max(head, step(0.95f, drop) * smoothstep(2.0f, 4.0f, behind));
+        float bright = 0.32f + 0.68f * max(trail, drops) * (0.75f + 0.25f * lid_hash(key + 1.9f));
+        float3 ink = mix(green * bright, float3(0.88f, 1.0f, 0.92f), head * 0.9f);
+        // The black behind the glyphs comes in with the cell; the glyph itself shows at once, so
+        // the head reads as a bright character landing on the desktop.
+        float3 color = desk * (1.0f - rain) + green * (0.06f + 0.10f * head) * bright * rain
+                     + ink * lit * smoothstep(0.0f, 0.25f, rain);
+        return float4(min(color, float3(1.0f)) * end, 1);
+    }
+
+    // Pixel Dissolve's falling blocks: how far block `b` (48 px blocks) is through its fall.
+    // It starts once hash(b) < p^1.5 (`threshold`, worked out once per pixel, so a block that
+    // hasn't started costs only a hash and a compare) and takes 0.3 of the progress.
+    static inline float lid_dissolve_fall(float2 b, float p, float threshold) {
+        float v = lid_hash(b + float2(0.37f, 91.7f));
+        if (v >= threshold) return 0.0f;
+        return clamp((p - pow(v, 2.0f / 3.0f)) / 0.3f, 0.0f, 1.0f);
+    }
+
+    // Pixel Dissolve: the desktop becomes a mosaic of mix(1, 48, p) px cells, anchored at the
+    // hinge, each the average colour around its centre (a pyramid read as wide as the cell, so
+    // cells don't flicker as they grow). Cells whose 48 px block has hash < p^1.5 fall toward the
+    // hinge by up to 0.3 p of the screen height while fading out, leaving black. The fall is
+    // decided per fixed 48 px block rather than per cell: the cells' grid changes size with p,
+    // and a per-cell choice would re-roll as they grow. Fades to black over p 0.85...1.
+    static float4 lid_pixel_dissolve(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                                     sampler s, constant LidUniforms& u, float p) {
+        float unit = lid_unit(u);
+        float2 res = u.resolution;
+        float2 pixel = uv * res;
+        // On a pixel corner, so 1 px cells at p = 0 are the pixels themselves.
+        float2 anchor = float2(floor(0.5f * res.x), res.y);
+        float size = max(mix(1.0f, 48.0f, p) * unit, 1.0f);
+        float block = 48.0f * unit;
+        LidBlur blur = lid_blur(source, pyramid, 0.35f * (size - 1.0f) / max(res.y, 1.0f));
+        // This pixel's cell centre, and the block that centre lies in.
+        float cx = anchor.x + (floor((pixel.x - anchor.x) / size) + 0.5f) * size;
+        float cy = anchor.y + (floor((pixel.y - anchor.y) / size) + 0.5f) * size;
+        float bx = floor((cx - anchor.x) / block);
+        float by = floor((cy - anchor.y) / block);
+        float threshold = p * sqrt(p);
+        float3 color = lid_dissolve_fall(float2(bx, by), p, threshold) > 0.0f
+                     ? float3(0.0f) : lid_read(source, pyramid, s, float2(cx, cy) / res, blur);
+        // Falling cells: block `row` (this one or one above), dropped by `fall`, covers this pixel
+        // when the cell at pixel.y - fall belongs to it. Only blocks within the farthest fall
+        // (0.3 p of the height) above can reach this pixel. The lowest one in front: the search
+        // runs upward from this block and stops at the first that covers the pixel.
+        int reach = min(12, int(0.3f * p * res.y / block) + 1);
+        float invSize = 1.0f / size, invBlock = 1.0f / block, fallScale = 0.3f * p * res.y;
+        for (int k = 0; k <= reach; k++) {
+            float row = by - float(k);
+            float q = lid_dissolve_fall(float2(bx, row), p, threshold);
+            if (q <= 0.0f || q >= 1.0f) continue;
+            float fy = anchor.y + (floor((pixel.y - fallScale * q - anchor.y) * invSize) + 0.5f) * size;
+            if (floor((fy - anchor.y) * invBlock) != row) continue;
+            float3 falling = lid_read(source, pyramid, s, float2(cx, fy) / res, blur);
+            color = mix(color, falling * (1.0f - 0.3f * q), 1.0f - q * q);
+            break;
+        }
+        return float4(color * (1.0f - smoothstep(0.85f, 1.0f, p)), 1);
+    }
+
+    // Melt: 10 px columns slide down by p^1.5 (1 + 0.8 n) of the height, n a per-column mix of
+    // smooth noise and the column's own hash (neighbours drip by different but related amounts),
+    // plus 0.05 p of uneven drip noise; the uncovered top is black. The top of each column's
+    // content stretches like soft wax (its first rows smear down over 0.05 p of the height), with
+    // a dark lip and a waxy highlight just under it.
+    static float4 lid_melt(float2 uv, texture2d<float> source, sampler s, constant LidUniforms& u, float p) {
+        float unit = lid_unit(u);
+        float column = floor(uv.x * u.resolution.x / (10.0f * unit));
+        float n = 0.80f * lid_noise(float2(column * 0.035f, 0.5f)) + 0.16f * lid_noise(float2(column * 0.12f, 4.5f))
+                + 0.04f * lid_hash(float2(column, 0.25f));
+        // Drips: a few runs of columns sink further.
+        float drip = smoothstep(0.55f, 1.0f, lid_noise(float2(column * 0.6f, 7.3f)));
+        float offset = p * sqrt(p) * (1.0f + 0.8f * n) + 0.05f * p * drip;
+        float y = uv.y - offset;
+        // A one-pixel edge at the top of the column's content.
+        float edgePx = y * u.resolution.y;
+        float cover = clamp(edgePx + 0.5f, 0.0f, 1.0f);
+        if (cover <= 0.0f) return float4(0, 0, 0, 1);
+        // Stretch: y' = y - L (1 - e^(-y/L)) reads the first rows slowly (a smear) and joins the
+        // plain shift further down; L = 0 at p = 0.
+        float L = 0.05f * p;
+        float stretched = L > 1e-5f ? y - L * (1.0f - exp(-max(y, 0.0f) / L)) : y;
+        float3 color = source.sample(s, float2(uv.x, max(stretched, 0.0f)), level(0)).rgb;
+        float lipPx = edgePx / max(unit, 1e-3f);
+        float onset = smoothstep(0.0f, 0.05f, p);
+        float lip = 1.0f - 0.45f * onset * exp(-lipPx / 3.0f);
+        float sheen = 0.16f * onset * exp(-abs(lipPx - 9.0f) / 4.0f);
+        color = min(color * lip + sheen, float3(1.0f));
+        return float4(color * cover, 1);
+    }
+
+    // Ripple: waves run out from the hinge H = (0.5, 1): each pixel reads along the radius from
+    // H, displaced by 28 p sin(dist 0.045 - p 18 - time 2.5) px (the time term keeps a held lid's
+    // water moving), the amplitude falling off with distance; the slope lights the crests and
+    // shades the troughs. Fades to black over smoothstep(0.6, 1, p).
+    static float4 lid_ripple(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                             sampler s, constant LidUniforms& u, float p) {
+        float unit = lid_unit(u);
+        float2 pixel = uv * u.resolution;
+        float2 hinge = float2(0.5f * u.resolution.x, u.resolution.y);
+        float2 v = (pixel - hinge) / unit;
+        float dist = length(v);
+        float2 dir = v / max(dist, 1e-3f);
+        float phase = dist * 0.045f - p * 18.0f - u.time * 2.5f;
+        float amplitude = 28.0f * p * smoothstep(0.0f, 40.0f, dist) / (1.0f + dist / 900.0f);
+        float2 src = (pixel + dir * amplitude * sin(phase) * unit) / u.resolution;
+        float2 grad = fwidth(src);
+        float3 color = lid_sample(source, pyramid, s, clamp(src, 0.0f, 1.0f), lid_minify_sigma(grad, u));
+        // The water's slope: crests facing the light brighten, troughs darken.
+        float slope = cos(phase) * amplitude * 0.045f;
+        float light = max(slope, 0.0f);
+        color = color * (1.0f + 0.22f * slope) + 0.10f * light * light;
+        return float4(min(color, float3(1.0f)) * (1.0f - smoothstep(0.6f, 1.0f, p)), 1);
+    }
+
+    // Shatter's shards, laid out on the CPU each frame (`LidShatter`), in `buffer(1)`.
+    struct LidShards {
+        float4 shard[36];    // seed x, y (reference px, row-major 9 × 4), fall, sin of its turn
+        float4 cracks[216];  // per shard, its 8 cracks as (normal x, normal y, distance): 6 words
+    };
+
+    // Shatter: the desktop cracks into the Voronoi cells of 36 seeds (a jittered 9 × 4 grid); each
+    // shard falls toward the hinge by p^2 (0.5 + hash) of the height, turns by up to ±40 p degrees
+    // about its seed and darkens by 0.5 p, with black gaps along the cracks widening to 3 px and a
+    // thin glint on each shard's edge. Lower shards fall in front. Fades to black over p 0.85...1.
+    //
+    // Cost: every shard lies within 0.75 of a cell's diagonal of its seed (`LidShatter`), and
+    // shards only fall and turn by at most 40 degrees, so a pixel can only show a shard from
+    // within two grid columns, from a row whose shards can have fallen this far (a cheap test on
+    // the row's extent), whose moved seed is near enough (a cheap distance test). Only those are
+    // tested against their eight neighbours, front to back (the lowest row first), and the
+    // search stops once the pixel is covered.
+    static float4 lid_shatter(float2 uv, texture2d<float> source, sampler s, constant LidUniforms& u,
+                              constant LidShards& shards, float p) {
+        const int cols = 9, rows = 4;
+        float unit = lid_unit(u);
+        float2 screen = u.resolution / unit;
+        float2 P = uv * screen;
+        float2 cell = screen / float2(cols, rows);
+        int ci = clamp(int(floor(P.x / cell.x)), 0, cols - 1);
+        float gap = 1.5f * p;                       // half the crack, reference px
+        float onset = smoothstep(0.0f, 0.03f, p);   // cracks and glints come in with p
+        float lowFall = 0.5f * p * p * screen.y, highFall = 1.5f * p * p * screen.y;
+        float reach = 0.5625f * dot(cell, cell);    // (0.75 of a cell's diagonal)^2 (tested)
+        float3 color = float3(0.0f);
+        float covered = 0.0f;
+        for (int j = rows - 1; j >= 0 && covered < 0.999f; j--) {
+            // Row j's shards lie within 0.6 of a cell above and 1.6 below their row's top edge
+            // (jitter and shape), plus up to 0.6 more as they turn, moved down by between
+            // lowFall and highFall.
+            float margin = 0.6f + 0.6f * p;
+            if (P.y < (float(j) - margin) * cell.y + lowFall || P.y > (float(j) + 1.0f + margin) * cell.y + highFall) continue;
+            for (int i = max(ci - 2, 0); i <= min(ci + 2, cols - 1) && covered < 0.999f; i++) {
+                int n = j * cols + i;
+                float4 shard = shards.shard[n];
+                float2 seed = shard.xy;
+                float2 rel = P - float2(seed.x, seed.y + shard.z);
+                if (dot(rel, rel) > reach) continue;
+                // Turned back about the seed (the turn is within ±40 degrees: cos > 0).
+                float sn = shard.w, c = sqrt(1.0f - sn * sn);
+                float2 q = float2(c * rel.x + sn * rel.y, -sn * rel.x + c * rel.y);
+                // Inside the shard: on its side of all eight cracks. `edge` is the distance to
+                // the nearest one.
+                constant float* crack = (constant float*)&shards.cracks[n * 6];
+                float edge = 1e9f;
+                for (int k = 0; k < 8 && edge >= 0.0f; k++) {
+                    edge = min(edge, crack[3 * k + 2] - dot(q, float2(crack[3 * k], crack[3 * k + 1])));
+                }
+                if (edge < 0.0f) continue;
+                q += seed;
+                // The screen's own border edges the shard too, with no gap.
+                float border = min(min(q.x, q.y), min(screen.x - q.x, screen.y - q.y));
+                float crackPx = (edge - gap) * unit;
+                float cover = mix(1.0f, clamp(crackPx + 0.5f, 0.0f, 1.0f), onset)
+                            * clamp(border * unit + 0.5f, 0.0f, 1.0f);
+                if (cover <= 0.0f) continue;
+                float3 color0 = source.sample(s, q / screen, level(0)).rgb;
+                float facet = 1.0f - 0.5f * p - 0.12f * p * (2.0f * lid_hash(float2(float(n), 41.7f)) - 1.0f);
+                float glint = 0.35f * onset * p * exp(-max(crackPx, 0.0f) / 2.0f);
+                // Front to back: this shard shows through what is still uncovered.
+                color += min(color0 * facet + glint, float3(1.0f)) * cover * (1.0f - covered);
+                covered += cover * (1.0f - covered);
+            }
+        }
+        return float4(color * (1.0f - smoothstep(0.85f, 1.0f, p)), 1);
+    }
+
+    // Curtain: the desktop splits at x = 0.5 and each half gathers toward the centre line, its
+    // width scaled by 1 - p, over black. The gathered cloth pleats: across each half (x from 0 at
+    // the centre line to 1 at its outer edge, in the cloth, so the pleats bunch up with it) the
+    // shade is multiplied by 0.85 + 0.15 cos(40 x), weighted by p, deepened by up to 0.3 p^2 in
+    // the folds and lit on the crests; the cloth also bunches into the folds (a small sideways
+    // warp). A dark seam marks where the halves meet, and each outer edge falls into a soft
+    // shadow. The squeezed picture is read with four taps across each pixel plus a matching
+    // pyramid blur, so text doesn't alias.
+    static float4 lid_curtain(float2 uv, texture2d<float> source, texture2d<float> pyramid,
+                              sampler s, constant LidUniforms& u, float p) {
+        float unit = lid_unit(u);
+        float open = max(1.0f - p, 1e-4f);
+        float off = uv.x - 0.5f;
+        float side = off < 0.0f ? -1.0f : 1.0f;
+        // Output pixels from the half's outer edge (a one-pixel ramp across it).
+        float fromEdge = (0.5f * open - abs(off)) * u.resolution.x;
+        float inside = clamp(fromEdge + 0.5f, 0.0f, 1.0f);
+        if (inside <= 0.0f) return float4(0, 0, 0, 1);
+        // Across the half in the cloth: 0 at the centre line, 1 at the outer edge, with the
+        // bunching warp (monotonic: its slope stays below 1).
+        float t = 2.0f * abs(off) / open;
+        t = clamp(t + 0.6f * p * sin(40.0f * t) / 40.0f, 0.0f, 1.0f);
+        float x = 0.5f + side * 0.5f * t;
+        // Source texels across one output pixel: above 1, spread four taps over them.
+        float minify = u.sourceSize.x / max(open * u.resolution.x, 1e-3f) * (1.0f + 0.6f * p);
+        float spread = max(minify - 1.0f, 0.0f) / max(u.sourceSize.x, 1.0f);
+        LidBlur blur = lid_blur(source, pyramid, 0.5f * max(0.25f * minify - 1.0f, 0.0f) / max(u.sourceSize.y, 1.0f));
+        float3 color = float3(0.0f);
+        for (int k = 0; k < 4; k++) {
+            float tap = x + spread * ((float(k) + 0.5f) * 0.25f - 0.5f);
+            color += lid_read(source, pyramid, s, float2(clamp(tap, 0.0f, 1.0f), uv.y), blur);
+        }
+        color *= 0.25f;
+        float wave = cos(40.0f * t);
+        float fold = mix(1.0f, 0.85f + 0.15f * wave, p) * (1.0f - 0.3f * p * p * (0.5f - 0.5f * wave));
+        float crest = max(wave, 0.0f);
+        float c2 = crest * crest, c4 = c2 * c2;
+        float sheen = 0.05f * p * c4 * c4;
+        float seam = 1.0f - 0.6f * smoothstep(0.0f, 0.1f, p) * exp(-abs(off) * u.resolution.x / (3.0f * unit));
+        float shadow = 1.0f - 0.35f * p * exp(-max(fromEdge, 0.0f) / (24.0f * unit));
+        color = min(color * fold + sheen, float3(1.0f)) * seam * shadow;
+        return float4(color * inside, 1);
+    }
+
     // ------------------------------------------------------------- Source fitting
 
     struct LidFitUniforms {
@@ -801,6 +1095,12 @@ public enum LidShaders {
             case 7: effect = lid_event_horizon(uv, source, pyramid, s, u, p); break;
             case 8: effect = lid_tesseract_fold(uv, source, pyramid, s, u, fold, p); break;
             case 9: effect = lid_glass_plane(uv, source, pyramid, s, u, p); break;
+            case 10: effect = lid_matrix_rain(uv, source, s, u, p); break;
+            case 11: effect = lid_pixel_dissolve(uv, source, pyramid, s, u, p); break;
+            case 12: effect = lid_melt(uv, source, s, u, p); break;
+            case 13: effect = lid_ripple(uv, source, pyramid, s, u, p); break;
+            case 14: effect = lid_shatter(uv, source, s, u, *(constant LidShards*)&fold, p); break;
+            case 15: effect = lid_curtain(uv, source, pyramid, s, u, p); break;
             case 16: effect = lid_ghost(uv, source, pyramid, s, u, p); break;
             case 17: effect = lid_seam_onset(lid_roll(uv, source, pyramid, s, u, p), uv, source, s, p); break;
             case 18: effect = lid_seam_onset(lid_shutter(uv, source, pyramid, s, u, p), uv, source, s, p); break;

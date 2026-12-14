@@ -419,7 +419,8 @@ public final class LidSurface: @unchecked Sendable {
             resolution: SIMD2(Float(target.width), Float(target.height)),
             sourceSize: SIMD2(Float(picture.width), Float(picture.height)), fadeStart: Float(fadeStart),
             tilt: tilt.map { Float($0) } ?? -1,
-            referenceAngle: Float(referenceAngle ?? LidVisualState.defaultReferenceAngle))
+            referenceAngle: Float(referenceAngle ?? LidVisualState.defaultReferenceAngle),
+            perspective: LidRenderer.perspective(for: snapshot.effect))
         // The pyramid (for effects that read it) is rebuilt only for a picture it hasn't seen,
         // and at most every `pyramidRebuildInterval` while the source keeps changing (a new
         // source always rebuilds); a frame in between reuses the last one and asks for a redraw.

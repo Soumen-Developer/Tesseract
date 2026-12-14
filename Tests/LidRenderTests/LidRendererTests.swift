@@ -44,9 +44,62 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(LidTesseract.bufferLength, 1056)
     }
 
-    /// The effects with their own shader so far.
+    /// Every effect: all 20 have their own shader.
     static let writtenEffects: [LidEffect] = [.duo, .fade, .iris, .tilt, .warp, .hologram, .blinds, .eventHorizon,
-                                              .tesseractFold, .glassPlane, .ghost, .roll, .shutter, .flex]
+                                              .tesseractFold, .glassPlane, .matrixRain, .pixelDissolve, .melt, .ripple,
+                                              .shatter, .curtain, .ghost, .roll, .shutter, .flex]
+
+    func testEveryEffectIsWritten() {
+        XCTAssertEqual(Set(Self.writtenEffects), Set(LidEffect.allCases))
+        XCTAssertEqual(LidRenderer.implementedEffects, Set(LidEffect.allCases))
+        XCTAssertEqual(LidEffect.allCases.count, 20)
+    }
+
+    /// Ghost carries its own Perspective (1.0, Mac Duo's Ghost recording); the other Mac Duo ports
+    /// keep the shared 0.7, and the offscreen render passes the same value as a live surface.
+    func testGhostUsesItsOwnPerspective() throws {
+        XCTAssertEqual(LidRenderer.ghostPerspective, 1.0)
+        XCTAssertEqual(LidRenderer.perspective(for: .ghost), LidRenderer.ghostPerspective)
+        for effect in LidEffect.allCases where effect != .ghost {
+            XCTAssertEqual(LidRenderer.perspective(for: effect), LidRenderer.perspective, "\(effect.name)")
+        }
+        // The pyramid budget follows Ghost's viewer: a nearer viewer (Perspective 1) minifies the
+        // tilted top more than the shared 0.7 at the same tilt, so it never needs fewer levels.
+        func levels(_ perspective: Float) -> Int {
+            LidRenderer.pyramidLevelsNeeded(.ghost, uniforms: LidUniforms(
+                progress: 0.5, blur: 0, time: 0, defocus: 0, resolution: SIMD2(2940, 1912),
+                sourceSize: SIMD2(2940, 1912), tilt: 1.2, referenceAngle: 130, perspective: perspective),
+                sourceWidth: 2940, sourceHeight: 1912)
+        }
+        XCTAssertGreaterThanOrEqual(levels(LidRenderer.ghostPerspective), levels(LidRenderer.perspective))
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let source = try structuredSource(device, width: 96, height: 64)
+        func ghost(_ perspective: Float) throws -> [UInt8] {
+            let target = try XCTUnwrap(device.makeTexture(descriptor: {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: LidRenderer.pixelFormat, width: 96,
+                                                                 height: 64, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]
+                d.storageMode = .shared
+                return d
+            }()))
+            let commandBuffer = try XCTUnwrap(renderer.queue.makeCommandBuffer())
+            XCTAssertTrue(renderer.encode(into: commandBuffer, source: source, sourceChanged: true, target: target,
+                                          effect: .ghost, uniforms: LidUniforms(
+                                            progress: 0.5, blur: 0, time: 0, resolution: SIMD2(96, 64),
+                                            sourceSize: SIMD2(96, 64), tilt: 0.8, referenceAngle: 130,
+                                            perspective: perspective), scratch: LidRenderScratch()))
+            commandBuffer.commit()
+            commandBuffer.waitUntilCompleted()
+            return readBytes(target, bytesPerPixel: 4)
+        }
+        let offscreen = readBytes(try renderer.renderOffscreen(source: source, effect: .ghost, progress: 0.5, blur: false,
+                                                               tilt: 0.8, referenceAngle: 130, width: 96, height: 64),
+                                  bytesPerPixel: 4)
+        XCTAssertEqual(offscreen, try ghost(LidRenderer.ghostPerspective), "renderOffscreen draws Ghost at Perspective 1")
+        XCTAssertNotEqual(offscreen, try ghost(LidRenderer.perspective), "and that differs from the shared 0.7")
+    }
 
     func testAllPipelinesBuild() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
@@ -502,6 +555,90 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(tilted[0..<3].max() ?? 255, 0, "the top-left corner is outside the tilted plane")
         XCTAssertNotEqual(tilted, try render(tilt: 50 * .pi / 180, reference: 135), "the viewer follows the reference")
         XCTAssertEqual(try render(tilt: nil), try render(tilt: 0.5 * .pi / 2), "no tilt given: p · π/2, as in Mac Duo")
+    }
+
+    /// Shatter's shader looks for a pixel's shard only within two grid columns and among shards
+    /// whose seed is within 0.75 of a cell's diagonal, testing each against its eight neighbours.
+    /// That holds only if every shard of the fixed jittered grid is local: check that exactly one
+    /// shard passes the eight-neighbour test at every point (the nearest of all 36 seeds), that
+    /// it lies in the point's column or next to it, within 0.75 diagonals of its seed and within a
+    /// cell above or below its own row (the shader's margins add the turn on top).
+    func testShatterShardsAreLocal() {
+        XCTAssertLessThanOrEqual(LidShatter.bufferLength, 4096, "small enough for setFragmentBytes")
+        let resolution = SIMD2<Float>(2940, 1912)
+        let seeds = (0..<LidShatter.shardCount).map { LidShatter.seed($0, resolution: resolution) }
+        let cell = SIMD2<Float>(2940, 1912) / SIMD2(9, 4)
+        let reach = 0.75 * simd_length(cell)
+        var failures = 0
+        for y in stride(from: Float(0.5), to: 1912, by: 7) {
+            for x in stride(from: Float(0.5), to: 2940, by: 7) {
+                let point = SIMD2(x, y)
+                let distances = seeds.map { simd_distance_squared($0, point) }
+                let nearest = distances.indices.min { distances[$0] < distances[$1] }!
+                let (i, j) = (nearest % 9, nearest / 9)
+                // The shader's test: nearer its own seed than each of its eight neighbours'.
+                let passing = (0..<LidShatter.shardCount).filter { n in
+                    let (ni, nj) = (n % 9, n / 9)
+                    for oj in max(nj - 1, 0)...min(nj + 1, 3) {
+                        for oi in max(ni - 1, 0)...min(ni + 1, 8) where (oi != ni || oj != nj)
+                            && distances[oj * 9 + oi] < distances[n] { return false }
+                    }
+                    return true
+                }
+                if passing != [nearest] || abs(min(Int(x / cell.x), 8) - i) > 1
+                    || distances[nearest].squareRoot() >= reach
+                    || y <= (Float(j) - 1) * cell.y || y >= (Float(j) + 2) * cell.y {
+                    failures += 1
+                }
+            }
+        }
+        XCTAssertEqual(failures, 0, "every shard is local")
+        // The layout is fixed and per-shard: falls grow with p², turns stay within ±40 p degrees.
+        let words = UnsafeMutablePointer<SIMD4<Float>>.allocate(capacity: LidShatter.wordCount)
+        defer { words.deallocate() }
+        LidShatter.write(progress: 0, resolution: resolution, into: words)
+        for n in 0..<LidShatter.shardCount {
+            XCTAssertEqual(words[n].z, 0, "no fall at p = 0")
+            XCTAssertEqual(words[n].w, 0, "no turn at p = 0")
+        }
+        LidShatter.write(progress: 1, resolution: resolution, into: words)
+        let cracks = UnsafeRawPointer(words.advanced(by: LidShatter.shardCount)).assumingMemoryBound(to: Float.self)
+        for n in 0..<LidShatter.shardCount {
+            XCTAssertEqual(SIMD2(words[n].x, words[n].y), seeds[n])
+            XCTAssertGreaterThanOrEqual(words[n].z, 0.5 * 1912)
+            XCTAssertLessThanOrEqual(words[n].z, 1.5 * 1912)
+            XCTAssertLessThanOrEqual(abs(words[n].w), sin(40 * Float.pi / 180) + 1e-5)
+            // Each crack is the bisector with a neighbour: the midpoint lies on it.
+            let (i, j) = (n % 9, n / 9)
+            for (k, offset) in LidShatter.neighbours.enumerated() {
+                let normal = SIMD2(cracks[n * 24 + k * 3], cracks[n * 24 + k * 3 + 1])
+                let distance = cracks[n * 24 + k * 3 + 2]
+                let (ni, nj) = (i + offset.0, j + offset.1)
+                guard ni >= 0, nj >= 0, ni < 9, nj < 4 else {
+                    XCTAssertGreaterThan(distance, 1e8, "no neighbour: no crack")
+                    continue
+                }
+                let middle = 0.5 * (seeds[nj * 9 + ni] - seeds[n])
+                XCTAssertEqual(simd_length(normal), 1, accuracy: 1e-5)
+                XCTAssertEqual(distance - simd_dot(middle, normal), 0, accuracy: 1e-2)
+            }
+        }
+    }
+
+    /// `--render-lid-frames`' optional progress list: numbers only, each clamped to 0...1, so an
+    /// image path (the other optional argument) is never taken for one.
+    func testFrameDumpProgressList() {
+        XCTAssertEqual(LidFrameDump.progressList("0.15,0.4,0.7,0.95"), [0.15, 0.4, 0.7, 0.95])
+        XCTAssertEqual(LidFrameDump.progressList(" 0.2 , 0.6 "), [0.2, 0.6])
+        XCTAssertEqual(LidFrameDump.progressList("0.5"), [0.5])
+        XCTAssertNil(LidFrameDump.progressList("a,0.5"), "every item must be a number")
+        XCTAssertNil(LidFrameDump.progressList(""), "an empty list isn't a list")
+        XCTAssertNil(LidFrameDump.progressList(","))
+        XCTAssertNil(LidFrameDump.progressList("0.5,nan"), "not finite")
+        XCTAssertEqual(LidFrameDump.progressList("-0.5,1.5,0.25"), [0, 1, 0.25], "out-of-range values are clamped")
+        XCTAssertNil(LidFrameDump.progressList("/Users/me/Pictures/desk.png"), "an image path is left alone")
+        XCTAssertNil(LidFrameDump.progressList("~/shots/frame,1.png"))
+        XCTAssertNil(LidFrameDump.progressList("desk.jpg"))
     }
 
     // MARK: - Helpers
