@@ -46,6 +46,20 @@ final class LidEffectBenchmarkTests: XCTestCase {
         let effects: [LidEffect] = [.warp, .hologram, .blinds, .eventHorizon, .tesseractFold, .glassPlane, .duo, .tilt,
                                    .ghost, .roll, .shutter, .flex,
                                    .matrixRain, .pixelDissolve, .melt, .ripple, .shatter, .curtain]
+        // Bring the GPU's clocks up before the first effect is timed (half a second of frames),
+        // so it isn't measured on a cold GPU.
+        let warmUp = LidRenderScratch()
+        let warmUntil = Date().addingTimeInterval(0.5)
+        while Date() < warmUntil {
+            let commandBuffer = try XCTUnwrap(renderer.queue.makeCommandBuffer())
+            _ = renderer.encode(into: commandBuffer, source: source, sourceChanged: true, target: target, effect: .duo,
+                                uniforms: LidUniforms(progress: 0.5, blur: LidRenderer.blurSoftness, time: 0,
+                                                      resolution: SIMD2(Float(width), Float(height)),
+                                                      sourceSize: SIMD2(Float(width), Float(height))),
+                                scratch: warmUp)
+            commandBuffer.commit()
+            commandBuffer.waitUntilCompleted()
+        }
         for effect in effects {
             // Two cases: every frame a new picture (the pyramid rebuilt each frame: the worst
             // case, above the surface's 30 Hz rebuild cap) and a still picture (built once).
