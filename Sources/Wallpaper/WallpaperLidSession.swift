@@ -5,7 +5,8 @@ import TesseractCore
 
 /// One wallpaper-only lid session on the built-in screen's window: a `LidSurface` in a
 /// `LidSurfaceView` on top of the window's video (or alone, in a transparent host window, for a
-/// still of the system wallpaper), drawing `source` at the panel's full backing resolution.
+/// still of the system wallpaper), drawing `source` at the source's own resolution as shown, at
+/// most the panel's backing resolution (`resolutionScale(source:viewSize:backingScale:)`).
 ///
 /// - `begin` starts the source (the video output is attached), shows the surface's view and
 ///   starts (or continues) the surface. A `begin` during the clear cancels it.
@@ -46,7 +47,21 @@ final class WallpaperLidSession {
         self.source = source
         self.ownsWindow = ownsWindow
         let bounds = window.contentView?.bounds ?? NSRect(origin: .zero, size: window.frame.size)
-        view = LidSurfaceView(surface: surface, frame: bounds)
+        view = LidSurfaceView(surface: surface, frame: bounds,
+                              resolutionScale: Self.resolutionScale(source: source, viewSize: bounds.size,
+                                                                    backingScale: window.backingScaleFactor))
+    }
+
+    /// The drawable's scale: the source's own resolution as shown on this screen, at most the
+    /// panel's (`LidSurfaceView.resolutionScale`). A 1440p video cropped to the 2940 × 1912 panel
+    /// shows 1440 rows, so drawing 1912 would shade about 76 % more pixels for no extra detail.
+    /// Pictures and stills are baked or decoded at the screen's size, so they stay at 1.
+    static func resolutionScale(source: WallpaperLidSource, viewSize: CGSize, backingScale: CGFloat) -> CGFloat {
+        guard let shown = source.shownPixelSize else { return 1 }
+        return LidSurfaceView.resolutionScale(shownWidth: Double(shown.width), shownHeight: Double(shown.height),
+                                              gravity: source.shownGravity,
+                                              viewWidth: Double(viewSize.width * backingScale),
+                                              viewHeight: Double(viewSize.height * backingScale))
     }
 
     func begin(motion: @escaping @Sendable () -> LidMotionSnapshot) {

@@ -21,8 +21,19 @@ extension AVPlayerItemVideoOutput: VideoPixelOutput {}
 protocol WallpaperLidSource: LidFrameSource {
     /// For the logs: "video" or "still".
     var kind: String { get }
+    /// The picture's size in pixels as shown (turned, pixel aspect applied), nil when not known
+    /// yet; with `shownGravity`, sets the session's drawable size (`LidSurfaceView.resolutionScale`).
+    /// Main thread.
+    var shownPixelSize: CGSize? { get }
+    /// How the picture covers the screen.
+    var shownGravity: LidSourceGravity { get }
     func start()
     func stop()
+}
+
+extension WallpaperLidSource {
+    var shownPixelSize: CGSize? { nil }
+    var shownGravity: LidSourceGravity { .aspectFill }
 }
 
 /// The playing wallpaper video as a lid frame source: the frames the player decodes anyway, read
@@ -76,6 +87,15 @@ public final class VideoFrameSource: WallpaperLidSource, @unchecked Sendable {
     /// Each item's display transform, once loaded.
     private var transforms: [ObjectIdentifier: LidSourceGeometry] = [:]
     private var running = false
+
+    /// The current item's presentation size (its display transform and pixel aspect applied), nil
+    /// before the item knows it.
+    var shownPixelSize: CGSize? {
+        guard let size = player?.currentItem?.presentationSize, size.width > 0, size.height > 0 else { return nil }
+        return size
+    }
+
+    var shownGravity: LidSourceGravity { gravity }
 
     /// Frames of `player`'s current item, whichever it is while the session runs.
     public init(player: AVPlayer, gravity: LidSourceGravity = .aspectFill) {

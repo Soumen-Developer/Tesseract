@@ -74,13 +74,45 @@ final class WallpaperLidSessionTests: XCTestCase {
         XCTAssertFalse(session.surface.isRunning, "the surface's clock stops after its (short) clear")
     }
 
+    /// The drawable follows the source's own resolution as shown (at most the panel's): a 1440p
+    /// video aspect-filled on the 2940 × 1912 panel shows 1440 rows, so the surface draws 1440.
+    func testDrawableFollowsTheSourceResolution() throws {
+        let fill = LidSurfaceView.resolutionScale(shownWidth: 2560, shownHeight: 1440, gravity: .aspectFill,
+                                                  viewWidth: 2940, viewHeight: 1912)
+        XCTAssertEqual(Double(fill), 1440.0 / 1912, accuracy: 1e-6)
+        let fit = LidSurfaceView.resolutionScale(shownWidth: 2560, shownHeight: 1440, gravity: .aspectFit,
+                                                 viewWidth: 2940, viewHeight: 1912)
+        XCTAssertEqual(Double(fit), 2560.0 / 2940, accuracy: 1e-6, "fit keeps every source pixel across")
+        XCTAssertEqual(LidSurfaceView.resolutionScale(shownWidth: 3840, shownHeight: 2160, gravity: .aspectFill,
+                                                      viewWidth: 2940, viewHeight: 1912), 1, "never above the panel")
+        XCTAssertEqual(LidSurfaceView.resolutionScale(shownWidth: 640, shownHeight: 360, gravity: .aspectFill,
+                                                      viewWidth: 2940, viewHeight: 1912),
+                       LidSurfaceView.minimumSourceScale, "never below the Whole-desktop surface's scale")
+        XCTAssertEqual(LidSurfaceView.resolutionScale(shownWidth: 0, shownHeight: 0, gravity: .aspectFill,
+                                                      viewWidth: 2940, viewHeight: 1912), 1, "unknown: full")
+
+        let (window, session, _, _) = try makeSession(shown: CGSize(width: 1280, height: 720))
+        defer { window.tearDown() }
+        let screenPixels = (window.contentView?.bounds.size ?? .zero).applying(
+            CGAffineTransform(scaleX: window.backingScaleFactor, y: window.backingScaleFactor))
+        let expected = LidSurfaceView.resolutionScale(shownWidth: 1280, shownHeight: 720, gravity: .aspectFill,
+                                                      viewWidth: screenPixels.width, viewHeight: screenPixels.height)
+        XCTAssertEqual(session.view.resolutionScale, expected)
+        XCTAssertEqual(session.surface.layer.drawableSize.height, (screenPixels.height * expected).rounded(),
+                       accuracy: 1)
+        let (fullWindow, full, _, _) = try makeSession()
+        defer { fullWindow.tearDown() }
+        XCTAssertEqual(full.view.resolutionScale, 1, "a source of unknown size draws at full resolution")
+    }
+
     // MARK: - Helpers
 
     private static func motion(_ p: Double) -> @Sendable () -> LidMotionSnapshot {
         { LidMotionSnapshot(effect: .duo, progressAt: { _ in p }, blur: true, active: true) }
     }
 
-    private func makeSession() throws -> (WallpaperWindow, WallpaperLidSession, FakeLidSource, ManualClock) {
+    private func makeSession(shown: CGSize? = nil) throws
+        -> (WallpaperWindow, WallpaperLidSession, FakeLidSource, ManualClock) {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         // No window server or no screen (a headless runner): nothing to host a window on.
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { throw XCTSkip("no screen") }
@@ -90,6 +122,7 @@ final class WallpaperLidSessionTests: XCTestCase {
         let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
         let window = WallpaperWindow(screen: screen, player: AVPlayer(), fit: .fill)
         let source = try FakeLidSource(device: device)
+        source.shown = shown
         let session = WallpaperLidSession(window: window, screenKey: "test", displayID: CGMainDisplayID(),
                                           surface: surface, source: source, ownsWindow: false)
         return (window, session, source, clock)
@@ -106,6 +139,11 @@ final class FakeLidSource: WallpaperLidSource, @unchecked Sendable {
     private(set) var starts = 0
     private(set) var stops = 0
     let kind = "fake"
+    /// The picture's size as shown (nil: unknown, the session draws at full resolution).
+    var shown: CGSize?
+    var gravity: LidSourceGravity = .aspectFill
+    var shownPixelSize: CGSize? { shown }
+    var shownGravity: LidSourceGravity { gravity }
 
     init(device: MTLDevice) throws {
         inner = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16))

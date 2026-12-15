@@ -613,6 +613,28 @@ public final class LidSurfaceView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// The lowest scale `resolutionScale(shownWidth:…)` gives: the Whole-desktop surface's (the
+    /// capture's half resolution), so an effect's own detail (cracks, glyphs, scan-lines) is never
+    /// drawn coarser than in that mode.
+    public static let minimumSourceScale: CGFloat = 0.5
+
+    /// The drawable scale for a source shown at `shownWidth` × `shownHeight` pixels (turned and
+    /// pixel-aspect-corrected) with `gravity` on a view of `viewWidth` × `viewHeight` pixels: the
+    /// source's pixels per screen pixel once it covers (or fits in) the view, at most 1 and at least
+    /// `minimumSourceScale`. More pixels than the source has add GPU work but no detail; Core
+    /// Animation scales the drawable up to the view, as the player layer scales the video, so the
+    /// fade-in still blends like with like. 1 when a size is unknown (0).
+    public static func resolutionScale(shownWidth: Double, shownHeight: Double, gravity: LidSourceGravity,
+                                       viewWidth: Double, viewHeight: Double) -> CGFloat {
+        guard shownWidth > 0, shownHeight > 0, viewWidth > 0, viewHeight > 0,
+              shownWidth.isFinite, shownHeight.isFinite else { return 1 }
+        let across = shownWidth / viewWidth, down = shownHeight / viewHeight
+        // Aspect fill crops the overflow, so the limiting axis is the smaller ratio; fit and
+        // stretch show the whole picture, the larger ratio keeps every source pixel.
+        let density = gravity == .aspectFill ? min(across, down) : max(across, down)
+        return CGFloat(min(1, max(Double(minimumSourceScale), density)))
+    }
+
     public override func layout() {
         super.layout()
         updateDrawableSize()
