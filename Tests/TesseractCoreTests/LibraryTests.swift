@@ -56,6 +56,21 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("library.json.bad").path))
     }
 
+    /// One malformed entry is dropped, not the whole library; the file as it was is kept aside.
+    func testOneBadEntryKeepsTheRest() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let good = VideoItem(id: UUID(), name: "good", fileName: "good.mov", thumbnailName: "good.jpg", pixelWidth: 1920,
+                             pixelHeight: 1080, duration: 5, addedAt: Date())
+        FileManager.default.createFile(atPath: root.appendingPathComponent("good.mov").path, contents: Data())
+        let encoded = try XCTUnwrap(String(data: try JSONEncoder().encode([good]), encoding: .utf8))
+        let json = encoded.dropLast() + #",{"id":"not-a-uuid","name":3}]"#
+        try json.write(to: root.appendingPathComponent("library.json"), atomically: true, encoding: .utf8)
+        let lib = VideoLibrary(root: root)
+        XCTAssertEqual(lib.items.map(\.id), [good.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("library.json.bad").path))
+        XCTAssertEqual(VideoLibrary(root: root).items.map(\.id), [good.id], "the good entries were saved back")
+    }
+
     func testMissingFileEntriesDropped() async throws {
         let lib = VideoLibrary(root: root)
         let item = try await lib.importVideo(from: try makeSource(), optimize: false, maxLongSide: 1280, progress: { _ in })

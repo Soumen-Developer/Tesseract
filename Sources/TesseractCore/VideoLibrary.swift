@@ -315,15 +315,30 @@ public final class VideoLibrary: ObservableObject {
         }
         guard let data = try? Data(contentsOf: libraryFile) else { return }
         let decoder = JSONDecoder()
+        let bad = root.appendingPathComponent("library.json.bad")
         do {
-            let decoded = try decoder.decode([VideoItem].self, from: data)
+            // Item by item: one entry that doesn't decode is dropped, not the whole library. The
+            // file as it was is kept aside as library.json.bad first.
+            let entries = try decoder.decode([LossyItem].self, from: data)
+            let decoded = entries.compactMap(\.item)
+            if decoded.count != entries.count {
+                try? fm.removeItem(at: bad)
+                try? fm.copyItem(at: libraryFile, to: bad)
+            }
             items = decoded.filter { fm.fileExists(atPath: root.appendingPathComponent($0.fileName).path) }
-            if items.count != decoded.count { save() }
+            if items.count != entries.count { save() }
         } catch {
-            let bad = root.appendingPathComponent("library.json.bad")
             try? fm.removeItem(at: bad)
             try? fm.moveItem(at: libraryFile, to: bad)
             items = []
+        }
+    }
+
+    /// One library entry, nil when it doesn't decode.
+    private struct LossyItem: Decodable {
+        let item: VideoItem?
+        init(from decoder: Decoder) throws {
+            item = try? VideoItem(from: decoder)
         }
     }
 
