@@ -2,7 +2,7 @@ import Metal
 
 /// Pixel Dissolve's per-frame block table: for every 48-reference-pixel block a cell can belong
 /// to (or fall from, up to 13 rows above the top edge, the farthest fall), its fall `q` and a link
-/// to the nearest block at or above it in the same column that is mid-fall. A compute pass
+/// to the nearest block above it in the same column that is mid-fall. A compute pass
 /// (`lid_dissolve_table`) fills it once per frame, with the same arithmetic the shader used per
 /// pixel, so a pixel reads its own block and walks only the blocks mid-fall above it instead of
 /// hashing up to 13 blocks.

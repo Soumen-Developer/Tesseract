@@ -868,8 +868,9 @@ public enum LidShaders {
     };
 
     // Fills the table, one thread per block column, top row first: each block's fall `q` and the
-    // nearest row at or above it whose block is mid-fall (0 < q < 1), or -1e6 if none. Worked out
-    // once per frame for about 2,500 blocks instead of once per pixel for up to 13 of them.
+    // nearest row above it (not itself) whose block is mid-fall (0 < q < 1), or -1e6 if none, so
+    // the search reads one entry per step. Worked out once per frame for about 3,000 blocks
+    // instead of once per pixel for up to 13 of them.
     kernel void lid_dissolve_table(device float2* table [[buffer(0)]],
                                    constant LidDissolveGrid& grid [[buffer(1)]],
                                    uint column [[thread_position_in_grid]]) {
@@ -881,8 +882,8 @@ public enum LidShaders {
         for (int r = 0; r < grid.rows; r++) {
             float row = float(grid.firstRow + r);
             float q = lid_dissolve_fall(float2(bx, row), p, threshold);
-            if (q > 0.0f && q < 1.0f) last = row;
             table[r * grid.columns + int(column)] = float2(q, last);
+            if (q > 0.0f && q < 1.0f) last = row;
         }
     }
 
@@ -923,17 +924,17 @@ public enum LidShaders {
         int reach = min(12, int(0.3f * p * res.y / block) + 1);
         float lowest = by - float(reach);
         float invSize = 1.0f / size, invBlock = 1.0f / block, fallScale = 0.3f * p * res.y;
-        float row = own.y;
+        float row = own.x > 0.0f && own.x < 1.0f ? by : own.y;
         for (int k = 0; k <= 12 && row >= lowest; k++) {
-            int index = int(row) - grid.firstRow;
-            float q = table[index * columns + column].x;
+            float2 entry = table[(int(row) - grid.firstRow) * columns + column];
+            float q = entry.x;
             float fy = anchor.y + (floor((pixel.y - fallScale * q - anchor.y) * invSize) + 0.5f) * size;
             if (floor((fy - anchor.y) * invBlock) == row) {
                 float3 falling = lid_read(source, pyramid, s, float2(cx, fy) / res, blur);
                 color = mix(color, falling * (1.0f - 0.3f * q), 1.0f - q * q);
                 break;
             }
-            row = index > 0 ? table[(index - 1) * columns + column].y : -1e6f;
+            row = entry.y;
         }
         return float4(color * (1.0f - smoothstep(0.85f, 1.0f, p)), 1);
     }
