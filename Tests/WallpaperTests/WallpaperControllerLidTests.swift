@@ -30,6 +30,12 @@ final class WallpaperControllerLidTests: XCTestCase {
         let (controller, calls) = try makeController(withVideo: true)
         controller.setLid(Self.state)
         XCTAssertEqual(calls.video, 1, "the built-in screen shows a video: its frames are the source")
+        XCTAssertEqual(calls.videoSize, CGSize(width: 1920, height: 1080),
+                       "with the library's size, for the drawable's scale before the item knows its own")
+        let player = AVPlayer()
+        XCTAssertEqual(VideoFrameSource(player: player, knownSize: CGSize(width: 2560, height: 1440)).shownPixelSize,
+                       CGSize(width: 2560, height: 1440), "no item yet: the library's size")
+        XCTAssertNil(VideoFrameSource(player: player).shownPixelSize)
         XCTAssertEqual(calls.still, 0)
         XCTAssertEqual(calls.urlAsked, 0, "the system wallpaper isn't even looked up")
         XCTAssertTrue(controller.lidStatus.running)
@@ -118,8 +124,9 @@ final class WallpaperControllerLidTests: XCTestCase {
                 calls.gate.wait()
                 return image
             },
-            makeVideoSource: { _, _ in
+            makeVideoSource: { _, _, size in
                 calls.video += 1
+                calls.videoSize = size
                 return try! FakeLidSource(device: device)
             },
             makeStillSource: { _, _ in
@@ -156,6 +163,7 @@ final class WallpaperControllerLidTests: XCTestCase {
 
 private final class Calls: @unchecked Sendable {
     var video = 0
+    var videoSize: CGSize?
     var still = 0
     var urlAsked = 0
     let gate = DispatchSemaphore(value: 0)

@@ -88,25 +88,31 @@ public final class VideoFrameSource: WallpaperLidSource, @unchecked Sendable {
     private var transforms: [ObjectIdentifier: LidSourceGeometry] = [:]
     private var running = false
 
-    /// The current item's presentation size (its display transform and pixel aspect applied), nil
-    /// before the item knows it.
+    /// The video's size as shown (its display transform and pixel aspect applied): the current
+    /// item's presentation size, or, before the item knows it (a player that hasn't played yet,
+    /// say), the size the library measured at import (`knownSize`). Nil if neither is known.
     var shownPixelSize: CGSize? {
-        guard let size = player?.currentItem?.presentationSize, size.width > 0, size.height > 0 else { return nil }
-        return size
+        if let size = player?.currentItem?.presentationSize, size.width > 0, size.height > 0 { return size }
+        return knownSize
     }
+
+    /// The video's display size from the library, if known.
+    let knownSize: CGSize?
 
     var shownGravity: LidSourceGravity { gravity }
 
     /// Frames of `player`'s current item, whichever it is while the session runs.
-    public init(player: AVPlayer, gravity: LidSourceGravity = .aspectFill) {
+    public init(player: AVPlayer, gravity: LidSourceGravity = .aspectFill, knownSize: CGSize? = nil) {
         self.player = player
         self.gravity = gravity
+        self.knownSize = knownSize.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
     }
 
     /// Tests: frames from `output` (no player).
     init(output: VideoPixelOutput, gravity: LidSourceGravity = .aspectFill) {
         self.output = output
         self.gravity = gravity
+        knownSize = nil
     }
 
     deinit {

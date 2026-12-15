@@ -44,7 +44,9 @@ struct WallpaperLidEnvironment {
     var desktopImageURL: (NSScreen) -> URL?
     /// Decodes the still (called on a background queue).
     var loadImage: @Sendable (URL, Int) -> CGImage?
-    var makeVideoSource: (AVPlayer, LidSourceGravity) -> WallpaperLidSource
+    /// The player, how its layer shows the video, and the video's size as shown from the library
+    /// (nil if unknown).
+    var makeVideoSource: (AVPlayer, LidSourceGravity, CGSize?) -> WallpaperLidSource
     /// Makes a still's source (decode and upload: called on a background queue).
     var makeStillSource: @Sendable (CGImage, MTLDevice) -> WallpaperLidSource?
     var makeSurface: (LidRenderer) -> LidSurface
@@ -54,7 +56,7 @@ struct WallpaperLidEnvironment {
             builtInScreen: { WallpaperController.liveBuiltInScreen() },
             desktopImageURL: { NSWorkspace.shared.desktopImageURL(for: $0) },
             loadImage: { StillFrameSource.downsampledImage(at: $0, maxPixelSize: $1) },
-            makeVideoSource: { VideoFrameSource(player: $0, gravity: $1) },
+            makeVideoSource: { VideoFrameSource(player: $0, gravity: $1, knownSize: $2) },
             makeStillSource: { StillFrameSource(image: $0, device: $1) },
             makeSurface: { renderer in
                 let surface = LidSurface(renderer: renderer)
@@ -668,7 +670,11 @@ public final class WallpaperController {
                 return
             }
             lidSession?.tearDownNow()
-            let source = lidEnvironment.makeVideoSource(player, placedWindow.window.lidGravity)
+            let size = library.items.first { $0.id == placedWindow.videoID }.flatMap { item in
+                item.pixelWidth > 0 && item.pixelHeight > 0
+                    ? CGSize(width: item.pixelWidth, height: item.pixelHeight) : nil
+            }
+            let source = lidEnvironment.makeVideoSource(player, placedWindow.window.lidGravity, size)
             startSession(window: placedWindow.window, key: key, screen: screen, source: source, ownsWindow: false,
                          motion: motion)
             return

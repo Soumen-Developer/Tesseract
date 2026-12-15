@@ -423,7 +423,7 @@ final class PictureWallpaperTests: XCTestCase {
                     return nil
                 },
                 loadImage: { _, _ in nil },
-                makeVideoSource: { _, _ in
+                makeVideoSource: { _, _, _ in
                     calls.video += 1
                     return try! FakeLidSource(device: device)
                 },
