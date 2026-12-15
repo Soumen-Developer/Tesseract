@@ -540,6 +540,14 @@ public final class WallpaperController {
         pictureStillGeneration += 1
     }
 
+    /// Outside a session, a still is kept only where one is built ahead: with prepare-ahead off
+    /// (lid effects off, Whole desktop and its fallback, a demo) or for a picture with motion, a
+    /// still built on demand is dropped once nothing needs it (about 22 MB at the panel's size).
+    private func settleKeptStill() {
+        guard lidMotion == nil, lidSession == nil else { return }
+        if prepareStillAhead { prepareLidStill() } else { dropLidStill() }
+    }
+
     /// Builds the built-in screen's still ahead of the next session if it isn't kept already (and
     /// drops a kept one that no longer matches what that screen shows). Not during a session, nor
     /// for a picture with motion (each session crops what shows then), nor for a video.
@@ -573,6 +581,9 @@ public final class WallpaperController {
     private func buildPictureStill(origin: LidStillOrigin, image: CGImage, retaining picture: CGImage,
                                    device: MTLDevice) {
         guard pictureStillBuild?.origin != origin else { return }
+        // The built-in screen shows this picture now: a system-wallpaper load still in flight is
+        // stale, and must not replace the picture's still when it lands.
+        cancelStillLoad()
         pictureStillGeneration += 1
         let generation = pictureStillGeneration
         pictureStillBuild = (origin, generation)
@@ -588,7 +599,7 @@ public final class WallpaperController {
                         return
                     }
                     self.lidStill = LidStill(origin: origin, image: picture, source: source)
-                    if self.lidMotion != nil { self.showLid() }
+                    if self.lidMotion != nil { self.showLid() } else { self.settleKeptStill() }
                 }
             }
         }
@@ -715,11 +726,13 @@ public final class WallpaperController {
         lidSession = nil
         // The pause-rule override lasted until now (the clear included).
         evaluatePlayback()
-        prepareLidStill()
+        settleKeptStill()
     }
 
     private func hideLid() {
-        cancelStillLoad()
+        // A load built ahead stays useful after a quick close and open (nothing else would build
+        // it again before the next session); one only this session wanted is stale now.
+        if !prepareStillAhead { cancelStillLoad() }
         stillFailed = false
         // The session stays `lidSession` through its clear, so a new `setLid` can continue it;
         // playback is re-evaluated once it is removed.
@@ -727,6 +740,7 @@ public final class WallpaperController {
             session.end()
         } else {
             evaluatePlayback()
+            settleKeptStill()
         }
     }
 
@@ -780,10 +794,13 @@ public final class WallpaperController {
                         if wanted { self.stillUnavailable("no-texture") }
                         return
                     }
-                    self.lidStill = LidStill(origin: origin, image: nil, source: source)
-                    guard wanted, self.lidSession == nil || self.lidSession?.isRemoved == true,
-                          let screen = self.builtInScreen(), Self.screenKey(screen) == key,
+                    // Only while that screen still shows the system wallpaper (no window of ours,
+                    // say a picture whose still is kept by now).
+                    guard let screen = self.builtInScreen(), Self.screenKey(screen) == key,
                           !self.placed.contains(where: { $0.screenKey == key }) else { return }
+                    self.lidStill = LidStill(origin: origin, image: nil, source: source)
+                    guard wanted else { self.settleKeptStill(); return }
+                    guard self.lidSession == nil || self.lidSession?.isRemoved == true else { return }
                     self.startStillSession(source: source, screen: screen, key: key)
                 }
             }

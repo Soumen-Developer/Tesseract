@@ -63,11 +63,44 @@ final class WallpaperControllerLidTests: XCTestCase {
         controller.setLid(nil)
         spin(until: { !controller.lidStatus.running })
         XCTAssertFalse(controller.lidStatus.running)
-        // The same wallpaper next time: the kept still, no second decode or upload.
+        // Nothing builds the still ahead here (lid effects off, a demo, Whole desktop's
+        // fallback): it isn't kept once the session has gone.
+        XCTAssertNil(controller.cachedLidStillOrigin, "a still built on demand is released after its session")
+        calls.gate.signal()
         controller.setLid(Self.state)
-        XCTAssertTrue(controller.lidStatus.running, "started at once from the kept still")
+        spin(until: { controller.lidStatus.running })
+        XCTAssertEqual(calls.still, 2, "decoded again for the next session")
+        controller.setLid(nil)
+        spin(until: { !controller.lidStatus.running })
+        XCTAssertNil(controller.cachedLidStillOrigin)
+    }
+
+    /// Built ahead (lid effects on, Wallpaper only), the system still is kept across sessions,
+    /// and a quick close and open while it decodes doesn't throw the decode away.
+    func testPreparedStillSurvivesAQuickCloseAndOpenAndIsKept() throws {
+        let (controller, calls) = try makeController(withVideo: false)
+        controller.warmUpLid(prepareStill: true)
+        XCTAssertGreaterThan(calls.urlAsked, 0, "the prepare-ahead load has started")
+        XCTAssertNil(controller.cachedLidStillOrigin)
+        // The lid closes and opens again while the still decodes.
+        controller.setLid(Self.state)
+        controller.setLid(nil)
+        calls.gate.signal()
+        spin(until: { controller.cachedLidStillOrigin != nil })
+        guard case .system? = controller.cachedLidStillOrigin else {
+            return XCTFail("the prepared still is kept after the quick close and open")
+        }
         XCTAssertEqual(calls.still, 1)
-        XCTAssertEqual(calls.urlAsked, 2, "the wallpaper is still looked up (it may have changed)")
+        XCTAssertFalse(controller.lidStatus.running, "no session: the lid is open")
+        // The next close starts at once from it, and it is still kept afterwards.
+        controller.setLid(Self.state)
+        XCTAssertTrue(controller.lidStatus.running, "started at once from the prepared still")
+        controller.setLid(nil)
+        spin(until: { !controller.lidStatus.running })
+        XCTAssertNotNil(controller.cachedLidStillOrigin, "kept for the next session")
+        controller.setLid(Self.state)
+        XCTAssertTrue(controller.lidStatus.running)
+        XCTAssertEqual(calls.still, 1, "no second decode or upload")
         controller.setLid(nil)
         spin(until: { !controller.lidStatus.running })
     }

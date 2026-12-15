@@ -339,14 +339,8 @@ final class PictureWallpaperTests: XCTestCase {
         XCTAssertTrue(window.lidSurfaceView != nil, "drawn in the picture's own window")
         controller.setLid(nil)
         spin(until: { !controller.lidStatus.running })
-        // The next session starts at once from the kept still: nothing is built on main again.
-        controller.setLid(WallpaperLidState(motion: {
-            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.3 }, blur: true, active: true)
-        }))
-        XCTAssertTrue(controller.lidStatus.running, "started in the same turn")
-        XCTAssertEqual(calls.stillImages.count, 1, "the kept still is reused")
-        controller.setLid(nil)
-        spin(until: { !controller.lidStatus.running })
+        // Nothing builds it ahead here (no `warmUpLid(prepareStill: true)`): it isn't kept.
+        XCTAssertNil(controller.cachedLidStillOrigin, "a still built on demand is released after its session")
     }
 
     /// With lid effects on in Wallpaper only, the picture's still is built ahead (off main), so
@@ -370,6 +364,15 @@ final class PictureWallpaperTests: XCTestCase {
         XCTAssertTrue(controller.lidStatus.running, "the first session starts at once")
         controller.setLid(nil)
         spin(until: { !controller.lidStatus.running })
+        // Kept for the next session, which starts at once from it: nothing is built again.
+        XCTAssertNotNil(controller.cachedLidStillOrigin)
+        controller.setLid(WallpaperLidState(motion: {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.3 }, blur: true, active: true)
+        }))
+        XCTAssertTrue(controller.lidStatus.running, "started in the same turn")
+        XCTAssertEqual(calls.stillImages.count, 1, "the kept still is reused")
+        controller.setLid(nil)
+        spin(until: { !controller.lidStatus.running })
 
         // New options bake a new picture: its still replaces the kept one.
         var settings = Self.settings(id: id, motion: .off)
@@ -388,6 +391,59 @@ final class PictureWallpaperTests: XCTestCase {
         XCTAssertNil(controller.cachedLidStillOrigin, "lid effects off drop it")
     }
 
+    /// A system-wallpaper still that finishes decoding after a picture's still was built must not
+    /// replace it (the picture is what the built-in screen shows).
+    func testSlowSystemStillLoadDoesNotReplaceAPictureStill() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("no Metal device") }
+        let system = try Self.solid(width: 8, height: 8, red: 0.1, green: 0.2, blue: 0.9)
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let (controller, id, calls) = try makeController(motion: .off, systemStill: (system, gate))
+        // No wallpaper of ours yet: the system wallpaper's still starts loading (and blocks).
+        controller.warmUpLid(prepareStill: true)
+        XCTAssertGreaterThan(calls.urlAsked, 0, "the system still is loading")
+        controller.apply(Self.settings(id: id, motion: .off))
+        let window = try waitForPicture(controller)
+        spin(until: { controller.cachedLidStillOrigin != nil })
+        guard case .picture? = controller.cachedLidStillOrigin else { return XCTFail("the picture's still is kept") }
+        // Now the slow system load lands.
+        gate.signal()
+        spin(0.3)
+        guard case .picture(let identity, _)? = controller.cachedLidStillOrigin else {
+            return XCTFail("the stale system still replaced the picture's")
+        }
+        XCTAssertEqual(identity, ObjectIdentifier(try XCTUnwrap(window.pictureImage)))
+        XCTAssertFalse(calls.stillImages.contains { $0 === system }, "the stale load made no texture")
+        controller.setLid(WallpaperLidState(motion: {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.3 }, blur: true, active: true)
+        }))
+        XCTAssertTrue(controller.lidStatus.running, "the first session starts at once from the picture's still")
+        controller.setLid(nil)
+        spin(until: { !controller.lidStatus.running })
+    }
+
+    /// A picture with motion isn't built ahead (each session crops what shows then): a build that
+    /// lands after the lid has opened again isn't kept.
+    func testMotionPictureStillLandingAfterTheLidOpenedIsNotKept() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("no Metal device") }
+        let (controller, id, calls) = try makeController(motion: .medium)
+        controller.warmUpLid(prepareStill: true)
+        var settings = Self.settings(id: id, motion: .medium)
+        settings.pause.whenCovered = false
+        controller.apply(settings)
+        _ = try waitForPicture(controller)
+        XCTAssertNil(controller.cachedLidStillOrigin, "nothing built ahead for a picture with motion")
+        // The lid closes and opens before the crop's still is built.
+        controller.setLid(WallpaperLidState(motion: {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.3 }, blur: true, active: true)
+        }))
+        controller.setLid(nil)
+        spin(until: { calls.stillImages.count == 1 })
+        spin(0.2)
+        XCTAssertFalse(controller.lidStatus.running)
+        XCTAssertNil(controller.cachedLidStillOrigin, "not kept without a session")
+    }
+
     // MARK: - Helpers
 
     private static func settings(id: UUID, motion: PictureMotion) -> TesseractSettings {
@@ -400,7 +456,10 @@ final class PictureWallpaperTests: XCTestCase {
         return s
     }
 
-    private func makeController(motion: PictureMotion) throws -> (WallpaperController, UUID, PictureCalls) {
+    /// `systemStill`: the system wallpaper's still and a gate its decode waits on (none: no
+    /// system wallpaper).
+    private func makeController(motion: PictureMotion, systemStill: (CGImage, DispatchSemaphore)? = nil)
+        throws -> (WallpaperController, UUID, PictureCalls) {
         guard let screen = NSScreen.screens.first else { throw XCTSkip("no screen") }
         let id = UUID()
         let image = try Self.solid(width: 64, height: 40, red: 0.9, green: 0.5, blue: 0.1)
@@ -420,9 +479,13 @@ final class PictureWallpaperTests: XCTestCase {
                 builtInScreen: { screen },
                 desktopImageURL: { _ in
                     calls.urlAsked += 1
-                    return nil
+                    return systemStill == nil ? nil : URL(fileURLWithPath: "/nonexistent/wallpaper.heic")
                 },
-                loadImage: { _, _ in nil },
+                loadImage: { _, _ in
+                    guard let (image, gate) = systemStill else { return nil }
+                    gate.wait()
+                    return image
+                },
                 makeVideoSource: { _, _, _ in
                     calls.video += 1
                     return try! FakeLidSource(device: device)
