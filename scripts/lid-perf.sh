@@ -13,8 +13,8 @@
 # 2. Real lid: counts down, then records while you move the lid slowly through the effect
 #    (from your normal angle down to about 20 degrees and back). Lid effects must be on.
 # 3. Prints every "perf" line (one per second of a session, and a "perf session" summary when a
-#    session ends), saves them to $OUT (default: a temporary file), then quits Tesseract and
-#    relaunches it normally with --background.
+#    session ends), saves them to $OUT (default: a temporary file), then quits Tesseract and,
+#    if it was running before, relaunches it normally with --background.
 #
 # Targets (Task 8 acceptance): velCV < 0.15, stalls <= 1 % of frames, mainBlockedPct < 5,
 # GPU p95 <= 4 ms. Wallpaper-only mode draws nothing while windows cover the desktop.
@@ -39,7 +39,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$seconds" =~ ^[0-9]+$ ]] && (( seconds >= 1 && seconds <= 20 )) || { echo "--seconds: 1...20" >&2; exit 2; }
 [[ -d "$APP" ]] || { echo "Tesseract.app is not installed (scripts/install.sh --from-source)." >&2; exit 1; }
-OUT="${OUT:-$(mktemp -t tesseract-lid-perf).log}"
+OUT="${OUT:-$(mktemp -t tesseract-lid-perf)}"
 
 running() { [[ "$(osascript -e "application id \"$BUNDLE_ID\" is running" 2>/dev/null)" == "true" ]]; }
 quit_app() {
@@ -48,9 +48,11 @@ quit_app() {
     echo "Tesseract did not quit." >&2
     exit 1
 }
+# Afterwards: back to a normal --background launch if Tesseract was running before, else quit.
+was_running=0
 relaunch_normally() {
     quit_app
-    open -a "$APP" --args --background
+    if (( was_running )); then open -a "$APP" --args --background; fi
 }
 
 args=(--background --lid-perf)
@@ -60,6 +62,7 @@ if [[ -n "$demo" ]]; then
 fi
 
 echo "==> Relaunching Tesseract with ${args[*]}"
+if running; then was_running=1; fi
 quit_app
 START="$(date "+%Y-%m-%d %H:%M:%S")"
 trap relaunch_normally EXIT

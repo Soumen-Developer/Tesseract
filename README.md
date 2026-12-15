@@ -439,11 +439,12 @@ Handy launch arguments for scripting and testing:
 | `--lid-demo [effect]` | Start normally, then play a 3-second lid effect (any effect by its stored name: `duo`, `ghost`, `warp`, `matrixRain`, `shatter`, …; default `duo`) on the wallpaper without moving the lid. Saved settings are left alone. |
 | `--lid-demo-mode desktop` | With `--lid-demo <effect>`: play the demo on the whole desktop instead (needs Screen Recording already allowed; otherwise it falls back to the wallpaper). |
 | `--lid-demo-duration <s>` | With `--lid-demo`: how long the demo sweep lasts, 1 to 20 seconds (default 3). |
+| `-h`, `--help` | Print these arguments and quit. An unknown `--` argument prints an error and exits with status 2, and a second copy started while Tesseract runs quits at once (the one-shot `--render-…`, `--lid-diagnostics` and `--restore-wallpaper-and-quit` runs excepted). |
 | `--lid-perf` | Log smoothness numbers for every lid effect session (demo or real lid): one `perf …` line per second and a `perf session …` summary at the end (frames, frame-interval p50/p95, stalls, velocity CV, GPU time, main-thread blocking). Off by default, and costs nothing when off. |
 
 To measure smoothness yourself, run `scripts/lid-perf.sh` from a clone and move the lid when it
 says so (or `scripts/lid-perf.sh --demo ghost [--desktop]` for the built-in sweep). It relaunches
-the installed app with `--lid-perf`, prints the lines and relaunches it normally.
+the installed app with `--lid-perf`, prints the lines and relaunches it normally (if it was running before).
 
 The demo (and `--lid-perf`) write what they did to the macOS log. Read it with
 `log show --last 2m --style compact --predicate 'subsystem == "io.github.soumen-developer.tesseract"'`.
