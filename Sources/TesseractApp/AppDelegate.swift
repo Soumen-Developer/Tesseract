@@ -9,7 +9,9 @@ import Wallpaper
 
 /// App lifecycle, launch arguments and the status-item menu.
 ///
-/// Launch arguments:
+/// Launch arguments (`LaunchArguments`: `-h`/`--help` prints them and quits; an unknown `--` flag
+/// prints an error and exits 2; a launch that isn't a one-shot job quits if another copy of the app
+/// is already running):
 /// - `--restore-wallpaper-and-quit`: puts the original system wallpaper back, saves, unregisters the
 ///   Open at login item (`SMAppService.mainApp`), quits (used by uninstall).
 /// - `--start-paused`: starts paused for this session only, without saving it (used for resource checks).
@@ -86,6 +88,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
+        if LaunchArguments.wantsHelp(arguments) {
+            print(LaunchArguments.help)
+            fflush(stdout)
+            exit(0)
+        }
+        let unknown = LaunchArguments.unknownFlags(arguments)
+        if !unknown.isEmpty {
+            FileHandle.standardError.write(Data(
+                "Tesseract: unknown option \(unknown.joined(separator: ", ")); see --help\n".utf8))
+            exit(2)
+        }
+        // One copy at a time: a second full instance (started from a shell, say) would run its own
+        // wallpaper windows, sensor and status item beside the first. One-shot jobs may run beside it.
+        if !LaunchArguments.isOneShot(arguments), let other = Self.otherRunningInstance() {
+            Self.lidLog.log("another Tesseract is already running (pid \(other.processIdentifier, privacy: .public)); quitting")
+            FileHandle.standardError.write(Data("Tesseract is already running.\n".utf8))
+            exit(0)
+        }
         if arguments.contains("--restore-wallpaper-and-quit") {
             restoreWallpaperAndQuit()
             return
@@ -266,6 +286,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// `--lid-demo-duration <s>`: the demo's length, clamped to 1...20 s (3 s without it, or when
     /// the value isn't a number).
+    /// Another process of this app (same bundle identifier) that is still running. Nil for a bare
+    /// executable with no bundle (`swift run`).
+    private static func otherRunningInstance() -> NSRunningApplication? {
+        guard let id = Bundle.main.bundleIdentifier else { return nil }
+        let me = ProcessInfo.processInfo.processIdentifier
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .first { $0.processIdentifier != me && !$0.isTerminated }
+    }
+
     static func lidDemoDuration(_ arguments: [String]) -> TimeInterval {
         guard let index = arguments.firstIndex(of: "--lid-demo-duration"), index + 1 < arguments.count,
               let seconds = Double(arguments[index + 1]), seconds.isFinite else { return 3 }
