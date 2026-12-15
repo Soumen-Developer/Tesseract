@@ -6,10 +6,33 @@ import TesseractCore
 /// A report-only GPU benchmark: each effect drawn at the M3 Air's 2940×1912 from a picture of the
 /// same size, timed from the command buffers' GPU start and end. Prints `lid-gpu …` lines
 /// (p50/p95 in ms) and asserts nothing about the times (the budget is 4 ms p95 at 60 Hz; a
-/// loaded machine or CI runner would make an assertion flaky). Skips without Metal.
+/// loaded machine or CI runner would make an assertion flaky). Skips without Metal, on CI (the `CI`
+/// environment variable, set by GitHub Actions) and on a virtual machine's paravirtual GPU: there
+/// the numbers mean nothing and the ~60 s of full-resolution draws only risk the job's timeout.
 final class LidEffectBenchmarkTests: XCTestCase {
+    /// Why the benchmark doesn't run here, or nil to run it.
+    static func skipReason(environment: [String: String], deviceName: String) -> String? {
+        if let ci = environment["CI"], !ci.isEmpty, ci.lowercased() != "false", ci != "0" {
+            return "report-only GPU benchmark: skipped on CI"
+        }
+        if deviceName.localizedCaseInsensitiveContains("paravirtual") {
+            return "report-only GPU benchmark: skipped on a paravirtual GPU (\(deviceName))"
+        }
+        return nil
+    }
+
+    func testSkipsOnCIAndVirtualGPUs() {
+        XCTAssertNotNil(Self.skipReason(environment: ["CI": "true"], deviceName: "Apple M3"))
+        XCTAssertNotNil(Self.skipReason(environment: [:], deviceName: "Apple Paravirtual device"))
+        XCTAssertNil(Self.skipReason(environment: [:], deviceName: "Apple M3"))
+        XCTAssertNil(Self.skipReason(environment: ["CI": "false"], deviceName: "Apple M3"))
+    }
+
     func testReportGPUTimePerEffect() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        if let reason = Self.skipReason(environment: ProcessInfo.processInfo.environment, deviceName: device.name) {
+            throw XCTSkip(reason)
+        }
         let renderer = try LidRenderer(device: device)
         try renderer.prepareNow()
         let width = LidFrameDump.size.width, height = LidFrameDump.size.height
