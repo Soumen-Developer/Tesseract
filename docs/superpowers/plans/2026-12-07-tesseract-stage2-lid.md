@@ -375,7 +375,7 @@ Tests/TesseractCoreTests/
 
 - [ ] **Step 1:** Implement the page, menu, onboarding and wiring.
 - [ ] **Step 2:** Run `swift build` (no warnings) and `swift test` (green).
-- [ ] **Step 3:** Run `.build/debug/Tesseract --render-screenshots /private/tmp/claude-501/s/691324673326/scratchpad/shots2` and view `lid.png` and `onboarding.png`. Iterate on spacing and copy until they're clear to a beginner.
+- [ ] **Step 3:** Run `.build/debug/Tesseract --render-screenshots <scratch>/shots2` and view `lid.png` and `onboarding.png`. Iterate on spacing and copy until they're clear to a beginner.
 - [ ] **Step 4:** Commit: `feat(ui): lid effects page, menu toggle, onboarding option`.
 
 ### Task 7: Docs, version, end-to-end and resource check
