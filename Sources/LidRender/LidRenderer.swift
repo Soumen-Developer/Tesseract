@@ -190,11 +190,11 @@ public final class LidRenderer: @unchecked Sendable {
             let focus = uniforms.defocus >= 0 ? min(uniforms.defocus, 1) : pow(p, 0.7)
             return levels(sigmaUV: min(max(uniforms.blur, 0), 1) * 0.052 * focus)
         case .warp:
-            // As `lid_warp`: 0.35 of the spacing of 12 reads over 0.5 p² of the way to the
-            // hinge, longest from a top corner.
+            // As `lid_warp`: 0.35 of the spacing of 8 reads, 3/44 p² of the way to the hinge
+            // each, longest from a top corner.
             let aspect = uniforms.resolution.x / max(uniforms.resolution.y, 1)
             let farthest = (0.25 * aspect * aspect + 1).squareRoot()
-            return levels(sigmaUV: 0.35 * farthest * 0.5 * p * p / 11)
+            return levels(sigmaUV: 0.35 * farthest * p * p * 3 / 44)
         case .glassPlane:
             // As `lid_glass_plane`: sigma 16 p reference pixels.
             return levels(sigmaUV: 16 * p / 1912)

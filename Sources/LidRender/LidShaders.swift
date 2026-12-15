@@ -535,32 +535,43 @@ public enum LidShaders {
 
     // ------------------------------------------------------------- Sci-fi effects
 
-    // Warp: a jump to light speed toward the hinge H = (0.5, 1). Each pixel averages 12 reads
-    // along the line to H, over 0.5 p^2 of the distance, so the picture streaks out of the
-    // hinge; the reads are dithered per pixel and lightly blurred, so the streaks are
-    // continuous rather than 12 ghosts. Brightens by 1 + 0.6 p (a soft shoulder keeps whites
-    // from clipping), then goes to black
+    // Warp: a jump to light speed toward the hinge H = (0.5, 1). Each pixel averages 8 reads
+    // along the line to H, over 6/11 p^2 of the distance, so the picture streaks out of the
+    // hinge; the reads are dithered per pixel and blurred to about a third of their spacing, so
+    // the streaks are continuous rather than 8 ghosts. The pixel's own read blurs as `lid_sample`
+    // does; the other seven read the blur pyramid only (a third of the texels, close together
+    // for the cache).
+    // Brightens by 1 + 0.6 p (a soft shoulder keeps whites from clipping), then goes to black
     // over p 0.8...1.
     static float4 lid_warp(float2 uv, texture2d<float> source, texture2d<float> pyramid,
                            sampler s, constant LidUniforms& u, float p) {
+        if (p >= 1.0f) return float4(0, 0, 0, 1);
         const float2 hinge = float2(0.5f, 1.0f);
         float aspect = u.resolution.x / max(u.resolution.y, 1.0f);
-        float2 stepUV = (hinge - uv) * (0.5f * p * p / 11.0f);
+        // 8 steps of 3/44 p^2 span 6/11 p^2 of the way to H.
+        float2 stepUV = (hinge - uv) * (p * p * 0.0681818f);
         float spacing = length(float2(stepUV.x * aspect, stepUV.y));
-        // A light blur (about a third of the spacing): enough to soften the reads, little
-        // enough to keep the streaks thin across. A per-pixel offset of up to one step
-        // (interleaved gradient noise, finer than white noise) dithers the gaps between reads,
-        // so they never show as 12 copies.
-        LidBlur blur = lid_blur(source, pyramid, 0.35f * spacing);
+        // A per-pixel offset of up to one step (interleaved gradient noise, finer than white
+        // noise) dithers the gaps between reads.
         float2 cell = floor(uv * u.resolution);
         float jitter = fract(52.9829189f * fract(dot(cell, float2(0.06711056f, 0.00583715f))));
         // Nearer reads weigh more: the streak is brightest where the pixel's own content is.
-        float3 sum = 0.0f;
-        float total = 0.0f;
-        for (int i = 0; i < 12; i++) {
-            float weight = 1.0f - float(i) / 16.0f;
-            sum += lid_read(source, pyramid, s, uv + stepUV * (float(i) + jitter), blur) * weight;
-            total += weight;
+        // A streak shorter than half an output pixel is the pixel itself, read sharp.
+        float3 sum;
+        float total = 1.0f;
+        if (spacing * 8.0f * u.resolution.y < 0.5f) {
+            sum = source.sample(s, uv + stepUV * jitter, level(0)).rgb;
+        } else {
+            // The pixel's own read blurs like `lid_sample` (sharp source and pyramid blended while
+            // the blur is small); the rest read the pyramid alone.
+            LidBlur blur = lid_blur(source, pyramid, 0.35f * spacing);
+            sum = lid_read(source, pyramid, s, uv + stepUV * jitter, blur);
+            float lod = blur.soft >= 1.0f ? blur.level : 0.0f;
+            for (int i = 1; i < 8; i++) {
+                float weight = 1.0f - float(i) * 0.09375f;
+                sum += pyramid.sample(s, uv + stepUV * (float(i) + jitter), level(lod)).rgb * weight;
+                total += weight;
+            }
         }
         // Brighten by 1 + 0.6 p without clipping: dark and middle tones gain the full factor,
         // white stays white instead of washing whole windows out.
