@@ -28,6 +28,14 @@ final class LidEffectBenchmarkTests: XCTestCase {
         XCTAssertNil(Self.skipReason(environment: ["CI": "false"], deviceName: "Apple M3"))
     }
 
+    func testEveryEffectIsBenchmarked() {
+        XCTAssertEqual(Set(Self.effects), Set(LidEffect.allCases))
+    }
+
+    static let effects: [LidEffect] = [.warp, .hologram, .blinds, .eventHorizon, .tesseractFold, .glassPlane, .duo, .tilt,
+                                       .ghost, .roll, .shutter, .flex,
+                                       .matrixRain, .pixelDissolve, .melt, .ripple, .shatter, .curtain, .fade, .iris]
+
     func testReportGPUTimePerEffect() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         if let reason = Self.skipReason(environment: ProcessInfo.processInfo.environment, deviceName: device.name) {
@@ -43,9 +51,7 @@ final class LidEffectBenchmarkTests: XCTestCase {
         descriptor.storageMode = .private
         let target = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
         let frames = 90
-        let effects: [LidEffect] = [.warp, .hologram, .blinds, .eventHorizon, .tesseractFold, .glassPlane, .duo, .tilt,
-                                   .ghost, .roll, .shutter, .flex,
-                                   .matrixRain, .pixelDissolve, .melt, .ripple, .shatter, .curtain]
+        let effects = Self.effects
         // Bring the GPU's clocks up before the first effect is timed (half a second of frames),
         // so it isn't measured on a cold GPU.
         let warmUp = LidRenderScratch()
