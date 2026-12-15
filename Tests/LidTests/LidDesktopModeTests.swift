@@ -50,6 +50,10 @@ final class LidDesktopModeTests: XCTestCase {
 
     private func makeController(_ fake: FakeOverlay, created: @escaping () -> Void = {}) -> LidController {
         let controller = LidController()
+        // A Mac with a built-in screen, as on a laptop. CI runners are virtual Macs with none, and
+        // there a capture failure is (correctly) the screen going away, which reports nothing.
+        controller.builtInScreenPresent = { true }
+        controller.builtInDisplayActive = { true }
         controller.makeOverlay = {
             created()
             return fake

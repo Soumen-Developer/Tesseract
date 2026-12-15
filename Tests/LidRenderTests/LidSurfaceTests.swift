@@ -578,7 +578,8 @@ final class LidSurfaceTests: XCTestCase {
         clock.tick(at: CACurrentMediaTime())
         progress.value = 0.2
         clock.tick(at: CACurrentMediaTime() + 0.016)
-        spin(0.2)
+        // The suite's first drawn frame: a cold, virtual GPU (CI) can take well over 0.2 s.
+        spin(until: { left.count == 4 && left[1] > 180 }, timeout: 5)
         XCTAssertEqual(left.count, 4)
         XCTAssertGreaterThan(left.count == 4 ? Int(left[1]) : 0, 180, "the left edge shows the middle (green): \(left)")
         XCTAssertLessThan(left.count == 4 ? Int(left[2]) : 255, 20, "no red from the cropped-off left: \(left)")
@@ -762,6 +763,12 @@ final class LidSurfaceTests: XCTestCase {
     /// Runs the main run loop for `seconds`.
     private func spin(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// Runs the main run loop until `condition` holds or `timeout` passes.
+    private func spin(until condition: () -> Bool, timeout: TimeInterval) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline { spin(0.01) }
     }
 }
 
