@@ -81,8 +81,11 @@ struct WallpaperLidEnvironment {
 ///   (`LidSurface`) from the playing video (`VideoFrameSource`), or from a still: the picture
 ///   shown there, or the system wallpaper when that screen has no wallpaper of ours
 ///   (`StillFrameSource`). A still is built off the main thread and kept across sessions, keyed by
-///   what it was made from (`LidStillOrigin`), so a session normally starts from it at once. While it is non-nil the built-in screen's player ignores the automatic pause rules
-///   (an explicit user pause still wins). `nil` lets the surface clear, then removes it.
+///   what it was made from (`LidStillOrigin`), so a session normally starts from it at once.
+///   While it is non-nil the built-in screen's player ignores the automatic pause rules except
+///   "covered" (an effect under other windows is seen by nobody, so a covered wallpaper still
+///   stops decoding); an explicit user pause still wins. `nil` lets the surface clear, then
+///   removes it.
 ///
 /// Call stop() before releasing.
 @MainActor
@@ -439,8 +442,8 @@ public final class WallpaperController {
 
     // MARK: - Playback
 
-    /// The built-in screen's player ignores the automatic pause rules: while the lid effect is
-    /// wanted and until its session is removed (its clear included).
+    /// The built-in screen's player ignores the automatic pause rules (except "covered"): while
+    /// the lid effect is wanted and until its session is removed (its clear included).
     var lidOverridesPauseRules: Bool { lidMotion != nil || lidSession != nil }
 
     private func evaluatePlayback() {
@@ -449,7 +452,8 @@ public final class WallpaperController {
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         let rate = Float(s.speed)
         // While the lid effect shows, the built-in screen's video plays regardless of the automatic
-        // rules (covered, asleep/locked, Low Power Mode, battery); a user pause still applies.
+        // rules (asleep/locked, Low Power Mode, battery); a user pause still applies, and so does
+        // "covered": an effect under other windows is seen by nobody, so it isn't worth a decoder.
         let lidKey = lidOverridesPauseRules ? builtInScreen().map(Self.screenKey) : nil
         var anyPlaying = false
         for (id, p) in players {
@@ -458,7 +462,7 @@ public final class WallpaperController {
             let visible = placed.contains { $0.videoID == id && $0.window.occlusionState.contains(.visible) }
             let lidOverride = lidKey.map { key in placed.contains { $0.videoID == id && $0.screenKey == key } } ?? false
             let conditions = PlaybackConditions(userPaused: s.userPaused, asleepOrLocked: asleep && !lidOverride,
-                                                anyWindowVisible: visible || lidOverride,
+                                                anyWindowVisible: visible,
                                                 lowPowerMode: lowPower && !lidOverride,
                                                 onBattery: onBattery && !lidOverride)
             let play = PlaybackPolicy.shouldPlay(conditions, rules: s.pause, wallpaperEnabled: s.wallpaperEnabled)
@@ -612,13 +616,11 @@ public final class WallpaperController {
                                   playerVisible: session.window.hasPlayer ? session.window.isPlayerLayerVisible : nil)
     }
 
+    /// The renderer shared with the Whole-desktop overlay (`LidRenderer.shared()`).
     private func lidRendererInstance() -> LidRenderer? {
         if let lidRenderer { return lidRenderer }
-        guard let device = MTLCreateSystemDefaultDevice(), let renderer = try? LidRenderer(device: device) else {
-            return nil
-        }
-        lidRenderer = renderer
-        return renderer
+        lidRenderer = LidRenderer.shared()
+        return lidRenderer
     }
 
     /// Starts (or continues) the session on the built-in screen's video window, or on a host
@@ -829,8 +831,9 @@ public final class WallpaperController {
             // Self-cleaning if the controller is released without stop().
             guard let self else { timer.invalidate(); return }
             MainActor.assumeIsolated {
-                // Rotating while paused/asleep/covered would only spin up an unseen decoder.
-                guard self.isPlaying else { return }
+                // Rotating while paused/asleep/covered would only spin up an unseen decoder, and
+                // during a lid session it would swap the effect's source mid-fold.
+                guard self.isPlaying, !self.lidOverridesPauseRules else { return }
                 self.onRotateRequest?()
             }
         }

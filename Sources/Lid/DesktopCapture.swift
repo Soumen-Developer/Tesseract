@@ -196,7 +196,10 @@ final class DesktopCapture: NSObject, DesktopCapturing, SCStreamOutput, SCStream
         config.height = max(Int((CGFloat(pixelHeight) * Self.scale).rounded()), 1)
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
-        config.queueDepth = 3
+        // The app can hold the mailbox's newest frame, the last-frame texture's previous one and
+        // up to two frames the GPU is still reading; 5 leaves the stream a free surface even then
+        // (about 5.6 MB per extra half-resolution frame, during a session only).
+        config.queueDepth = 5
         config.showsCursor = false
         config.capturesAudio = false
         config.colorSpaceName = CGColorSpace.sRGB

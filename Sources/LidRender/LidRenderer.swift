@@ -141,6 +141,23 @@ public final class LidRenderer: @unchecked Sendable {
 
     static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
 
+    /// The app's one renderer on the system default device, made on first use (nil without
+    /// Metal). The wallpaper sessions and the Whole-desktop overlay share it, so the library and
+    /// the 20 pipelines are compiled and kept once.
+    public static func shared() -> LidRenderer? {
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        if let sharedRenderer { return sharedRenderer }
+        guard let device = MTLCreateSystemDefaultDevice(), let renderer = try? LidRenderer(device: device) else {
+            return nil
+        }
+        sharedRenderer = renderer
+        return renderer
+    }
+
+    private static let sharedLock = NSLock()
+    private nonisolated(unsafe) static var sharedRenderer: LidRenderer?
+
     public init(device: MTLDevice) throws {
         guard let queue = device.makeCommandQueue() else { throw LidRenderError.noMetal }
         queue.label = "Tesseract lid"

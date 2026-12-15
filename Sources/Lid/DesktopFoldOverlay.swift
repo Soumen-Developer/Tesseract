@@ -307,9 +307,10 @@ final class DesktopFoldOverlay: DesktopFoldOverlayDriving {
 
     // MARK: - Private
 
+    /// The renderer shared with the wallpaper sessions (`LidRenderer.shared()`).
     private static func makeRenderer() throws -> LidRenderer {
-        guard let device = MTLCreateSystemDefaultDevice() else { throw DesktopFoldError.noMetal }
-        do { return try LidRenderer(device: device) } catch { throw DesktopFoldError.noMetal }
+        guard let renderer = LidRenderer.shared() else { throw DesktopFoldError.noMetal }
+        return renderer
     }
 
     @discardableResult
