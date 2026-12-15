@@ -546,9 +546,12 @@ public enum LidShaders {
     // Warp: a jump to light speed toward the hinge H = (0.5, 1). Each pixel averages 8 reads
     // along the line to H, over 6/11 p^2 of the distance, so the picture streaks out of the
     // hinge; the reads are dithered per pixel and blurred to about a third of their spacing, so
-    // the streaks are continuous rather than 8 ghosts. The pixel's own read blurs as `lid_sample`
-    // does; the other seven read the blur pyramid only (a third of the texels, close together
-    // for the cache).
+    // the streaks are continuous rather than 8 ghosts. Once the blur is wide enough for the
+    // pyramid alone, the pixel's own read blurs as `lid_sample` does and the other seven read the
+    // pyramid only (a third of the texels, close together for the cache). Below that (small p,
+    // or near the hinge) every read is sharp, mixed with the pyramid as `lid_read` mixes them, so
+    // thin lines stay crisp as in the 12-read original; that pyramid part is read once per pair
+    // of reads (it is already about a pixel soft there).
     // Brightens by 1 + 0.6 p (a soft shoulder keeps whites from clipping), then goes to black
     // over p 0.8...1.
     static float4 lid_warp(float2 uv, texture2d<float> source, texture2d<float> pyramid,
@@ -570,15 +573,29 @@ public enum LidShaders {
         if (spacing * 8.0f * u.resolution.y < 0.5f) {
             sum = source.sample(s, uv + stepUV * jitter, level(0)).rgb;
         } else {
-            // The pixel's own read blurs like `lid_sample` (sharp source and pyramid blended while
-            // the blur is small); the rest read the pyramid alone.
+            // A wide blur: the pyramid alone. A small one: sharp reads mixed with the pyramid by
+            // `blur.soft`, as `lid_read` does (the mix of the sums is the sum of the mixes).
             LidBlur blur = lid_blur(source, pyramid, 0.35f * spacing);
-            sum = lid_read(source, pyramid, s, uv + stepUV * jitter, blur);
-            float lod = blur.soft >= 1.0f ? blur.level : 0.0f;
-            for (int i = 1; i < 8; i++) {
-                float weight = 1.0f - float(i) * 0.09375f;
-                sum += pyramid.sample(s, uv + stepUV * (float(i) + jitter), level(lod)).rgb * weight;
-                total += weight;
+            if (blur.soft >= 1.0f) {
+                sum = lid_read(source, pyramid, s, uv + stepUV * jitter, blur);
+                for (int i = 1; i < 8; i++) {
+                    float weight = 1.0f - float(i) * 0.09375f;
+                    sum += pyramid.sample(s, uv + stepUV * (float(i) + jitter), level(blur.level)).rgb * weight;
+                    total += weight;
+                }
+            } else {
+                float3 sharp = source.sample(s, uv + stepUV * jitter, level(0)).rgb;
+                for (int i = 1; i < 8; i++) {
+                    float weight = 1.0f - float(i) * 0.09375f;
+                    sharp += source.sample(s, uv + stepUV * (float(i) + jitter), level(0)).rgb * weight;
+                    total += weight;
+                }
+                float3 soft = 0.0f;
+                for (int j = 0; j < 4; j++) {
+                    float pair = 2.0f - float(4 * j + 1) * 0.09375f;
+                    soft += pyramid.sample(s, uv + stepUV * (float(2 * j) + 0.5f + jitter), level(0)).rgb * pair;
+                }
+                sum = mix(sharp, soft, blur.soft);
             }
         }
         // Brighten by 1 + 0.6 p without clipping: dark and middle tones gain the full factor,
