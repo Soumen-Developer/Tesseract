@@ -108,6 +108,32 @@ final class LidSurfaceTests: XCTestCase {
         XCTAssertEqual(clock.stopCount, 1)
     }
 
+    /// A clock that doesn't pace drawables (`CVDisplayLink`, macOS 13) gets the layer's 1 s
+    /// `nextDrawable` timeout, so a tick can't wait forever and `stop()` (on main) can't hang on
+    /// it; `CAMetalDisplayLink`, which hands out its own drawables, leaves it off.
+    func testUnpacedClockBoundsTheDrawableWait() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let source = try XCTUnwrap(LidTextureFrameSource.solid(device: device, width: 16, height: 16))
+        for paced in [false, true] {
+            let clock = ManualClock()
+            clock.paces = paced
+            let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+            surface.layer.drawableSize = CGSize(width: 16, height: 16)
+            surface.begin(source: source, display: CGMainDisplayID()) {
+                LidMotionSnapshot(effect: .fade, progressAt: { _ in 0.5 }, blur: false, active: true)
+            }
+            XCTAssertEqual(surface.layer.allowsNextDrawableTimeout, !paced)
+            let ended = expectation(description: "ended")
+            surface.end { _ in ended.fulfill() }
+            wait(for: [ended], timeout: 3)
+        }
+        let cv = CVDisplayLinkClock()
+        XCTAssertFalse(cv.pacesDrawables)
+        XCTAssertLessThanOrEqual(CVDisplayLinkClock.stopWaitLimit, 2)
+    }
+
     func testDrawsOnlyWhenProgressOrFrameChanges() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         let renderer = try LidRenderer(device: device)
@@ -721,6 +747,8 @@ private final class ManualClock: LidDisplayClock, @unchecked Sendable {
     private let lock = NSLock()
     private var handler: ((CFTimeInterval) -> Void)?
     private(set) var stopCount = 0
+    var paces = false
+    var pacesDrawables: Bool { paces }
 
     func start(on display: CGDirectDisplayID, _ tick: @escaping (CFTimeInterval) -> Void) {
         lock.lock()

@@ -81,8 +81,9 @@ public struct LidSurfaceStats: Equatable, Sendable {
 ///   `progressEpsilon` or the source has a new frame. The drawable is taken on the clock thread
 ///   only. With a clock that doesn't pace drawables (`CVDisplayLink`), at most
 ///   `maxFramesInFlight` drawn frames of this layer wait for the glass at once (counted across
-///   sessions, so late presentations of an earlier session still count), so a tick never blocks
-///   in `nextDrawable` (the layer's drawable timeout is off); `CAMetalDisplayLink` paces itself.
+///   sessions, so late presentations of an earlier session still count), so a tick rarely waits
+///   in `nextDrawable`, and never for more than the layer's 1 s drawable timeout (on for this
+///   clock only); `CAMetalDisplayLink` paces itself.
 /// - `end` clears: the progress ramps to 0 over `clearDuration` × the last progress (never above
 ///   the host's own progress), the frame at p = 0 is drawn, and once it is on the glass (or
 ///   cannot be drawn) the clock is stopped and the completion runs. A wall-clock fallback
@@ -201,6 +202,8 @@ public final class LidSurface: @unchecked Sendable {
         layer.framebufferOnly = true
         layer.maximumDrawableCount = 3
         layer.displaySyncEnabled = true
+        // Set per session from the clock (`begin`): bounded for `CVDisplayLink`, off for
+        // `CAMetalDisplayLink`, which hands out its own drawables.
         layer.allowsNextDrawableTimeout = false
         layer.presentsWithTransaction = false
         // Transparent until the first frame: the Whole-desktop overlay's window must be on screen
@@ -266,6 +269,12 @@ public final class LidSurface: @unchecked Sendable {
         }
         renderer.warmUp()
         let clock = makeClock(layer)
+        // With `CVDisplayLink` the tick takes the drawable from the layer itself. The in-flight cap
+        // keeps that from waiting in the usual case, but it can't see drawables the compositor
+        // still holds (an occluded layer, Mission Control, a view just removed), so the wait is
+        // bounded: `nextDrawable` gives nil after 1 s and the tick asks for a redraw. Without
+        // the bound, `completeEnd` (main) would wait in `clock.stop()` for that tick forever.
+        layer.allowsNextDrawableTimeout = !clock.pacesDrawables
         let perf = LidPerf.isEnabled ? LidPerfRecorder(mode: perfLabel) : nil
         lock.lock()
         sessionCounter += 1

@@ -9,7 +9,8 @@ import QuartzCore
 /// - `tick` runs on the clock's own thread, never on main, with the time (seconds,
 ///   `CACurrentMediaTime` base) at which the frame drawn now is expected on the glass.
 /// - `stop()` is synchronous and idempotent: once it returns, no tick is running and none will
-///   start. Calling it from inside `tick` stops the clock without waiting for itself.
+///   start (`CVDisplayLink` waits at most `stopWaitLimit` for a tick in flight, then logs).
+///   Calling it from inside `tick` stops the clock without waiting for itself.
 /// - `nextDrawable(for:)`, called from inside `tick`, gives the drawable for this refresh. The
 ///   default takes one from the layer; `CAMetalDisplayLink` hands its own.
 /// - `retarget(to:)` moves a running clock to another display (`CVDisplayLink`); clocks that
@@ -108,9 +109,17 @@ final class CVDisplayLinkClock: LidDisplayClock, @unchecked Sendable {
         guard let link else { return }
         CVDisplayLinkStop(link)
         // Wait for a tick in flight (no wait on the clock thread itself: the lock is recursive).
-        tickLock.lock()
-        tickLock.unlock()
+        // A tick is bounded (the surface's layer gives up on `nextDrawable` after 1 s), so this
+        // wait is too; the deadline is a backstop that keeps main from hanging if it ever isn't.
+        if tickLock.lock(before: Date(timeIntervalSinceNow: Self.stopWaitLimit)) {
+            tickLock.unlock()
+        } else {
+            LidDisplayClocks.log.error("lid clock: a tick still running after \(Self.stopWaitLimit, privacy: .public) s; stopped without waiting for it")
+        }
     }
+
+    /// The longest `stop()` waits for a tick in flight.
+    static let stopWaitLimit: TimeInterval = 2
 }
 
 // MARK: - macOS 14+: CAMetalDisplayLink
