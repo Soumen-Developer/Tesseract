@@ -557,13 +557,11 @@ final class LidRendererTests: XCTestCase {
         XCTAssertEqual(try render(tilt: nil), try render(tilt: 0.5 * .pi / 2), "no tilt given: p · π/2, as in Mac Duo")
     }
 
-    /// Shatter's shader looks for a pixel's shard only within two grid columns and among shards
-    /// whose seed is within 0.75 of a cell's diagonal, testing each against its eight neighbours.
-    /// That holds only if every shard of the fixed jittered grid is local: check that exactly one
-    /// shard passes the eight-neighbour test at every point (the nearest of all 36 seeds), that
-    /// it lies in the point's column or next to it, within 0.75 diagonals of its seed and within 0.6
-    /// of a cell above and 1.6 below its row's top edge, the shader's row margins at p = 0 (they
-    /// add the turn on top).
+    /// Shatter cuts each shard out of the screen with its eight neighbours' cracks only. That is
+    /// its true Voronoi cell only if every shard of the fixed jittered grid is local: check that
+    /// exactly one shard passes the eight-neighbour test at every point (the nearest of all 36
+    /// seeds), that it lies in the point's column or next to it, within 0.75 diagonals of its seed
+    /// and within 0.6 of a cell above and 1.6 below its row's top edge.
     func testShatterShardsAreLocal() {
         XCTAssertLessThanOrEqual(LidShatter.bufferLength, 4096, "small enough for setFragmentBytes")
         XCTAssertEqual(LidShatter.bufferLength, 4032, "36 shards + 216 crack words, as LidShards")
@@ -625,6 +623,74 @@ final class LidRendererTests: XCTestCase {
                 let middle = 0.5 * (seeds[nj * 9 + ni] - seeds[n])
                 XCTAssertEqual(simd_length(normal), 1, accuracy: 1e-5)
                 XCTAssertEqual(distance - simd_dot(middle, normal), 0, accuracy: 1e-2)
+            }
+        }
+    }
+
+    /// Shatter's shard triangles: at p = 0 they tile the screen (grown by a pixel on every side)
+    /// exactly once, every corner is on its shard's side of each crack, and the shards are listed
+    /// back to front (rows top to bottom, each row right to left), as the blend needs.
+    func testShatterGeometryTilesTheScreenBackToFront() {
+        for resolution in [SIMD2<Float>(2940, 1912), SIMD2<Float>(1470, 956)] {
+            let corners = LidShatter.geometry(resolution: resolution)
+            XCTAssertEqual(corners.count % 3, 0)
+            let unit = resolution.y / 1912
+            let screen = resolution / unit
+            let margin = 1 / unit
+            var area: Float = 0
+            var order: [Int] = []
+            for t in stride(from: 0, to: corners.count, by: 3) {
+                let n = Int(corners[t].z)
+                XCTAssertTrue(corners[t + 1].z == corners[t].z && corners[t + 2].z == corners[t].z)
+                if order.last != n { order.append(n) }
+                let a = SIMD2(corners[t].x, corners[t].y), b = SIMD2(corners[t + 1].x, corners[t + 1].y)
+                let c = SIMD2(corners[t + 2].x, corners[t + 2].y)
+                let ab = b - a, ac = c - a
+                area += abs(ab.x * ac.y - ab.y * ac.x) / 2
+                let seed = LidShatter.seed(n, resolution: resolution)
+                for corner in [a, b, c] {
+                    let q = corner + seed
+                    XCTAssertTrue(q.x >= -margin - 0.01 && q.y >= -margin - 0.01
+                                  && q.x <= screen.x + margin + 0.01 && q.y <= screen.y + margin + 0.01)
+                    for other in 0..<LidShatter.shardCount where other != n {
+                        let (i, j) = (n % 9, n / 9), (oi, oj) = (other % 9, other / 9)
+                        guard abs(oi - i) <= 1, abs(oj - j) <= 1 else { continue }
+                        let o = LidShatter.seed(other, resolution: resolution)
+                        XCTAssertLessThanOrEqual(simd_distance(q, seed), simd_distance(q, o) + 0.01,
+                                                 "a corner of shard \(n) is nearer shard \(other)")
+                    }
+                }
+            }
+            let expected = (screen.x + 2 * margin) * (screen.y + 2 * margin)
+            XCTAssertEqual(area, expected, accuracy: expected * 1e-4, "the shards tile the screen once")
+            XCTAssertEqual(order, LidShatter.drawOrder)
+            XCTAssertEqual(Array(order.prefix(2)), [8, 7], "the top row first, right to left")
+            XCTAssertEqual(order.last, 27, "the bottom-left shard last, in front")
+        }
+    }
+
+    /// Pixel Dissolve's table covers every block a pixel's cell, or a block falling onto it, can
+    /// be in (the shader also clamps), at both modes' sizes; the grid's layout matches the shader's.
+    func testDissolveGridCoversEveryBlockTheShaderReads() {
+        XCTAssertEqual(MemoryLayout<LidDissolve.Grid>.size, 20, "four ints and a float, as LidDissolveGrid")
+        for resolution in [SIMD2<Float>(2940, 1912), SIMD2<Float>(1470, 956), SIMD2<Float>(1280, 800)] {
+            let grid = LidDissolve.grid(resolution: resolution, progress: 0.5)
+            let unit = resolution.y / 1912
+            let anchor = SIMD2((0.5 * resolution.x).rounded(.down), resolution.y)
+            let block = 48 * unit
+            for p in stride(from: Float(0), through: 1, by: 0.05) {
+                let size = 1 + 47 * p * unit
+                let reach = min(12, Int(0.3 * p * resolution.y / block) + 1)
+                for x in [Float(0.5), resolution.x / 2, resolution.x - 0.5] {
+                    for y in [Float(0.5), resolution.y / 2, resolution.y - 0.5] {
+                        let cx = anchor.x + (((x - anchor.x) / size).rounded(.down) + 0.5) * size
+                        let cy = anchor.y + (((y - anchor.y) / size).rounded(.down) + 0.5) * size
+                        let bx = Int32(((cx - anchor.x) / block).rounded(.down))
+                        let by = Int32(((cy - anchor.y) / block).rounded(.down))
+                        XCTAssertTrue(bx >= grid.firstColumn && bx < grid.firstColumn + grid.columns)
+                        XCTAssertTrue(by - Int32(reach) >= grid.firstRow && by < 0, "rows \(by) - \(reach)")
+                    }
+                }
             }
         }
     }

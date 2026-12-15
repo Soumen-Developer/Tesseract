@@ -79,6 +79,10 @@ public enum LidRenderError: Error, CustomStringConvertible {
 ///   why not `generateMipmaps`), and the shader samples a continuous LOD. The pyramid is rebuilt only when the source frame changed and only for
 ///   effects that read it (`usesPyramid`). It lives in a `LidRenderScratch` owned by the caller.
 ///
+/// - Two effects do more than one full-screen triangle: Pixel Dissolve fills a per-block table
+///   with a small compute pass first (`LidDissolve`), and Shatter draws its shards as triangles
+///   with its own stages and a blend (`LidShatter`).
+///
 /// Thread-safe: the pipelines are behind a lock, and `encode` may run on any thread (each caller
 /// brings its own scratch).
 public final class LidRenderer: @unchecked Sendable {
@@ -124,6 +128,8 @@ public final class LidRenderer: @unchecked Sendable {
     private var library: MTLLibrary?
     private var pipelines: [PipelineKey: MTLRenderPipelineState] = [:]
     private var downsample: MTLComputePipelineState?
+    /// Pixel Dissolve's per-frame block table (`LidDissolve`).
+    private var dissolveTable: MTLComputePipelineState?
     private var fitPipelines: [UInt: MTLRenderPipelineState] = [:]
     /// When a fit pipeline last failed to build, by pixel format (so a failure isn't retried
     /// every frame).
@@ -249,7 +255,7 @@ public final class LidRenderer: @unchecked Sendable {
     public var isPrepared: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return downsample != nil && Self.implementedEffects.allSatisfy {
+        return downsample != nil && dissolveTable != nil && Self.implementedEffects.allSatisfy {
             pipelines[PipelineKey(effect: $0, format: Self.pixelFormat.rawValue)] != nil
         }
     }
@@ -270,11 +276,10 @@ public final class LidRenderer: @unchecked Sendable {
                     built[PipelineKey(effect: effect, format: Self.pixelFormat.rawValue)] =
                         try await device.makeRenderPipelineState(descriptor: descriptor)
                 }
-                guard let function = library.makeFunction(name: LidShaders.downsampleFunction) else {
-                    throw LidRenderError.shader("no \(LidShaders.downsampleFunction)")
-                }
-                let kernel = try await device.makeComputePipelineState(function: function)
-                self?.install(library: library, pipelines: built, downsample: kernel)
+                let (downsampleFunction, dissolveFunction) = try Self.kernelFunctions(library)
+                let kernel = try await device.makeComputePipelineState(function: downsampleFunction)
+                let dissolve = try await device.makeComputePipelineState(function: dissolveFunction)
+                self?.install(library: library, pipelines: built, downsample: kernel, dissolve: dissolve)
                 // The source fitter's pipeline, so a turned video's first frame doesn't compile it
                 // on the clock thread. Not fatal: `fitPipelineState` retries lazily, and the
                 // fitter falls back to the unturned picture.
@@ -317,17 +322,14 @@ public final class LidRenderer: @unchecked Sendable {
             let library = try existing ?? device.makeLibrary(source: LidShaders.source, options: nil)
             var built: [PipelineKey: MTLRenderPipelineState] = [:]
             for effect in Self.implementedEffects {
-                let function = try library.makeFunction(name: LidShaders.fragmentFunction,
-                                                        constantValues: Self.constants(effect))
-                let descriptor = Self.pipelineDescriptor(library, fragment: function, format: Self.pixelFormat)
+                let descriptor = try Self.pipelineDescriptor(library, effect: effect, format: Self.pixelFormat)
                 built[PipelineKey(effect: effect, format: Self.pixelFormat.rawValue)] =
                     try device.makeRenderPipelineState(descriptor: descriptor)
             }
-            guard let function = library.makeFunction(name: LidShaders.downsampleFunction) else {
-                throw LidRenderError.shader("no \(LidShaders.downsampleFunction)")
-            }
-            let kernel = try device.makeComputePipelineState(function: function)
-            install(library: library, pipelines: built, downsample: kernel)
+            let (downsampleFunction, dissolveFunction) = try Self.kernelFunctions(library)
+            let kernel = try device.makeComputePipelineState(function: downsampleFunction)
+            let dissolve = try device.makeComputePipelineState(function: dissolveFunction)
+            install(library: library, pipelines: built, downsample: kernel, dissolve: dissolve)
         } catch let error as LidRenderError {
             throw error
         } catch {
@@ -353,10 +355,8 @@ public final class LidRenderer: @unchecked Sendable {
         let library = self.library
         lock.unlock()
         guard let library,
-              let function = try? library.makeFunction(name: LidShaders.fragmentFunction,
-                                                       constantValues: Self.constants(shaderEffect)),
-              let pipeline = try? device.makeRenderPipelineState(
-                descriptor: Self.pipelineDescriptor(library, fragment: function, format: pixelFormat)) else {
+              let descriptor = try? Self.pipelineDescriptor(library, effect: shaderEffect, format: pixelFormat),
+              let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor) else {
             return nil
         }
         lock.lock()
@@ -366,12 +366,24 @@ public final class LidRenderer: @unchecked Sendable {
     }
 
     private func install(library: MTLLibrary, pipelines built: [PipelineKey: MTLRenderPipelineState],
-                         downsample kernel: MTLComputePipelineState) {
+                         downsample kernel: MTLComputePipelineState, dissolve: MTLComputePipelineState) {
         lock.lock()
         if self.library == nil { self.library = library }
         for (key, pipeline) in built where pipelines[key] == nil { pipelines[key] = pipeline }
         if downsample == nil { downsample = kernel }
+        if dissolveTable == nil { dissolveTable = dissolve }
         lock.unlock()
+    }
+
+    /// The pyramid downsample and Pixel Dissolve table kernels.
+    private static func kernelFunctions(_ library: MTLLibrary) throws -> (MTLFunction, MTLFunction) {
+        guard let downsample = library.makeFunction(name: LidShaders.downsampleFunction) else {
+            throw LidRenderError.shader("no \(LidShaders.downsampleFunction)")
+        }
+        guard let dissolve = library.makeFunction(name: LidShaders.dissolveTableFunction) else {
+            throw LidRenderError.shader("no \(LidShaders.dissolveTableFunction)")
+        }
+        return (downsample, dissolve)
     }
 
     private func installFit(_ pipeline: MTLRenderPipelineState, format: MTLPixelFormat) {
@@ -402,8 +414,41 @@ public final class LidRenderer: @unchecked Sendable {
 
     private static func pipelineDescriptor(_ library: MTLLibrary, effect: LidEffect,
                                            format: MTLPixelFormat) async throws -> MTLRenderPipelineDescriptor {
+        if effect == .shatter { return try shatterDescriptor(library, format: format) }
         let function = try await library.makeFunction(name: LidShaders.fragmentFunction, constantValues: constants(effect))
         return pipelineDescriptor(library, fragment: function, format: format)
+    }
+
+    /// `effect`'s pipeline: `lid_fragment` specialised for it, or Shatter's own stages.
+    private static func pipelineDescriptor(_ library: MTLLibrary, effect: LidEffect,
+                                           format: MTLPixelFormat) throws -> MTLRenderPipelineDescriptor {
+        if effect == .shatter { return try shatterDescriptor(library, format: format) }
+        let function = try library.makeFunction(name: LidShaders.fragmentFunction, constantValues: constants(effect))
+        return pipelineDescriptor(library, fragment: function, format: format)
+    }
+
+    /// Shatter's shards: drawn back to front, each premultiplied with its coverage as alpha over
+    /// what is behind it; the target's alpha (the fade-in's, from the clear) is kept.
+    private static func shatterDescriptor(_ library: MTLLibrary, format: MTLPixelFormat) throws
+        -> MTLRenderPipelineDescriptor {
+        guard let vertex = library.makeFunction(name: LidShaders.shatterVertexFunction),
+              let fragment = library.makeFunction(name: LidShaders.shatterFragmentFunction) else {
+            throw LidRenderError.shader("no \(LidShaders.shatterVertexFunction)")
+        }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.label = "Tesseract lid shatter"
+        descriptor.vertexFunction = vertex
+        descriptor.fragmentFunction = fragment
+        let attachment = descriptor.colorAttachments[0]!
+        attachment.pixelFormat = format
+        attachment.isBlendingEnabled = true
+        attachment.rgbBlendOperation = .add
+        attachment.alphaBlendOperation = .add
+        attachment.sourceRGBBlendFactor = .one
+        attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        attachment.sourceAlphaBlendFactor = .zero
+        attachment.destinationAlphaBlendFactor = .one
+        return descriptor
     }
 
     private static func pipelineDescriptor(_ library: MTLLibrary, fragment: MTLFunction,
@@ -478,6 +523,25 @@ public final class LidRenderer: @unchecked Sendable {
                 pyramid = built
             }
         }
+        let shaderEffect = Self.shaderEffect(for: effect)
+        if shaderEffect == .shatter {
+            return encodeShatter(into: commandBuffer, source: source, target: target, pipeline: pipeline,
+                                 uniforms: uniforms, scratch: scratch)
+        }
+        // Pixel Dissolve's block table for this frame, before the pass that reads it.
+        var table: MTLBuffer?
+        if shaderEffect == .pixelDissolve {
+            lock.lock()
+            let kernel = dissolveTable
+            lock.unlock()
+            let grid = LidDissolve.grid(resolution: uniforms.resolution, progress: uniforms.progress)
+            guard let kernel, let buffer = scratch.dissolveTable(length: grid.tableLength, device: device),
+                  LidDissolve.encodeTable(grid, into: buffer, commandBuffer: commandBuffer, kernel: kernel) else {
+                return false
+            }
+            LidDissolve.write(grid, into: scratch.foldWords)
+            table = buffer
+        }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
@@ -490,23 +554,65 @@ public final class LidRenderer: @unchecked Sendable {
         encoder.setFragmentTexture(pyramid, index: 1)
         encoder.setFragmentBytes(&shaderUniforms, length: MemoryLayout<LidUniforms>.stride, index: 0)
         // Tesseract Fold's wireframe, projected here once per frame into the scratch's fixed
-        // buffer (no allocation), or Shatter's shards (`LidShatter`) in the same buffer; other
+        // buffer (no allocation), or Pixel Dissolve's grid in the same buffer; other
         // effects never read it, but it is bound for every pipeline since they share a
         // signature, with a fold count of 0. `setFragmentBytes` copies it.
-        switch Self.shaderEffect(for: effect) {
+        switch shaderEffect {
+        case .pixelDissolve:
+            break   // the grid, written with the table
         case .tesseractFold:
             LidTesseract.write(progress: uniforms.progress, time: uniforms.time, resolution: uniforms.resolution,
                                into: scratch.foldWords)
-        case .shatter:
-            LidShatter.write(progress: uniforms.progress, resolution: uniforms.resolution, into: scratch.foldWords)
         default:
             scratch.foldWords[1] = .zero
         }
-        let wordsLength = Self.shaderEffect(for: effect) == .shatter ? LidShatter.bufferLength : LidTesseract.bufferLength
-        encoder.setFragmentBytes(scratch.foldWords, length: wordsLength, index: 1)
+        encoder.setFragmentBytes(scratch.foldWords, length: LidTesseract.bufferLength, index: 1)
+        // Pixel Dissolve's table; the other effects never read `buffer(2)`, but a buffer is bound
+        // for every pipeline since they share a signature.
+        if let placeholder = table ?? scratch.placeholderBuffer(device: device) {
+            encoder.setFragmentBuffer(placeholder, offset: 0, index: 2)
+        }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         return true
+    }
+
+    /// Shatter: clears to black with the fade-in's alpha (transparent at p = 0), then draws the
+    /// shards (`LidShatter.geometry`, cached per size in the scratch) back to front.
+    private func encodeShatter(into commandBuffer: MTLCommandBuffer, source: MTLTexture, target: MTLTexture,
+                               pipeline: MTLRenderPipelineState, uniforms: LidUniforms,
+                               scratch: LidRenderScratch) -> Bool {
+        let p = uniforms.progress
+        let drawing = p > 0
+        let alpha = drawing ? Self.smoothstep(uniforms.fadeStart, uniforms.fadeStart + 0.05, min(p, 1)) : 0
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: Double(alpha))
+        pass.colorAttachments[0].storeAction = .store
+        let corners = drawing ? scratch.shatterCorners(resolution: uniforms.resolution, device: device) : nil
+        if drawing, corners == nil { return false }
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        encoder.label = "Tesseract lid shatter"
+        if let corners {
+            var shaderUniforms = uniforms
+            LidShatter.write(progress: p, resolution: uniforms.resolution, into: scratch.foldWords)
+            encoder.setRenderPipelineState(pipeline)
+            encoder.setVertexBuffer(corners.buffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&shaderUniforms, length: MemoryLayout<LidUniforms>.stride, index: 1)
+            encoder.setVertexBytes(scratch.foldWords, length: LidShatter.bufferLength, index: 2)
+            encoder.setFragmentBytes(&shaderUniforms, length: MemoryLayout<LidUniforms>.stride, index: 0)
+            encoder.setFragmentTexture(source, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: corners.count)
+        }
+        encoder.endEncoding()
+        return true
+    }
+
+    /// As the shader's `smoothstep`.
+    static func smoothstep(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+        let t = min(max((x - edge0) / (edge1 - edge0), 0), 1)
+        return t * t * (3 - 2 * t)
     }
 
     /// Renders one frame offscreen and waits for it (tests, `--render-lid-frames`). The result is
@@ -578,8 +684,9 @@ public final class LidRenderer: @unchecked Sendable {
     }
 }
 
-/// Per-caller GPU scratch: the blur pyramid and Tesseract Fold's wireframe buffer. Not thread-safe; one per surface (or per offscreen
-/// render). `release()` drops it.
+/// Per-caller GPU scratch: the blur pyramid, Tesseract Fold's wireframe buffer (shared with
+/// Shatter's shards and Pixel Dissolve's grid), Pixel Dissolve's table and Shatter's triangles.
+/// Not thread-safe; one per surface (or per offscreen render). `release()` drops it.
 ///
 /// The pyramid follows Mac Duo's `prepareBlur`: level 0 is the source (here downscaled to at most
 /// `LidRenderer.maxPyramidDimension` px), and each further level halves the one above with
@@ -619,6 +726,37 @@ public final class LidRenderScratch {
         foldWords.deallocate()
     }
 
+    /// Pixel Dissolve's block table (`LidDissolve`), grown as needed, and a tiny buffer bound in
+    /// its place for the other effects.
+    private var dissolveBuffer: MTLBuffer?
+    private var placeholder: MTLBuffer?
+
+    func dissolveTable(length: Int, device: MTLDevice) -> MTLBuffer? {
+        if let dissolveBuffer, dissolveBuffer.length >= length { return dissolveBuffer }
+        dissolveBuffer = device.makeBuffer(length: max(length, 16), options: .storageModePrivate)
+        dissolveBuffer?.label = "Tesseract lid dissolve table"
+        return dissolveBuffer
+    }
+
+    /// Shatter's shard triangles for one size (`LidShatter.geometry`), made once per size.
+    private var shatter: (resolution: SIMD2<Float>, buffer: MTLBuffer, count: Int)?
+
+    func shatterCorners(resolution: SIMD2<Float>, device: MTLDevice) -> (buffer: MTLBuffer, count: Int)? {
+        if let shatter, shatter.resolution == resolution { return (shatter.buffer, shatter.count) }
+        let corners = LidShatter.geometry(resolution: resolution)
+        guard !corners.isEmpty, let buffer = corners.withUnsafeBytes({
+            device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+        }) else { return nil }
+        buffer.label = "Tesseract lid shatter shards"
+        shatter = (resolution, buffer, corners.count)
+        return (buffer, corners.count)
+    }
+
+    func placeholderBuffer(device: MTLDevice) -> MTLBuffer? {
+        if placeholder == nil { placeholder = device.makeBuffer(length: 16, options: .storageModePrivate) }
+        return placeholder
+    }
+
     func markStale() { stale = true }
 
     /// The sizes of the halvings before level 0, from the last build (tests).
@@ -626,6 +764,9 @@ public final class LidRenderScratch {
     var pyramidSize: MTLSize? { pyramid.map { MTLSize(width: $0.width, height: $0.height, depth: 1) } }
 
     public func release() {
+        dissolveBuffer = nil
+        placeholder = nil
+        shatter = nil
         pyramid = nil
         levels = []
         prefixes = [:]

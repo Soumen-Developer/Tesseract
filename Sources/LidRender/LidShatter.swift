@@ -18,7 +18,13 @@ import simd
 ///   nearest crack. A missing neighbour (at the screen's edge) is a crack too far away to cut.
 ///
 /// Working these out here keeps the shader free of per-pixel hashing, square roots and most
-/// trigonometry: a pixel reads a few shards and does eight multiply-adds per shard it tests.
+/// trigonometry.
+///
+/// The shards are drawn as triangles (`geometry(resolution:)`): each shard's cell, cut by its
+/// eight cracks and by the screen's edge (one output pixel wider, for the edge's anti-aliasing),
+/// is a convex polygon fixed for a given size, fanned into triangles in shard-local reference
+/// pixels and listed back to front (rows top to bottom, each row right to left), so the blend
+/// lays the lower, then left, shards in front, as the per-pixel search ordered them.
 public enum LidShatter {
     public static let columns = 9
     public static let rows = 4
@@ -90,5 +96,57 @@ public enum LidShatter {
                 }
             }
         }
+    }
+
+    /// Shard `index`'s polygon: its cell (where it is nearer its own seed than any of its eight
+    /// neighbours') clipped to the screen grown by `margin` on every side, relative to its seed,
+    /// counter-clockwise or clockwise, convex. Reference pixels.
+    static func polygon(_ index: Int, resolution: SIMD2<Float>, margin: Float) -> [SIMD2<Float>] {
+        let screen = screen(resolution: resolution)
+        let own = seed(index, resolution: resolution)
+        let low = SIMD2<Float>(repeating: -margin) - own, high = screen + margin - own
+        var polygon = [SIMD2(low.x, low.y), SIMD2(high.x, low.y), SIMD2(high.x, high.y), SIMD2(low.x, high.y)]
+        let (i, j) = (index % columns, index / columns)
+        for offset in neighbours {
+            let (ni, nj) = (i + offset.0, j + offset.1)
+            guard ni >= 0, nj >= 0, ni < columns, nj < rows else { continue }
+            let axis = seed(nj * columns + ni, resolution: resolution) - own
+            let length = simd_length(axis)
+            let normal = axis / length, distance = 0.5 * length
+            // Keep where distance − dot(x, normal) ≥ 0 (Sutherland–Hodgman against one plane).
+            var clipped: [SIMD2<Float>] = []
+            for k in polygon.indices {
+                let a = polygon[k], b = polygon[(k + 1) % polygon.count]
+                let da = distance - simd_dot(a, normal), db = distance - simd_dot(b, normal)
+                if da >= 0 { clipped.append(a) }
+                if (da >= 0) != (db >= 0) { clipped.append(a + (b - a) * (da / (da - db))) }
+            }
+            polygon = clipped
+        }
+        return polygon
+    }
+
+    /// The draw order, back to front: rows top to bottom, and in each row right to left (the
+    /// lower row, then the left shard, is in front).
+    static let drawOrder: [Int] = (0..<rows).flatMap { j in (0..<columns).reversed().map { j * columns + $0 } }
+
+    /// Every shard's polygon as a triangle list, back to front: (x, y) relative to the shard's
+    /// seed in reference pixels, the shard's index, 0. Fixed for a given size (cache it).
+    public static func geometry(resolution: SIMD2<Float>) -> [SIMD4<Float>] {
+        let height = max(resolution.y, 1)
+        // One output pixel, in reference pixels.
+        let margin = 1912 / height
+        var corners: [SIMD4<Float>] = []
+        corners.reserveCapacity(shardCount * 30)
+        for index in drawOrder {
+            let polygon = polygon(index, resolution: resolution, margin: margin)
+            guard polygon.count >= 3 else { continue }
+            for k in 1..<(polygon.count - 1) {
+                for corner in [polygon[0], polygon[k], polygon[k + 1]] {
+                    corners.append(SIMD4(corner.x, corner.y, Float(index), 0))
+                }
+            }
+        }
+        return corners
     }
 }

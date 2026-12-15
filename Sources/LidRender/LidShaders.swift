@@ -62,14 +62,22 @@ import Foundation
 /// 4 warp, 5 hologram, 6 blinds, 7 event horizon, 8 tesseract fold (its wireframe comes from
 /// `LidTesseract`, `buffer(1)`), 9 glass plane, and the Mac Duo ports 16 ghost (`lid_ghost`,
 /// which also reads the tilt and reference angle), 17 roll, 18 shutter, 19 flex, and 10 matrix
-/// rain, 11 pixel dissolve, 12 melt, 13 ripple, 14 shatter, 15 curtain; an unknown index draws
-/// fade. Every effect is the source itself at p = 0 and depends only on the uniforms.
+/// rain, 11 pixel dissolve (its block table in `buffer(2)`, `LidDissolve`), 12 melt, 13 ripple,
+/// 15 curtain; an unknown index draws fade. 14 shatter has its own vertex and fragment stages
+/// (`lid_shatter_vertex`, `lid_shatter_fragment`) and draws its shards as triangles. Every effect
+/// is the source itself at p = 0 and depends only on the uniforms.
 public enum LidShaders {
     public static let vertexFunction = "lid_vertex"
     public static let fragmentFunction = "lid_fragment"
     public static let downsampleFunction = "lid_downsample"
     /// Turns and scales a source picture into the surface's canvas (`LidSourceFitter`).
     public static let fitFunction = "lid_fit"
+    /// Shatter's own stages: it draws its shards as triangles (`LidShatter`), not one full-screen
+    /// triangle through `lid_fragment`.
+    public static let shatterVertexFunction = "lid_shatter_vertex"
+    public static let shatterFragmentFunction = "lid_shatter_fragment"
+    /// Fills Pixel Dissolve's per-block fall table for a frame (`LidDissolve`).
+    public static let dissolveTableFunction = "lid_dissolve_table"
     /// The index of the `effectIndex` function constant.
     public static let effectIndexConstant = 0
 
@@ -841,12 +849,41 @@ public enum LidShaders {
     }
 
     // Pixel Dissolve's falling blocks: how far block `b` (48 px blocks) is through its fall.
-    // It starts once hash(b) < p^1.5 (`threshold`, worked out once per pixel, so a block that
-    // hasn't started costs only a hash and a compare) and takes 0.3 of the progress.
+    // It starts once hash(b) < p^1.5 (`threshold`) and takes 0.3 of the progress.
     static inline float lid_dissolve_fall(float2 b, float p, float threshold) {
         float v = lid_hash(b + float2(0.37f, 91.7f));
         if (v >= threshold) return 0.0f;
         return clamp((p - pow(v, 2.0f / 3.0f)) / 0.3f, 0.0f, 1.0f);
+    }
+
+    // Pixel Dissolve's block table for one frame (`LidDissolve`): rows `firstRow` ... -1 (block
+    // rows above the hinge) by columns `firstColumn` ... `firstColumn + columns - 1`, row-major.
+    // Passed in `buffer(1)` (the shared words); the table itself is `buffer(2)`.
+    struct LidDissolveGrid {
+        int columns;
+        int rows;
+        int firstColumn;
+        int firstRow;
+        float progress;
+    };
+
+    // Fills the table, one thread per block column, top row first: each block's fall `q` and the
+    // nearest row at or above it whose block is mid-fall (0 < q < 1), or -1e6 if none. Worked out
+    // once per frame for about 2,500 blocks instead of once per pixel for up to 13 of them.
+    kernel void lid_dissolve_table(device float2* table [[buffer(0)]],
+                                   constant LidDissolveGrid& grid [[buffer(1)]],
+                                   uint column [[thread_position_in_grid]]) {
+        if (int(column) >= grid.columns) return;
+        float p = clamp(grid.progress, 0.0f, 1.0f);
+        float threshold = p * sqrt(p);
+        float bx = float(grid.firstColumn + int(column));
+        float last = -1e6f;
+        for (int r = 0; r < grid.rows; r++) {
+            float row = float(grid.firstRow + r);
+            float q = lid_dissolve_fall(float2(bx, row), p, threshold);
+            if (q > 0.0f && q < 1.0f) last = row;
+            table[r * grid.columns + int(column)] = float2(q, last);
+        }
     }
 
     // Pixel Dissolve: the desktop becomes a mosaic of 1 + 47 p px cells, anchored at the
@@ -855,8 +892,10 @@ public enum LidShaders {
     // hinge by up to 0.3 p of the screen height while fading out, leaving black. The fall is
     // decided per fixed 48 px block rather than per cell: the cells' grid changes size with p,
     // and a per-cell choice would re-roll as they grow. Fades to black over p 0.85...1.
+    // Each block's fall comes from this frame's table (`lid_dissolve_table`).
     static float4 lid_pixel_dissolve(float2 uv, texture2d<float> source, texture2d<float> pyramid,
-                                     sampler s, constant LidUniforms& u, float p) {
+                                     sampler s, constant LidUniforms& u, constant LidDissolveGrid& grid,
+                                     device const float2* table, float p) {
         float unit = lid_unit(u);
         float2 res = u.resolution;
         float2 pixel = uv * res;
@@ -871,24 +910,30 @@ public enum LidShaders {
         float cy = anchor.y + (floor((pixel.y - anchor.y) / size) + 0.5f) * size;
         float bx = floor((cx - anchor.x) / block);
         float by = floor((cy - anchor.y) / block);
-        float threshold = p * sqrt(p);
-        float3 color = lid_dissolve_fall(float2(bx, by), p, threshold) > 0.0f
-                     ? float3(0.0f) : lid_read(source, pyramid, s, float2(cx, cy) / res, blur);
+        int column = clamp(int(bx) - grid.firstColumn, 0, grid.columns - 1);
+        int columns = grid.columns;
+        int rowIndex = clamp(int(by) - grid.firstRow, 0, grid.rows - 1);
+        float2 own = table[rowIndex * columns + column];
+        float3 color = own.x > 0.0f ? float3(0.0f) : lid_read(source, pyramid, s, float2(cx, cy) / res, blur);
         // Falling cells: block `row` (this one or one above), dropped by `fall`, covers this pixel
         // when the cell at pixel.y - fall belongs to it. Only blocks within the farthest fall
         // (0.3 p of the height) above can reach this pixel. The lowest one in front: the search
-        // runs upward from this block and stops at the first that covers the pixel.
+        // runs upward from this block through the blocks mid-fall only (the table links each to
+        // the next above) and stops at the first that covers the pixel.
         int reach = min(12, int(0.3f * p * res.y / block) + 1);
+        float lowest = by - float(reach);
         float invSize = 1.0f / size, invBlock = 1.0f / block, fallScale = 0.3f * p * res.y;
-        for (int k = 0; k <= reach; k++) {
-            float row = by - float(k);
-            float q = lid_dissolve_fall(float2(bx, row), p, threshold);
-            if (q <= 0.0f || q >= 1.0f) continue;
+        float row = own.y;
+        for (int k = 0; k <= 12 && row >= lowest; k++) {
+            int index = int(row) - grid.firstRow;
+            float q = table[index * columns + column].x;
             float fy = anchor.y + (floor((pixel.y - fallScale * q - anchor.y) * invSize) + 0.5f) * size;
-            if (floor((fy - anchor.y) * invBlock) != row) continue;
-            float3 falling = lid_read(source, pyramid, s, float2(cx, fy) / res, blur);
-            color = mix(color, falling * (1.0f - 0.3f * q), 1.0f - q * q);
-            break;
+            if (floor((fy - anchor.y) * invBlock) == row) {
+                float3 falling = lid_read(source, pyramid, s, float2(cx, fy) / res, blur);
+                color = mix(color, falling * (1.0f - 0.3f * q), 1.0f - q * q);
+                break;
+            }
+            row = index > 0 ? table[(index - 1) * columns + column].y : -1e6f;
         }
         return float4(color * (1.0f - smoothstep(0.85f, 1.0f, p)), 1);
     }
@@ -961,65 +1006,72 @@ public enum LidShaders {
     // about its seed and darkens by 0.5 p, with black gaps along the cracks widening to 3 px and a
     // thin glint on each shard's edge. Lower shards fall in front. Fades to black over p 0.85...1.
     //
-    // Cost: every shard lies within 0.75 of a cell's diagonal of its seed (`LidShatter`), and
-    // shards only fall and turn by at most 40 degrees, so a pixel can only show a shard from
-    // within two grid columns, from a row whose shards can have fallen this far (a cheap test on
-    // the row's extent), whose moved seed is near enough (a cheap distance test). Only those are
-    // tested against their eight neighbours, front to back (the lowest row first), and the
-    // search stops once the pixel is covered.
-    static float4 lid_shatter(float2 uv, texture2d<float> source, sampler s, constant LidUniforms& u,
-                              constant LidShards& shards, float p) {
-        const int cols = 9, rows = 4;
+    // Drawn as the shards themselves rather than searched for per pixel: each shard is a convex
+    // polygon (its cell cut by its eight cracks and the screen's edge, a pixel wider than the
+    // screen for the edge's anti-aliasing), laid out once per size on the CPU (`LidShatter`) as
+    // triangles in shard-local reference pixels, back to front. The vertex stage turns and drops
+    // each corner by its shard's fall and turn (`LidShards`, `buffer(2)`), and carries the
+    // distance to each of the eight cracks (linear across the shard, so interpolation is exact).
+    // The fragment stage reads the picture once and writes premultiplied colour with its
+    // coverage as alpha; the blend (one, one minus source alpha on colour, the alpha kept from
+    // the clear) lays each shard over those behind it, which is the front-to-back sum the
+    // per-pixel search made. The pass clears to black with the fade-in's alpha.
+    struct LidShardOut {
+        float4 position [[position]];
+        float2 q;          // the source position, reference px
+        float4 cracksA;    // distance to cracks 0...3, reference px (negative: past it)
+        float4 cracksB;    // cracks 4...7
+        float shard [[flat]];
+    };
+
+    vertex LidShardOut lid_shatter_vertex(uint vid [[vertex_id]],
+                                          const device float4* corners [[buffer(0)]],
+                                          constant LidUniforms& u [[buffer(1)]],
+                                          constant LidShards& shards [[buffer(2)]]) {
+        float4 corner = corners[vid];
+        int n = int(corner.z);
+        float2 rel = corner.xy;
+        float4 shard = shards.shard[n];
         float unit = lid_unit(u);
         float2 screen = u.resolution / unit;
-        float2 P = uv * screen;
-        float2 cell = screen / float2(cols, rows);
-        int ci = clamp(int(floor(P.x / cell.x)), 0, cols - 1);
+        // The turn about the seed (sin within ±40 degrees: cos > 0), then the fall.
+        float sn = shard.w, c = sqrt(1.0f - sn * sn);
+        float2 P = float2(shard.x + c * rel.x - sn * rel.y, shard.y + shard.z + sn * rel.x + c * rel.y);
+        constant float* crack = (constant float*)&shards.cracks[n * 6];
+        float d[8];
+        for (int k = 0; k < 8; k++) d[k] = crack[3 * k + 2] - dot(rel, float2(crack[3 * k], crack[3 * k + 1]));
+        LidShardOut out;
+        out.position = float4(P.x / screen.x * 2.0f - 1.0f, 1.0f - P.y / screen.y * 2.0f, 0.0f, 1.0f);
+        out.q = rel + shard.xy;
+        out.cracksA = float4(d[0], d[1], d[2], d[3]);
+        out.cracksB = float4(d[4], d[5], d[6], d[7]);
+        out.shard = float(n);
+        return out;
+    }
+
+    fragment float4 lid_shatter_fragment(LidShardOut in [[stage_in]],
+                                         texture2d<float> source [[texture(0)]],
+                                         constant LidUniforms& u [[buffer(0)]]) {
+        constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
+        float p = clamp(u.progress, 0.0f, 1.0f);
+        float unit = lid_unit(u);
+        float2 screen = u.resolution / unit;
         float gap = 1.5f * p;                       // half the crack, reference px
         float onset = smoothstep(0.0f, 0.03f, p);   // cracks and glints come in with p
-        float lowFall = 0.5f * p * p * screen.y, highFall = 1.5f * p * p * screen.y;
-        float reach = 0.5625f * dot(cell, cell);    // (0.75 of a cell's diagonal)^2 (tested)
-        float3 color = float3(0.0f);
-        float covered = 0.0f;
-        for (int j = rows - 1; j >= 0 && covered < 0.999f; j--) {
-            // Row j's shards lie within 0.6 of a cell above and 1.6 below their row's top edge
-            // (jitter and shape), plus up to 0.6 more as they turn, moved down by between
-            // lowFall and highFall.
-            float margin = 0.6f + 0.6f * p;
-            if (P.y < (float(j) - margin) * cell.y + lowFall || P.y > (float(j) + 1.0f + margin) * cell.y + highFall) continue;
-            for (int i = max(ci - 2, 0); i <= min(ci + 2, cols - 1) && covered < 0.999f; i++) {
-                int n = j * cols + i;
-                float4 shard = shards.shard[n];
-                float2 seed = shard.xy;
-                float2 rel = P - float2(seed.x, seed.y + shard.z);
-                if (dot(rel, rel) > reach) continue;
-                // Turned back about the seed (the turn is within ±40 degrees: cos > 0).
-                float sn = shard.w, c = sqrt(1.0f - sn * sn);
-                float2 q = float2(c * rel.x + sn * rel.y, -sn * rel.x + c * rel.y);
-                // Inside the shard: on its side of all eight cracks. `edge` is the distance to
-                // the nearest one.
-                constant float* crack = (constant float*)&shards.cracks[n * 6];
-                float edge = 1e9f;
-                for (int k = 0; k < 8 && edge >= 0.0f; k++) {
-                    edge = min(edge, crack[3 * k + 2] - dot(q, float2(crack[3 * k], crack[3 * k + 1])));
-                }
-                if (edge < 0.0f) continue;
-                q += seed;
-                // The screen's own border edges the shard too, with no gap.
-                float border = min(min(q.x, q.y), min(screen.x - q.x, screen.y - q.y));
-                float crackPx = (edge - gap) * unit;
-                float cover = mix(1.0f, clamp(crackPx + 0.5f, 0.0f, 1.0f), onset)
-                            * clamp(border * unit + 0.5f, 0.0f, 1.0f);
-                if (cover <= 0.0f) continue;
-                float3 color0 = source.sample(s, q / screen, level(0)).rgb;
-                float facet = 1.0f - 0.5f * p - 0.12f * p * (2.0f * lid_hash(float2(float(n), 41.7f)) - 1.0f);
-                float glint = 0.35f * onset * p * exp(-max(crackPx, 0.0f) / 2.0f);
-                // Front to back: this shard shows through what is still uncovered.
-                color += min(color0 * facet + glint, float3(1.0f)) * cover * (1.0f - covered);
-                covered += cover * (1.0f - covered);
-            }
-        }
-        return float4(color * (1.0f - smoothstep(0.85f, 1.0f, p)), 1);
+        float4 m = min(in.cracksA, in.cracksB);
+        float edge = max(min(min(m.x, m.y), min(m.z, m.w)), 0.0f);
+        float2 q = in.q;
+        // The screen's own border edges the shard too, with no gap.
+        float border = min(min(q.x, q.y), min(screen.x - q.x, screen.y - q.y));
+        float crackPx = (edge - gap) * unit;
+        float cover = mix(1.0f, clamp(crackPx + 0.5f, 0.0f, 1.0f), onset)
+                    * clamp(border * unit + 0.5f, 0.0f, 1.0f);
+        float3 color0 = source.sample(s, q / screen, level(0)).rgb;
+        float facet = 1.0f - 0.5f * p - 0.12f * p * (2.0f * lid_hash(float2(in.shard, 41.7f)) - 1.0f);
+        float glint = 0.35f * onset * p * exp(-max(crackPx, 0.0f) / 2.0f);
+        float alpha = smoothstep(u.fadeStart, u.fadeStart + 0.05f, p);
+        float3 color = min(color0 * facet + glint, float3(1.0f)) * (1.0f - smoothstep(0.85f, 1.0f, p)) * alpha;
+        return float4(color * cover, cover);
     }
 
     // Curtain: the desktop splits at x = 0.5 and each half gathers toward the centre line, its
@@ -1096,7 +1148,8 @@ public enum LidShaders {
                                  texture2d<float> source [[texture(0)]],
                                  texture2d<float> pyramid [[texture(1)]],
                                  constant LidUniforms& u [[buffer(0)]],
-                                 constant LidFold& fold [[buffer(1)]]) {
+                                 constant LidFold& fold [[buffer(1)]],
+                                 device const float2* table [[buffer(2)]]) {
         constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
         float p = clamp(u.progress, 0.0f, 1.0f);
         float2 uv = in.uv;
@@ -1113,10 +1166,10 @@ public enum LidShaders {
             case 8: effect = lid_tesseract_fold(uv, source, pyramid, s, u, fold, p); break;
             case 9: effect = lid_glass_plane(uv, source, pyramid, s, u, p); break;
             case 10: effect = lid_matrix_rain(uv, source, s, u, p); break;
-            case 11: effect = lid_pixel_dissolve(uv, source, pyramid, s, u, p); break;
+            case 11: effect = lid_pixel_dissolve(uv, source, pyramid, s, u, *(constant LidDissolveGrid*)&fold,
+                                                 table, p); break;
             case 12: effect = lid_melt(uv, source, s, u, p); break;
             case 13: effect = lid_ripple(uv, source, pyramid, s, u, p); break;
-            case 14: effect = lid_shatter(uv, source, s, u, *(constant LidShards*)&fold, p); break;
             case 15: effect = lid_curtain(uv, source, pyramid, s, u, p); break;
             case 16: effect = lid_ghost(uv, source, pyramid, s, u, p); break;
             case 17: effect = lid_seam_onset(lid_roll(uv, source, pyramid, s, u, p), uv, source, s, p); break;
