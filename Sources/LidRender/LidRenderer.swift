@@ -827,9 +827,14 @@ public final class LidRenderScratch {
         let count = min(max(wanted, 1), levels.count)
         stale = false
         guard builtLevels < count else { return prefix(count, of: pyramid) }
+        // Every halving goes into one serial compute encoder, a texture barrier between them:
+        // each pass reads what the one before wrote, without an encoder per level (the small
+        // levels cost more in encoder overhead than in work).
+        let passes = DownsamplePasses(commandBuffer: commandBuffer, kernel: downsample)
+        defer { passes.end() }
         if builtLevels == 0 {
             guard encodeLevelZero(from: source, into: pyramid, first: first, width: width, height: height,
-                                  commandBuffer: commandBuffer, device: device, downsample: downsample) else {
+                                  passes: passes, device: device) else {
                 stale = true
                 return nil
             }
@@ -838,9 +843,7 @@ public final class LidRenderScratch {
             levelZeroEncodes += 1
         }
         for level in builtLevels..<count {
-            // One encoder per level orders each write before the next level reads it.
-            guard encodeDownsample(from: levels[level - 1], to: levels[level], commandBuffer: commandBuffer,
-                                   kernel: downsample) else {
+            guard passes.downsample(from: levels[level - 1], to: levels[level]) else {
                 stale = true
                 return nil
             }
@@ -861,10 +864,10 @@ public final class LidRenderScratch {
     }
 
     private func encodeLevelZero(from source: MTLTexture, into pyramid: MTLTexture, first: MTLTexture,
-                                 width: Int, height: Int, commandBuffer: MTLCommandBuffer, device: MTLDevice,
-                                 downsample: MTLComputePipelineState) -> Bool {
+                                 width: Int, height: Int, passes: DownsamplePasses, device: MTLDevice) -> Bool {
         if width == source.width, height == source.height {
-            guard let blit = commandBuffer.makeBlitCommandEncoder() else { return false }
+            // First in the command buffer's pyramid work: no compute encoder is open yet.
+            guard let blit = passes.commandBuffer.makeBlitCommandEncoder() else { return false }
             blit.copy(from: source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
                       sourceSize: MTLSize(width: width, height: height, depth: 1),
                       to: pyramid, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
@@ -875,11 +878,10 @@ public final class LidRenderScratch {
         // size, halve first so every pass reads at most 2 texels per output texel.
         var current = source
         for reduction in reductions(from: source, toward: first, device: device) {
-            guard encodeDownsample(from: current, to: reduction, commandBuffer: commandBuffer,
-                                   kernel: downsample) else { return false }
+            guard passes.downsample(from: current, to: reduction) else { return false }
             current = reduction
         }
-        return encodeDownsample(from: current, to: first, commandBuffer: commandBuffer, kernel: downsample)
+        return passes.downsample(from: current, to: first)
     }
 
     /// Successive halvings of `source`, stopping once the step to `target` is at most 2× (cached
@@ -907,15 +909,39 @@ public final class LidRenderScratch {
         return reductions
     }
 
-    private func encodeDownsample(from source: MTLTexture, to target: MTLTexture, commandBuffer: MTLCommandBuffer,
-                                  kernel: MTLComputePipelineState) -> Bool {
-        guard let compute = commandBuffer.makeComputeCommandEncoder() else { return false }
-        compute.setComputePipelineState(kernel)
-        compute.setTexture(source, index: 0)
-        compute.setTexture(target, index: 1)
-        compute.dispatchThreads(MTLSize(width: target.width, height: target.height, depth: 1),
+}
+
+/// The pyramid's halvings for one frame, in one serial compute encoder (made on the first pass).
+private final class DownsamplePasses {
+    let commandBuffer: MTLCommandBuffer
+    private let kernel: MTLComputePipelineState
+    private var encoder: MTLComputeCommandEncoder?
+
+    init(commandBuffer: MTLCommandBuffer, kernel: MTLComputePipelineState) {
+        self.commandBuffer = commandBuffer
+        self.kernel = kernel
+    }
+
+    /// Halves `source` into `target` (`lid_downsample`), after everything encoded before it.
+    func downsample(from source: MTLTexture, to target: MTLTexture) -> Bool {
+        if let encoder {
+            encoder.memoryBarrier(scope: .textures)
+        } else {
+            guard let made = commandBuffer.makeComputeCommandEncoder() else { return false }
+            made.label = "Tesseract lid pyramid"
+            made.setComputePipelineState(kernel)
+            encoder = made
+        }
+        guard let encoder else { return false }
+        encoder.setTexture(source, index: 0)
+        encoder.setTexture(target, index: 1)
+        encoder.dispatchThreads(MTLSize(width: target.width, height: target.height, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
-        compute.endEncoding()
         return true
+    }
+
+    func end() {
+        encoder?.endEncoding()
+        encoder = nil
     }
 }
