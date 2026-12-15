@@ -180,9 +180,10 @@ under 0.15, `stallPct` at most 1, `mainBlockedPct` under 5, the p95 of `gpuMs` a
 Wallpaper only mode nothing is presented while windows cover the desktop (`frames=0`, and the
 display link ticks only a few times a second): measure it on an uncovered desktop. GPU times
 include other apps' GPU work; `swift test --filter LidEffectBenchmarkTests` gives each effect's
-own cost at 2940×1912 (`lid-gpu …` lines). Reference (v0.2, Whole desktop, load average 7–85):
-velCV 0.098–0.115, stalls ≤ 0.41 %, main blocked 0.3–2.7 %, GPU p95 about 2.2 ms (Duo, Ghost,
-Matrix Rain) and 5.3–6.1 ms under load (Warp, Shatter, Pixel Dissolve; ≤ 3.3 ms on their own).
+own cost at 2940×1912 (`lid-gpu …` lines; Warp 2.2, Pixel Dissolve 2.2 and Shatter 0.6 ms p95
+with the pyramid rebuilt every frame, no effect above 3.3 ms). Reference (v0.2, Whole desktop):
+velCV 0.098–0.115, GPU p95 about 2.2 ms (Duo, Ghost, Matrix Rain, load 7–12) and 1.8–1.9 ms
+(Shatter), 4.2–7.9 ms (Warp, Pixel Dissolve) at load 60–175 from other apps.
 With the real lid, run `scripts/lid-perf.sh` and move the lid through the effect when it says so.
 
 AVFoundation logs playback changes too (`new playback state: Playing` / `Paused`):

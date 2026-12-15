@@ -286,8 +286,9 @@ Lid Effects page says it can't check yet: if this Mac has a lid, open it and the
 
 **Honest note:** the sensor reading is tested on hardware, every effect is unit-tested, and the
 smoothness was measured with the built-in demo in Whole desktop mode (see
-[Smoothness](#smoothness-measured)). Closing a real lid through every effect, and Wallpaper only
-on an uncovered desktop, still need a hands-on check. If something looks wrong, please open an
+[Smoothness](#smoothness-measured)). Closing a real lid through every effect, Wallpaper only
+on an uncovered desktop, and lid effects on macOS 13 and 14 (only macOS 27 has been tried on
+hardware) still need a hands-on check. If something looks wrong, please open an
 issue.
 
 ## ◈ Permissions in plain words
@@ -322,7 +323,9 @@ cleared): the sensor is read 4 times a second, and no picture is drawn or captur
 lid moves, it's read 60 times a second and the effect is drawn. Only the polling drops back to
 4 times a second after 1.5 s without movement: if you hold the lid still part-way closed, the
 effect stays on screen (and Whole desktop keeps capturing) until the "clear after holding
-still" time has passed.
+still" time has passed. In Wallpaper only, when the built-in screen shows a picture without
+motion or no Tesseract wallpaper, the picture the effect starts from is kept ready on the GPU
+(about 22 MB at 2940×1912), so closing the lid never waits for it.
 
 With lid effects off, nothing polls the sensor. Tesseract only makes brief one-shot checks
 that it exists (open, read once, close): once at launch and, while it hasn't been found, when
@@ -360,19 +363,23 @@ and 4 ms of GPU time per frame at the 95th percentile.
 |---|---|---|---|---|---|
 | Duo | 0.103 / 0.108 | 0 % / 0 % | 2.7 %* / 0.4 % | 0.8 / 2.2 ms | 8 |
 | Ghost | 0.105 / 0.114 | 0 % / 0 % | 1.5 % / 0.4 % | 0.8 / 2.2 ms | 9 |
-| Warp | 0.103 / 0.115 | 0.4 % / 0.2 % | 0.4 % / 0.3 % | 1.7 / 5.5–6.1 ms | 10–11 |
+| Warp | 0.113 / 0.113 | 1.6 % / 0.2 % | 1.6 % / 0.4 % | 1.4–1.5 / 4.2–6.0 ms | 60 / 145 |
 | Matrix Rain | 0.110 / 0.102 | 0 % / 0.4 % | 0.3 % / 0.3 % | 0.9 / 2.4 ms | 9–11 |
-| Shatter | 0.108 / 0.106 | 0 % / 0 % | 0.3 % / 0.5 % | 1.5 / 5.3–5.5 ms | 7–11 |
-| Pixel Dissolve | 0.107 / 0.098 | 0 % / 0 % | 0.4 % / 0.4 % | 1.6 / 5.5–6.1 ms | 12–85 |
+| Shatter | 0.110 / 0.112 | 0 % / 0 % | 0.7 % / 0.6 % | 0.3 / 1.8–1.9 ms | 69 / 125 |
+| Pixel Dissolve | 0.109 / 0.103 | 1.3 % / 0 % | 3.0 %† / 0.6 % | 1.0–1.1 / 5.1–7.9 ms | 175 / 129 |
 
-<sub>Two runs each (first / second). Frames came exactly one refresh apart (16.67 ms at the median
-and the 95th percentile) in every run. \* Includes the app's own launch, which the demo overlaps.
-The Mac was busy with other apps throughout (load averages above, three cores pegged), so the
-GPU tails of Warp, Shatter and Pixel Dissolve include other apps' GPU work: drawn on their own,
-back to back, every effect stays at or under 3.3 ms at the 95th percentile even at the panel's
-full 2940×1912 (`LidEffectBenchmarkTests`). Wallpaper only mode draws the same frames from the
-video, but these runs had windows covering the desktop, so nothing reached the screen there; a
-run on a clear desktop is still to do. Measure your own Mac with `scripts/lid-perf.sh`.</sub>
+<sub>Two runs each (first / second); Warp, Shatter and Pixel Dissolve were measured again after
+they were made cheaper. Frames came one refresh apart (16.67 ms at the median and the 95th
+percentile) in every run. \* Includes the app's own launch, which the demo overlaps. † One
+163 ms main-thread hiccup at load average 175. The Mac was busy with other apps throughout (load
+averages above, three cores pegged), so the GPU tails, and the late frames of the busiest runs,
+include other apps' work. Drawn on their own, back to back, at the panel's full 2940×1912 with
+the blur rebuilt every frame (`LidEffectBenchmarkTests`, median of three runs at load average
+about 8), Shatter takes 0.6 ms at the 95th percentile, Warp 2.2 ms and Pixel Dissolve 2.2 ms, and
+no effect more than 3.3 ms. Wallpaper only mode draws the same frames from the video, at the
+video's own resolution (2214×1440 for a 1440p video on this panel), but these runs had windows
+covering the desktop, so nothing reached the screen there; a run on a clear desktop is still to
+do. Measure your own Mac with `scripts/lid-perf.sh`.</sub>
 
 ## ◈ Settings tour
 

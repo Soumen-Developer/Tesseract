@@ -96,12 +96,26 @@ The second release: **lid effects**, now smooth, with 20 effects, and **picture 
   below it, so a nudge never starts screen capture.
 - Portrait or rotated videos and videos with non-square pixels are turned and scaled for the
   lid effect exactly as the wallpaper shows them.
+- Wallpaper only draws the effect at the video's own resolution as shown (at most the panel's,
+  at least half of it), so a 1440p video shades about 43 % fewer pixels than the full panel.
+- The still the effect starts from (the picture shown, or the system wallpaper) is built off the
+  main thread and kept between sessions, built ahead when lid effects are on in Wallpaper only.
+- Shatter draws its shards as polygons, Pixel Dissolve reads a per-frame table of its falling
+  blocks, and Warp reads 8 taps from the blur pyramid: each costs a fraction of its first
+  version's GPU time, with the same look.
+- A covered built-in wallpaper stops decoding during a lid session too, the slideshow doesn't
+  rotate during one, and both modes share one compiled renderer.
+- `-h`/`--help` lists the launch arguments; an unknown `--` argument exits with status 2; a
+  second copy started while Tesseract runs quits at once.
+- `library.json` is read item by item: one bad entry is dropped, not the whole library.
 - Wording across the app says "wallpaper" where it covers videos and pictures.
 - `scripts/build.sh` builds version 0.2.0 by default.
 
 ### Fixed
 
 - The Settings window always reopens visible, even if it was closed during the "Try it" fade.
+- On macOS 13 a stuck drawable can no longer hang the app when a lid session ends (the
+  `CVDisplayLink` path keeps a 1 s drawable timeout).
 
 ### Measured
 
@@ -109,11 +123,11 @@ On a MacBook Air M3 (macOS 27.2, 60 Hz, external display attached):
 - Paused 0.0 % CPU at 21 MB; paused with lid effects on and the lid still about 0.1 % at 22 MB;
   playing about 2.7 % with lid effects off and 2.9 % with them on.
 - Each of Duo, Ghost, Warp, Matrix Rain, Shatter and Pixel Dissolve as a 10 s demo in Whole
-  desktop mode (`--lid-perf`, two runs each, load average 7–85 from other apps): velocity CV
-  0.098–0.115, at most 0.41 % of frames late, main thread blocked 0.3–2.7 % (the highest run
-  overlaps the app's launch), GPU p95 2.2–2.4 ms for Duo, Ghost and Matrix Rain and 5.3–6.1 ms
-  for Warp, Shatter and Pixel Dissolve under that load (each at most 3.3 ms when drawn on its
-  own at 2940×1912).
+  desktop mode (`--lid-perf`, two runs each): velocity CV 0.098–0.115; GPU p95 2.2–2.4 ms for
+  Duo, Ghost and Matrix Rain (load average 7–12) and 1.8–1.9 ms for Shatter, 4.2–7.9 ms for Warp
+  and Pixel Dissolve at load average 60–175 from other apps, where up to 1.6 % of frames were late.
+  Drawn on their own at 2940×1912 with the blur rebuilt every frame, Warp and Pixel Dissolve take
+  2.2 ms at the 95th percentile, Shatter 0.6 ms, and no effect more than 3.3 ms.
 - Not yet verified: Wallpaper only on an uncovered desktop, and a real lid through every
   effect.
 
