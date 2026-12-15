@@ -21,6 +21,10 @@ enum LidDissolve {
         var tableLength: Int { Int(columns) * Int(rows) * MemoryLayout<SIMD2<Float>>.stride }
     }
 
+    /// `Grid`'s size and its `progress` offset, read by `LidDissolveGrid`'s `static_assert`s.
+    static let gridLength = MemoryLayout<Grid>.size
+    static let gridProgressOffset = MemoryLayout<Grid>.offset(of: \.progress) ?? -1
+
     /// The farthest fall (0.3 of the height) spans at most 12 blocks; one more for the cell's half.
     static let rowsAboveTop = 14
 

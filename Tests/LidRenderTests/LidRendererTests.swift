@@ -673,6 +673,11 @@ final class LidRendererTests: XCTestCase {
     /// be in (the shader also clamps), at both modes' sizes; the grid's layout matches the shader's.
     func testDissolveGridCoversEveryBlockTheShaderReads() {
         XCTAssertEqual(MemoryLayout<LidDissolve.Grid>.size, 20, "four ints and a float, as LidDissolveGrid")
+        XCTAssertEqual(LidDissolve.gridProgressOffset, 16)
+        XCTAssertTrue(LidShaders.source.contains("sizeof(LidDissolveGrid) == \(LidDissolve.gridLength)"),
+                      "the shader's static_assert reads the Swift size")
+        XCTAssertTrue(LidShaders.source.contains("progress) == \(LidDissolve.gridProgressOffset)"),
+                      "and the Swift offset of progress")
         for resolution in [SIMD2<Float>(2940, 1912), SIMD2<Float>(1470, 956), SIMD2<Float>(1280, 800)] {
             let grid = LidDissolve.grid(resolution: resolution, progress: 0.5)
             let unit = resolution.y / 1912

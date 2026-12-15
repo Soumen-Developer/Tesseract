@@ -866,6 +866,11 @@ public enum LidShaders {
         int firstRow;
         float progress;
     };
+    // The layout comes from Swift (`LidDissolve.Grid`, written byte for byte into the shared words
+    // and passed with `setBytes`), so the two can't drift apart.
+    static_assert(sizeof(LidDissolveGrid) == \#(LidDissolve.gridLength), "LidDissolveGrid must match LidDissolve.Grid");
+    static_assert(__builtin_offsetof(LidDissolveGrid, progress) == \#(LidDissolve.gridProgressOffset),
+                  "LidDissolveGrid.progress must sit where LidDissolve.Grid's does");
 
     // Fills the table, one thread per block column, top row first: each block's fall `q` and the
     // nearest row above it (not itself) whose block is mid-fall (0 < q < 1), or -1e6 if none, so
