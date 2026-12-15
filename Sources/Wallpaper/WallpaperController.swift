@@ -45,7 +45,8 @@ struct WallpaperLidEnvironment {
     /// Decodes the still (called on a background queue).
     var loadImage: @Sendable (URL, Int) -> CGImage?
     var makeVideoSource: (AVPlayer, LidSourceGravity) -> WallpaperLidSource
-    var makeStillSource: (CGImage, MTLDevice) -> WallpaperLidSource?
+    /// Makes a still's source (decode and upload: called on a background queue).
+    var makeStillSource: @Sendable (CGImage, MTLDevice) -> WallpaperLidSource?
     var makeSurface: (LidRenderer) -> LidSurface
 
     static var live: WallpaperLidEnvironment {
@@ -77,9 +78,10 @@ struct WallpaperLidEnvironment {
 ///   everything else just re-evaluates playback.
 /// - Call `stop()` to release every window, player and observer.
 /// - `setLid(_:)` drives the wallpaper-only lid effect on the built-in screen, drawn with Metal
-///   (`LidSurface`) from the playing video (`VideoFrameSource`), or from a still of the system
-///   wallpaper (`StillFrameSource`, loaded once per session) when that screen has no live
-///   wallpaper. While it is non-nil the built-in screen's player ignores the automatic pause rules
+///   (`LidSurface`) from the playing video (`VideoFrameSource`), or from a still: the picture
+///   shown there, or the system wallpaper when that screen has no wallpaper of ours
+///   (`StillFrameSource`). A still is built off the main thread and kept across sessions, keyed by
+///   what it was made from (`LidStillOrigin`), so a session normally starts from it at once. While it is non-nil the built-in screen's player ignores the automatic pause rules
 ///   (an explicit user pause still wins). `nil` lets the surface clear, then removes it.
 ///
 /// Call stop() before releasing.
@@ -126,9 +128,20 @@ public final class WallpaperController {
     /// Bumped whenever a pending still load becomes stale.
     private var stillGeneration = 0
     private var stillLoading: String?
+    /// The load in flight, cancelled when it goes stale (so it makes no texture).
+    private var stillTicket: StillLoadTicket?
     /// Set when the system wallpaper had no URL or couldn't be decoded; no further attempts are
     /// made until the lid session ends.
     private var stillFailed = false
+    /// The last still source built (a picture's or the system wallpaper's), kept across sessions.
+    private var lidStill: LidStill?
+    /// A picture still being built off main, and its generation (a newer build or `stop` makes it
+    /// stale).
+    private var pictureStillBuild: (origin: LidStillOrigin, generation: Int)?
+    private var pictureStillGeneration = 0
+    /// The still for the built-in screen is built ahead of the first session (lid effects on, in
+    /// Wallpaper only).
+    private var prepareStillAhead = false
 
     private static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
     /// Tests inject their own.
@@ -157,6 +170,7 @@ public final class WallpaperController {
         lidMotion = nil
         cancelStillLoad()
         lidSession?.tearDownNow()
+        dropLidStill()
         rebuildGeneration += 1
         retireNow()
         pictureCache.removeAll()
@@ -208,6 +222,26 @@ public final class WallpaperController {
         let height: Int
         let scale: CGFloat
     }
+
+    /// What a lid still source was made from: the same origin always gives the same picture.
+    enum LidStillOrigin: Equatable {
+        /// The built-in screen's baked picture (by identity: options and placement are baked in)
+        /// cropped to `rect`, what its motion shows (the whole picture without motion).
+        case picture(ObjectIdentifier, rect: CGRect)
+        /// The system wallpaper file, its modification date and the size it is decoded to.
+        case system(URL, modified: Date?, maxPixels: Int)
+    }
+
+    /// A built lid still source. `image` keeps a picture's baked image alive, so its identity in
+    /// `origin` can't be reused by another image while the source is kept.
+    private struct LidStill {
+        let origin: LidStillOrigin
+        let image: CGImage?
+        let source: WallpaperLidSource
+    }
+
+    /// The origin of the cached still (tests).
+    var cachedLidStillOrigin: LidStillOrigin? { lidStill?.origin }
 
     /// The windows of the current layout (tests).
     var placedWindows: [WallpaperWindow] { placed.map(\.window) }
@@ -379,6 +413,7 @@ public final class WallpaperController {
         // The lid is mid-effect: carry it over to the new built-in window (or a still).
         if lidMotion != nil { showLid() }
         evaluatePlayback()
+        prepareLidStill()
         // A freshly ordered window's first occlusion notification can arrive late (or not at all if
         // nothing changes), which would leave playback paused. Read the occlusion state once more
         // shortly after ordering front.
@@ -477,9 +512,90 @@ public final class WallpaperController {
     }
 
     /// Compiles the lid shaders in the background, so the first session draws at once. Nothing
-    /// is drawn or polled.
-    public func warmUpLid() {
+    /// is drawn or polled. With `prepareStill` (Wallpaper only), the built-in screen's still (its
+    /// picture without motion, or the system wallpaper when it shows nothing of ours) is also
+    /// built off the main thread now and whenever it changes, so a session starts from it at once;
+    /// without, any kept still is dropped.
+    public func warmUpLid(prepareStill: Bool = true) {
         lidRendererInstance()?.warmUp()
+        prepareStillAhead = prepareStill
+        if prepareStill { prepareLidStill() } else if lidMotion == nil, lidSession == nil { dropLidStill() }
+    }
+
+    /// Lid effects are off: drops the kept still (its texture) and builds none ahead.
+    public func releaseLidStill() {
+        prepareStillAhead = false
+        dropLidStill()
+    }
+
+    private func dropLidStill() {
+        lidStill = nil
+        pictureStillBuild = nil
+        pictureStillGeneration += 1
+    }
+
+    /// Builds the built-in screen's still ahead of the next session if it isn't kept already (and
+    /// drops a kept one that no longer matches what that screen shows). Not during a session, nor
+    /// for a picture with motion (each session crops what shows then), nor for a video.
+    private func prepareLidStill() {
+        guard prepareStillAhead, lidMotion == nil, lidSession == nil, let screen = builtInScreen(),
+              let renderer = lidRendererInstance() else { return }
+        let key = Self.screenKey(screen)
+        if let placedWindow = placed.first(where: { $0.screenKey == key }) {
+            let window = placedWindow.window
+            guard window.isPicture, placedWindow.ready, revealed, !window.hasPictureMotion,
+                  let picture = window.pictureImage, let rect = window.visiblePictureRect() else {
+                if !placedWindow.ready || !revealed { return }   // decided once it shows
+                dropLidStill()
+                return
+            }
+            let origin = LidStillOrigin.picture(ObjectIdentifier(picture), rect: rect)
+            guard lidStill?.origin != origin else { return }
+            lidStill = nil
+            buildPictureStill(origin: origin, image: window.visiblePicture() ?? picture, retaining: picture,
+                              device: renderer.device)
+            return
+        }
+        guard !stillFailed, let url = lidEnvironment.desktopImageURL(screen) else { return }
+        guard lidStill?.origin != Self.systemStillOrigin(url: url, screen: screen) else { return }
+        lidStill = nil
+        loadStill(for: screen, key: key)
+    }
+
+    /// Makes a picture's still source off the main thread (a draw and a 20-odd MB upload at the
+    /// panel's size), keeps it, then starts the session if the lid effect is waiting for it.
+    private func buildPictureStill(origin: LidStillOrigin, image: CGImage, retaining picture: CGImage,
+                                   device: MTLDevice) {
+        guard pictureStillBuild?.origin != origin else { return }
+        pictureStillGeneration += 1
+        let generation = pictureStillGeneration
+        pictureStillBuild = (origin, generation)
+        let make = lidEnvironment.makeStillSource
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let source = make(image, device)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.pictureStillBuild?.generation == generation else { return }
+                    self.pictureStillBuild = nil
+                    guard let source else {
+                        Self.log.log("lid wallpaper still unavailable reason=picture-texture")
+                        return
+                    }
+                    self.lidStill = LidStill(origin: origin, image: picture, source: source)
+                    if self.lidMotion != nil { self.showLid() }
+                }
+            }
+        }
+    }
+
+    static func systemStillOrigin(url: URL, screen: NSScreen) -> LidStillOrigin {
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        return .system(url, modified: modified, maxPixels: systemStillMaxPixels(screen))
+    }
+
+    /// The system wallpaper is decoded to the screen's pixel size on its long side.
+    private static func systemStillMaxPixels(_ screen: NSScreen) -> Int {
+        Int((max(screen.frame.width, screen.frame.height) * screen.backingScaleFactor).rounded())
     }
 
     /// The built-in screen's lid session (or the last one, once removed).
@@ -523,9 +639,19 @@ public final class WallpaperController {
             // frame on screen: the shown picture (options and placement baked in), cropped to what
             // the zoom and pan show. The aspect-fill fit scales the crop back exactly.
             evaluatePlayback()
-            guard let image = placedWindow.window.visiblePicture(), let renderer = lidRendererInstance(),
-                  let source = lidEnvironment.makeStillSource(image, renderer.device) else { return }
-            startSession(window: placedWindow.window, key: key, screen: screen, source: source, ownsWindow: false,
+            let window = placedWindow.window
+            guard let picture = window.pictureImage, let rect = window.visiblePictureRect(),
+                  let renderer = lidRendererInstance() else { return }
+            let origin = LidStillOrigin.picture(ObjectIdentifier(picture), rect: rect)
+            guard let still = lidStill, still.origin == origin else {
+                // Not kept (a new picture, or another crop with motion on): built off the main
+                // thread, then this runs again and starts from it. The fade-in starts at the
+                // progress the first frame is drawn at.
+                buildPictureStill(origin: origin, image: window.visiblePicture() ?? picture, retaining: picture,
+                                  device: renderer.device)
+                return
+            }
+            startSession(window: window, key: key, screen: screen, source: still.source, ownsWindow: false,
                          motion: motion)
             return
         }
@@ -581,6 +707,7 @@ public final class WallpaperController {
         lidSession = nil
         // The pause-rule override lasted until now (the clear included).
         evaluatePlayback()
+        prepareLidStill()
     }
 
     private func hideLid() {
@@ -601,51 +728,72 @@ public final class WallpaperController {
         Self.log.log("lid wallpaper still unavailable reason=\(reason, privacy: .public)")
     }
 
-    /// Loads the built-in screen's system wallpaper off the main thread, downsampled to the
-    /// screen's pixel size, then starts a session on a transparent host window with it if the lid
-    /// effect still needs it. Once per session.
+    /// Starts a session with the built-in screen's system wallpaper on a transparent host window:
+    /// at once from the kept still if it was made from the same file and size, otherwise once it
+    /// has been decoded and uploaded off the main thread (if the lid effect still needs it then).
+    /// Without a lid effect (`prepareLidStill`) it only builds and keeps the still.
     private func loadStill(for screen: NSScreen, key: String) {
         guard stillLoading != key, !stillFailed else { return }
         guard let url = lidEnvironment.desktopImageURL(screen) else {
-            stillUnavailable("no-desktop-image-url")
+            if lidMotion != nil { stillUnavailable("no-desktop-image-url") }
+            return
+        }
+        let origin = Self.systemStillOrigin(url: url, screen: screen)
+        if let still = lidStill, still.origin == origin {
+            startStillSession(source: still.source, screen: screen, key: key)
             return
         }
         stillGeneration += 1
         let generation = stillGeneration
+        let cancelled = StillLoadTicket()
+        stillTicket?.cancel()
+        stillTicket = cancelled
         stillLoading = key
-        let maxPixels = Int((max(screen.frame.width, screen.frame.height) * screen.backingScaleFactor).rounded())
+        let maxPixels = Self.systemStillMaxPixels(screen)
         let loadImage = lidEnvironment.loadImage
+        let makeSource = lidEnvironment.makeStillSource
+        let device = lidRendererInstance()?.device
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let image = loadImage(url, maxPixels)
+            // Stale already (the effect ended): no texture is made.
+            let source = cancelled.isCancelled ? nil : image.flatMap { image in device.flatMap { makeSource(image, $0) } }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     // Stale (the effect ended or moved on meanwhile): nothing is made.
                     guard let self, generation == self.stillGeneration else { return }
                     self.stillLoading = nil
-                    guard let motion = self.lidMotion, self.lidSession == nil || self.lidSession?.isRemoved == true,
+                    self.stillTicket = nil
+                    let wanted = self.lidMotion != nil
+                    guard image != nil else {
+                        if wanted { self.stillUnavailable("decode-failed") }
+                        return
+                    }
+                    guard let source else {
+                        if wanted { self.stillUnavailable("no-texture") }
+                        return
+                    }
+                    self.lidStill = LidStill(origin: origin, image: nil, source: source)
+                    guard wanted, self.lidSession == nil || self.lidSession?.isRemoved == true,
                           let screen = self.builtInScreen(), Self.screenKey(screen) == key,
                           !self.placed.contains(where: { $0.screenKey == key }) else { return }
-                    guard let image else {
-                        self.stillUnavailable("decode-failed")
-                        return
-                    }
-                    guard let renderer = self.lidRendererInstance(),
-                          let source = self.lidEnvironment.makeStillSource(image, renderer.device) else {
-                        self.stillUnavailable("no-texture")
-                        return
-                    }
-                    let window = WallpaperWindow(lidHostOn: screen)
-                    window.orderFront(nil)
-                    self.startSession(window: window, key: key, screen: screen, source: source, ownsWindow: true,
-                                      motion: motion)
+                    self.startStillSession(source: source, screen: screen, key: key)
                 }
             }
         }
     }
 
+    private func startStillSession(source: WallpaperLidSource, screen: NSScreen, key: String) {
+        guard let motion = lidMotion else { return }
+        let window = WallpaperWindow(lidHostOn: screen)
+        window.orderFront(nil)
+        startSession(window: window, key: key, screen: screen, source: source, ownsWindow: true, motion: motion)
+    }
+
     private func cancelStillLoad() {
         stillGeneration += 1   // a load still in flight is now stale
         stillLoading = nil
+        stillTicket?.cancel()
+        stillTicket = nil
     }
 
     /// The built-in screen, as the environment reports it.
@@ -715,7 +863,11 @@ public final class WallpaperController {
             }
         }
         bag.observe(nc, NSApplication.didChangeScreenParametersNotification) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated {
+                self?.refresh()
+                // A new size or built-in screen: the kept still may no longer match.
+                self?.prepareLidStill()
+            }
         }
         bag.observe(nc, .NSProcessInfoPowerStateDidChange) { [weak self] _ in
             MainActor.assumeIsolated { self?.evaluatePlayback() }
@@ -864,4 +1016,12 @@ private final class ObserverBag {
     }
 
     deinit { removeAll() }
+}
+
+/// Marks a system-wallpaper load stale from the main thread, read on the loading queue. Any thread.
+private final class StillLoadTicket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    func cancel() { lock.lock(); cancelled = true; lock.unlock() }
 }

@@ -57,6 +57,13 @@ final class WallpaperControllerLidTests: XCTestCase {
         controller.setLid(nil)
         spin(until: { !controller.lidStatus.running })
         XCTAssertFalse(controller.lidStatus.running)
+        // The same wallpaper next time: the kept still, no second decode or upload.
+        controller.setLid(Self.state)
+        XCTAssertTrue(controller.lidStatus.running, "started at once from the kept still")
+        XCTAssertEqual(calls.still, 1)
+        XCTAssertEqual(calls.urlAsked, 2, "the wallpaper is still looked up (it may have changed)")
+        controller.setLid(nil)
+        spin(until: { !controller.lidStatus.running })
     }
 
     func testEndingWhileTheStillLoadsMakesNothing() throws {

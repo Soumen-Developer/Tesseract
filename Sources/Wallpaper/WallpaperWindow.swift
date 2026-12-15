@@ -113,6 +113,8 @@ public final class WallpaperWindow: NSWindow {
 
     /// The window shows a static picture.
     public var isPicture: Bool { motionLayer != nil }
+    /// A picture with gentle motion: what shows (`visiblePictureRect`) changes over time.
+    public var hasPictureMotion: Bool { motionLayer != nil && pictureMotion != .off }
 
     // MARK: Picture
 

@@ -292,6 +292,9 @@ final class PictureWallpaperTests: XCTestCase {
             LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.3 }, blur: true, active: true)
         }))
         XCTAssertTrue(window.isMotionPaused, "held still for the session")
+        // The crop's still is built off the main thread, then the session starts.
+        spin(until: { controller.lidStatus.running })
+        XCTAssertTrue(controller.lidStatus.running)
         let source = try XCTUnwrap(calls.stillImages.first)
         let rect = try XCTUnwrap(window.visiblePictureRect())
         let picture = try XCTUnwrap(window.pictureImage)
@@ -328,12 +331,61 @@ final class PictureWallpaperTests: XCTestCase {
         }))
         XCTAssertEqual(calls.urlAsked, 0, "the system wallpaper isn't looked up")
         XCTAssertEqual(calls.video, 0)
+        XCTAssertFalse(controller.lidStatus.running, "the still is built off the main thread first")
+        spin(until: { controller.lidStatus.running })
         XCTAssertEqual(calls.stillImages.count, 1, "the shown picture is the source")
         XCTAssertTrue(calls.stillImages.first === window.pictureImage, "with its options already applied")
         XCTAssertTrue(controller.lidStatus.running)
         XCTAssertTrue(window.lidSurfaceView != nil, "drawn in the picture's own window")
         controller.setLid(nil)
         spin(until: { !controller.lidStatus.running })
+        // The next session starts at once from the kept still: nothing is built on main again.
+        controller.setLid(WallpaperLidState(motion: {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.3 }, blur: true, active: true)
+        }))
+        XCTAssertTrue(controller.lidStatus.running, "started in the same turn")
+        XCTAssertEqual(calls.stillImages.count, 1, "the kept still is reused")
+        controller.setLid(nil)
+        spin(until: { !controller.lidStatus.running })
+    }
+
+    /// With lid effects on in Wallpaper only, the picture's still is built ahead (off main), so
+    /// even the first session starts at once; a new picture replaces it, and turning lid effects
+    /// off drops it.
+    func testPictureStillIsPreparedAheadAndFollowsThePicture() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("no Metal device") }
+        let (controller, id, calls) = try makeController(motion: .off)
+        controller.warmUpLid(prepareStill: true)
+        controller.apply(Self.settings(id: id, motion: .off))
+        let window = try waitForPicture(controller)
+        spin(until: { controller.cachedLidStillOrigin != nil })
+        guard case .picture(let identity, _)? = controller.cachedLidStillOrigin else {
+            return XCTFail("the shown picture's still is kept")
+        }
+        XCTAssertEqual(identity, ObjectIdentifier(try XCTUnwrap(window.pictureImage)))
+        XCTAssertEqual(calls.stillImages.count, 1)
+        controller.setLid(WallpaperLidState(motion: {
+            LidMotionSnapshot(effect: .duo, progressAt: { _ in 0.3 }, blur: true, active: true)
+        }))
+        XCTAssertTrue(controller.lidStatus.running, "the first session starts at once")
+        controller.setLid(nil)
+        spin(until: { !controller.lidStatus.running })
+
+        // New options bake a new picture: its still replaces the kept one.
+        var settings = Self.settings(id: id, motion: .off)
+        var options = PictureOptions()
+        options.dim = 0.5
+        settings.pictureOptions[id] = options
+        controller.apply(settings)
+        spin(until: { calls.stillImages.count == 2 && controller.cachedLidStillOrigin != nil })
+        let shown = try XCTUnwrap(controller.placedWindows.first { $0.isPicture }?.pictureImage)
+        guard case .picture(let newIdentity, _)? = controller.cachedLidStillOrigin else {
+            return XCTFail("the new picture's still is kept")
+        }
+        XCTAssertEqual(newIdentity, ObjectIdentifier(shown))
+
+        controller.releaseLidStill()
+        XCTAssertNil(controller.cachedLidStillOrigin, "lid effects off drop it")
     }
 
     // MARK: - Helpers

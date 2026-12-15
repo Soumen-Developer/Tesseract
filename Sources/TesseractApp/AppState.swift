@@ -344,8 +344,14 @@ final class AppState: ObservableObject {
         }
         lid.apply(settings.lid, screenCaptureAllowed: screenCaptureAllowed)
         // The wallpaper effect's shaders compile in the background ahead of the first session
-        // (a fallback from Whole desktop draws on the wallpaper too).
-        if settings.lid.enabled { wallpaper.warmUpLid() }
+        // (a fallback from Whole desktop draws on the wallpaper too). In Wallpaper only, the
+        // built-in screen's still (a picture, or the system wallpaper) is built off main too, so
+        // a session never waits for it; lid effects off drop it.
+        if settings.lid.enabled {
+            wallpaper.warmUpLid(prepareStill: settings.lid.mode == .wallpaperOnly)
+        } else {
+            wallpaper.releaseLidStill()
+        }
     }
 
     /// Re-checks Screen Recording (the app became active, maybe back from System Settings) and
@@ -418,7 +424,7 @@ final class AppState: ObservableObject {
             Self.lidLog.log("lid-demo desktop: Screen Recording not granted, falling back to wallpaper-only effect=\(effect.name, privacy: .public)")
             lidCaptureFailed(LidController.screenRecordingMessage)
         }
-        wallpaper.warmUpLid()
+        wallpaper.warmUpLid(prepareStill: settings.lid.enabled && settings.lid.mode == .wallpaperOnly)
         lid.runDemo(duration: duration, mode: .wallpaperOnly, effect: effect)
         return .wallpaperOnly
     }
