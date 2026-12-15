@@ -55,7 +55,11 @@ struct WallpaperLidEnvironment {
             loadImage: { StillFrameSource.downsampledImage(at: $0, maxPixelSize: $1) },
             makeVideoSource: { VideoFrameSource(player: $0, gravity: $1) },
             makeStillSource: { StillFrameSource(image: $0, device: $1) },
-            makeSurface: { LidSurface(renderer: $0) })
+            makeSurface: { renderer in
+                let surface = LidSurface(renderer: renderer)
+                surface.perfLabel = "wallpaper"
+                return surface
+            })
     }
 }
 

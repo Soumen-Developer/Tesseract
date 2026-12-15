@@ -14,8 +14,8 @@ import Wallpaper
 ///   Open at login item (`SMAppService.mainApp`), quits (used by uninstall).
 /// - `--start-paused`: starts paused for this session only, without saving it (used for resource checks).
 /// - `--render-screenshots <dir>`: draws the settings pages and the first onboarding step into
-///   `<dir>/<page>.png` with demo data (plus `lid-effects.png`, the whole effect grid, and
-///   `lid-finetune.png`), then quits. Never plays or touches the system wallpaper.
+///   `<dir>/<page>.png` with demo data (plus `lid-effects.png`, the whole effect grid,
+///   `lid-finetune.png` and `picture-options.png`, the Picture Options sheet), then quits. Never plays or touches the system wallpaper.
 /// - `--render-lid-frames <effect> <dir> [image] [p,p,…]`: renders a built-in test picture (or
 ///   `image`) through the lid effect (`duo`, `fade`, `iris`, `tilt`, … by stored name) offscreen at
 ///   p = 0, 0.25, 0.5, 0.75 and 0.9 (or the comma-separated progress values given) into
@@ -41,6 +41,13 @@ import Wallpaper
 ///   same points, and
 ///   `lid-demo desktop after-end …` 2 s after the effect ends. Without the permission it logs the
 ///   fallback and the capture-failure message, then plays the wallpaper-only demo.
+/// - `--lid-demo-duration <s>` (with `--lid-demo`): the demo sweep's length in seconds, 1...20
+///   (clamped; default 3). 10 s sweeps at 25°/s, a typical hand speed.
+/// - `--lid-perf`: every lid session (a demo's or the real lid's, either mode) logs one line per
+///   second, `perf mode=… effect=… drawn=… ticks=… frames=… p50ms=… p95ms=… stalls=… velCV=…
+///   gpuMs=p50/p95 mainBlockedPct=… mainMaxMs=…`, and a `perf session …` line over the whole
+///   session when it ends (unified log, category `perf`, public; see `LidPerf`). Off by default;
+///   off, nothing of it runs (no heartbeat, no GPU timing). `scripts/lid-perf.sh` records a run.
 ///
 /// A launch the user started (Finder, Spotlight, `open`) opens Settings, or the guide if it isn't
 /// finished, because the menu-bar icon can be hidden behind the notch. A login launch stays in the
@@ -111,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .removeDuplicates()
             .sink { [weak self] paused in self?.statusItem?.button?.appearsDisabled = paused }
             .store(in: &subscriptions)
+        if arguments.contains("--lid-perf") { LidPerf.isEnabled = true }
         state.start(startPaused: arguments.contains("--start-paused"))
         if let index = arguments.firstIndex(of: "--lid-demo") {
             let name = index + 1 < arguments.count ? arguments[index + 1] : ""
@@ -121,7 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let known = LidEffect.allCases.map(\.name).joined(separator: ", ")
                 Self.lidLog.warning("lid-demo: unknown effect '\(name, privacy: .public)', playing duo; one of: \(known, privacy: .public)")
             }
-            runLidDemo(effect: effect ?? .duo, desktop: desktop)
+            runLidDemo(effect: effect ?? .duo, desktop: desktop, duration: Self.lidDemoDuration(arguments))
         }
 
         if !state.settings.onboardingDone {
@@ -256,11 +264,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private static let lidLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "lid")
 
+    /// `--lid-demo-duration <s>`: the demo's length, clamped to 1...20 s (3 s without it, or when
+    /// the value isn't a number).
+    static func lidDemoDuration(_ arguments: [String]) -> TimeInterval {
+        guard let index = arguments.firstIndex(of: "--lid-demo-duration"), index + 1 < arguments.count,
+              let seconds = Double(arguments[index + 1]), seconds.isFinite else { return 3 }
+        return min(max(seconds, 1), 20)
+    }
+
     /// Plays the lid demo and logs its state at the 0.5 crossing, at the peak (the first sample at
     /// 0.999 or more, else the highest one), when the effect ends and 2 s after. The controller
     /// reports only transitions, so a demo-only 10 Hz sampler reads the progress in between; it
-    /// runs from the demo's start until its end (10 s at most).
-    private func runLidDemo(effect: LidEffect, desktop wantsDesktop: Bool) {
+    /// runs from the demo's start until its end (the demo's length + 7 s at most).
+    private func runLidDemo(effect: LidEffect, desktop wantsDesktop: Bool, duration: TimeInterval) {
         guard let state else { return }
         var loggedHalf = false
         var loggedPeak = false
@@ -312,7 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lidDemoSampler?.cancel()
             lidDemoSampler = nil
         }
-        let mode = state.runLidDemo(effect: effect, desktop: wantsDesktop) { [weak self] output in
+        let mode = state.runLidDemo(effect: effect, desktop: wantsDesktop, duration: duration) { [weak self] output in
             desktop = output.mode == .fullDesktop
             guard !output.active, loggedHalf || peak != nil, !ended else { return }
             sample()
@@ -333,7 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sampler.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 sample()
-                if CACurrentMediaTime() - started > 10 {
+                if CACurrentMediaTime() - started > duration + 7 {
                     self?.lidDemoSampler?.cancel()
                     self?.lidDemoSampler = nil
                 }

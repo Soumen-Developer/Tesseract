@@ -63,7 +63,11 @@ struct DesktopFoldEnvironment {
     /// A capture for one stream (it is also the session's frame source).
     var makeCapture: () -> DesktopCapturing
     /// A surface for one session (a fresh layer, so no earlier session's last frame can show).
-    var makeSurface: (LidRenderer) -> LidSurface = { LidSurface(renderer: $0) }
+    var makeSurface: (LidRenderer) -> LidSurface = { renderer in
+        let surface = LidSurface(renderer: renderer)
+        surface.perfLabel = "desktop"
+        return surface
+    }
 
     static var live: DesktopFoldEnvironment {
         DesktopFoldEnvironment(

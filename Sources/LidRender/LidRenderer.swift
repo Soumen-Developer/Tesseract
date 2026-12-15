@@ -467,8 +467,8 @@ public final class LidRenderer: @unchecked Sendable {
         guard let pipeline = pipelineState(for: effect, pixelFormat: target.pixelFormat) else { return false }
         if sourceChanged { scratch.markStale() }
         var pyramid = source
-        let levels = Self.pyramidLevelsNeeded(effect, uniforms: uniforms, sourceWidth: source.width,
-                                              sourceHeight: source.height)
+        let levels = max(Self.pyramidLevelsNeeded(effect, uniforms: uniforms, sourceWidth: source.width,
+                                                  sourceHeight: source.height), scratch.minimumLevels)
         if levels > 0 {
             lock.lock()
             let kernel = downsample
@@ -596,6 +596,9 @@ public final class LidRenderScratch {
     private var stale = true
     /// Levels built from the current source (0 when stale).
     private(set) var builtLevels = 0
+    /// Tests: build at least this many levels whatever the frame needs (the tie test between
+    /// `LidRenderer.pyramidLevelsNeeded` and the shaders renders with every level as reference).
+    var minimumLevels = 0
     /// Levels encoded so far (tests and diagnostics).
     public private(set) var levelsEncoded = 0
     /// Level-0 builds (a copy or downscale of the source) so far, out of `levelsEncoded`.

@@ -122,6 +122,8 @@ public final class LidSurface: @unchecked Sendable {
     public let renderer: LidRenderer
     /// Main thread, once per session.
     public var onFirstFramePresented: (() -> Void)?
+    /// The `mode=` of this surface's `--lid-perf` lines (`desktop`, `wallpaper`). Main thread.
+    public var perfLabel = "surface"
 
     private let makeClock: (CAMetalLayer) -> LidDisplayClock
     private let lock = NSLock()
@@ -172,10 +174,13 @@ public final class LidSurface: @unchecked Sendable {
         var pyramidBuiltAt: CFTimeInterval = -.infinity
         /// The display lead, smoothed (nil before the first tick).
         var lead: CFTimeInterval?
+        /// `--lid-perf` only (nil otherwise: no per-frame bookkeeping at all).
+        let perf: LidPerfRecorder?
 
         init(id: Int, clock: LidDisplayClock, cache: CVMetalTextureCache, display: CGDirectDisplayID,
-             source: LidFrameSource, motion: @escaping @Sendable () -> LidMotionSnapshot) {
+             source: LidFrameSource, motion: @escaping @Sendable () -> LidMotionSnapshot, perf: LidPerfRecorder?) {
             self.id = id
+            self.perf = perf
             self.clock = clock
             self.cache = cache
             self.display = display
@@ -261,10 +266,11 @@ public final class LidSurface: @unchecked Sendable {
         }
         renderer.warmUp()
         let clock = makeClock(layer)
+        let perf = LidPerf.isEnabled ? LidPerfRecorder(mode: perfLabel) : nil
         lock.lock()
         sessionCounter += 1
         let session = Session(id: sessionCounter, clock: clock, cache: cache, display: display,
-                              source: source, motion: motion)
+                              source: source, motion: motion, perf: perf)
         self.session = session
         // `framesInFlight` is not reset: earlier frames of this layer may still be on their way,
         // unless nothing has moved for a while (a presented handler was lost).
@@ -370,6 +376,7 @@ public final class LidSurface: @unchecked Sendable {
                 if tilt != nil { tilt = 0 }
             }
         }
+        session.perf?.tick(at: t, effect: snapshot.effect.name)
         lock.lock()
         statistics.ticks += 1
         statistics.lastActive = snapshot.active
@@ -467,8 +474,15 @@ public final class LidSurface: @unchecked Sendable {
         if stillEnding { session.finishing = true }
         lock.unlock()
         let id = session.id
+        let perf = session.perf
+        let drawnProgress = p
         drawable.addPresentedHandler { [weak self] presented in
+            perf?.presented(at: presented.presentedTime, progress: drawnProgress)
             self?.presented(sessionID: id, at: presented.presentedTime, endToken: stillEnding ? token : nil)
+        }
+        if let perf {
+            perf.drawn()
+            commandBuffer.addCompletedHandler { buffer in perf.gpu(buffer.gpuEndTime - buffer.gpuStartTime) }
         }
         // The source's texture (and its CVMetalTexture) must outlive the GPU work that reads it.
         let holder = KeepAlive(frame.keepAlive)
@@ -555,6 +569,7 @@ public final class LidSurface: @unchecked Sendable {
         session.completions = []
         lock.unlock()
         session.clock.stop()
+        session.perf?.finish()
         session.scratch.release()
         session.fitter.release()
         CVMetalTextureCacheFlush(session.cache, 0)

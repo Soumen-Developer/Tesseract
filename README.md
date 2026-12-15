@@ -49,7 +49,7 @@ whole-desktop lid effect, and is free and open source under the GPL.
   <tr>
     <td width="33%" valign="top">
       <h3>▶ Live wallpapers</h3>
-      <sub><b>AVAILABLE NOW · v0.1</b></sub>
+      <sub><b>AVAILABLE NOW · pictures since v0.2</b></sub>
       <p>Any video or picture becomes your desktop: the same one on every screen or a different one per screen.
       It pauses by itself when windows cover it, so the battery barely notices.</p>
     </td>
@@ -57,8 +57,8 @@ whole-desktop lid effect, and is free and open source under the GPL.
       <h3>◢ Lid effects</h3>
       <sub><b>AVAILABLE NOW · v0.2</b></sub>
       <p>Your desktop reacts as you close the MacBook lid, with 20 effects, from a gentle Duo
-      fold to Matrix Rain and Shatter. Choose wallpaper-only (no permissions) or the whole
-      desktop.</p>
+      fold to Matrix Rain and Shatter, drawn smoothly once per display refresh. Choose
+      wallpaper-only (no permissions) or the whole desktop.</p>
     </td>
     <td width="33%" valign="top">
       <h3>⬭ Notch island</h3>
@@ -73,13 +73,14 @@ whole-desktop lid effect, and is free and open source under the GPL.
 
 - **Any video you like.** MOV, MP4, M4V and anything else macOS can play (HEVC, H.264, ProRes).
   Drag it into the window or use **Add Videos or Pictures**.
-- **Pictures too.** JPEG, PNG, HEIC, TIFF, WebP and more, each with its own options: fill, fit,
-  stretch, centre or tile (with black or blurred bars), dim, blur, a tint, and an optional slow
-  zoom and pan. The options are baked in once, so a still picture costs about 0 % CPU.
+- **Pictures too.** JPEG, PNG, HEIC, TIFF, WebP and more. Right-click a picture and choose
+  **Picture Options…** for fill, fit, stretch, centre or tile (with black or blurred bars), dim,
+  blur, a tint, and an optional slow zoom and pan, with a live preview. The options are baked in
+  once, so a still picture costs about 0 % CPU.
 - **Every screen covered.** Show one wallpaper everywhere, or choose one for each screen.
-- **Your way.** Fill or Fit, playback speed from 0.5× to 2×, and a slideshow that changes the
-  wallpaper every 1 to 60 minutes: all items or the ones you choose, in order or shuffled, with a
-  crossfade.
+- **Your way.** Fill or Fit, playback speed from 0.5× to 2×, and a **slideshow** that changes
+  the wallpaper every 1 to 60 minutes: all items or the ones you choose (**Choose Items…**), in
+  order or shuffled (every item once per round, never twice in a row), with a crossfade or a cut.
 - **Battery-friendly copies.** By default each new video is re-encoded once, using your Mac's
   hardware encoder, to HEVC no bigger than your largest screen, at most 30 fps, with no audio.
   Your original file is never touched, and you can switch this off.
@@ -90,6 +91,11 @@ whole-desktop lid effect, and is free and open source under the GPL.
   macOS wallpaper, so the lock screen and Mission Control match. Your original wallpaper is
   saved first and put back when you switch the live wallpaper off or uninstall.
 - **Glass settings window**, a four-step first-run guide, and **Open at login**.
+
+<p align="center">
+  <img src="docs/assets/screenshots/picture-options.jpg" width="420" alt="The Picture Options sheet: a live preview, then Placement (Fill, Fit, Stretch, Centre, Tile), Around the picture (Blurred or Black), Dim, Blur, Tint and Gentle motion, with Reset to Defaults, Cancel and Done">
+  <br><sub><b>Picture Options.</b> Placement, bars, dim, blur, tint and gentle motion, previewed live.</sub>
+</p>
 
 ## ◈ Install in one command
 
@@ -160,9 +166,8 @@ The code is all here, and every release is built from it by GitHub Actions
 
 Close your MacBook's lid slowly and the desktop reacts: it folds back, fades, closes like a
 camera or does one of 17 other things, following the lid as it moves and coming back as you
-open it again. Lid effects are
-**off until you switch them on**. The first-run guide offers them already switched on if your
-Mac has the sensor.
+open it again. Lid effects are **off until you switch them on**. The first-run guide offers
+them already switched on if your Mac has the sensor.
 
 ### Try it in four steps
 
@@ -182,7 +187,7 @@ Mac has the sensor.
 | **Wallpaper only** (default) | Only your wallpaper moves; your windows stay put. No permission needed. |
 | **Whole desktop** | Everything on the built-in screen folds away, windows too. Needs Screen Recording (see below). |
 | **Effect** | One of 20, the same in both modes, grouped as **Classic** (Duo, Ghost, Roll, Shutter, Flex, Fade, Iris, Tilt, Curtain, Blinds), **Sci-fi** (Warp, Hologram, Event Horizon, Tesseract Fold, Glass Plane, Matrix Rain) and **Playful** (Pixel Dissolve, Melt, Ripple, Shatter). Each card says what it does in one line; **Try it** plays the chosen one for 3 seconds. Default: Duo. |
-| **Fixed starting angle** | Off (default): the effect starts as soon as you begin closing the lid, from wherever it was resting. On: it starts at the **Starts at** angle instead. |
+| **Fixed starting angle** | Off (default): the effect begins as soon as you start closing the lid, from wherever it was resting. On: you pick the angle (**Starts at**) instead. |
 | **Starts at** | Shown with **Fixed starting angle** on: how far open the lid is when the effect begins, 60° to 140°, default 100°. |
 | **Clear after holding still** | Stop moving the lid for this long and the screen goes back to normal: 1 to 5 seconds, default 2. |
 | **Soft blur** | Softly blurs the picture as it folds away. |
@@ -191,6 +196,44 @@ Mac has the sensor.
   <img src="docs/assets/screenshots/lid-effects.jpg" width="560" alt="The Lid Effects page's effect picker: 20 effects in Classic, Sci-fi and Playful groups, each card with a symbol and a one-line summary, and Try it for the selected one">
   <br><sub><b>The effect picker.</b> Pick a card, then <b>Try it</b>.</sub>
 </p>
+
+### The 20 effects
+
+| Group | Effect | What it does |
+|---|---|---|
+| Classic | **Duo** (default) | Your desktop shrinks into the hinge as the lid closes: a faithful port of Mac Duo's Duo. The Dock stays put while upper content drifts up and out, blurring toward the top inside a dark feathered border. |
+| Classic | **Ghost** | Your desktop tilts away behind the lid and softly blurs (ported from Mac Duo). |
+| Classic | **Roll** | Your desktop rolls up like a poster, down to the hinge (ported from Mac Duo). |
+| Classic | **Shutter** | Panels slide down and stack up like a roller shutter (ported from Mac Duo). |
+| Classic | **Flex** | Your screen bends and squashes down onto the hinge (ported from Mac Duo). |
+| Classic | **Fade** | Your desktop gently fades to black. |
+| Classic | **Iris** | A circle closes in on your desktop, like a camera lens. |
+| Classic | **Tilt** | Your desktop tips backwards and dims as the lid closes. |
+| Classic | **Curtain** | Your desktop draws to the middle like a pair of curtains. |
+| Classic | **Blinds** | Slats close one by one, like window blinds. |
+| Sci-fi | **Warp** | Your desktop streaks away like a jump to light speed. |
+| Sci-fi | **Hologram** | Your desktop flickers into a cyan hologram and fades out. |
+| Sci-fi | **Event Horizon** | Your desktop swirls into a black hole. |
+| Sci-fi | **Tesseract Fold** | Your desktop shrinks and turns inside a glowing tesseract. |
+| Sci-fi | **Glass Plane** | A frosted glass pane covers your desktop and darkens it. |
+| Sci-fi | **Matrix Rain** | Green code rains down the screen and covers your desktop. |
+| Playful | **Pixel Dissolve** | Your desktop breaks into big pixels that fall away. |
+| Playful | **Melt** | Your desktop drips down the screen like melting wax. |
+| Playful | **Ripple** | Waves ripple out from the hinge and wash your desktop away. |
+| Playful | **Shatter** | Your desktop cracks like glass and the pieces fall away. |
+
+Every effect works in both modes and starts from exactly what is on screen: at rest it is
+invisible, and it fades in over the first few degrees, so nothing pops.
+
+### Smooth by design
+
+The lid sensor reports whole degrees, a few times per hand movement, which used to make the
+effect move in visible steps. Since v0.2 the effect is drawn **once per display refresh, off the
+main thread**, by one shared Metal renderer synced to the display (`CAMetalDisplayLink` on macOS
+14 and later, `CVDisplayLink` on 13). The lid angle is de-quantized (the whole-degree steps become
+a continuous estimate) and evaluated at each frame's own time, so the motion stays even, and the
+blur comes from a mip pyramid, so it grows continuously too. Nothing of this runs at rest: the
+display link exists only while an effect is on screen.
 
 You can also switch lid effects on and off from the menu-bar cube (**Lid Effects**, checked
 while they're on).
@@ -232,18 +275,20 @@ Lid effects need the continuous lid-angle sensor found in newer Apple-silicon Ma
 - **No sensor:** Intel Macs, the M1 MacBook Air, and the 13-inch M1 and M2 MacBook Pro. On
   these, the Lid Effects page explains this instead of showing the controls, the menu item is
   hidden, and nothing runs.
-- **No lid:** desktop Macs (like a Mac mini) have no built-in screen, so there is nothing to
-  check and lid effects can't be used. The menu item is hidden and nothing runs.
+- **No lid:** a Mac mini, Mac Studio or Mac Pro has no built-in screen, so there is nothing to
+  check and lid effects can't be used; the Lid Effects page says it can't check for the sensor.
+  An iMac has a built-in screen but no lid sensor, so its page says **Not available on this
+  Mac**. Either way the menu item is hidden and nothing runs.
 
-Tesseract checks for the sensor with the built-in screen. When there isn't one (a desktop Mac,
-or a MacBook started with its lid closed on an external display), the Lid Effects page says it
-can't check yet: if this Mac has a lid, open it and the page updates. Macs without a lid (like
-a Mac mini) can't use lid effects.
+Tesseract checks for the sensor with the built-in screen. When there isn't one (a Mac mini,
+Mac Studio or Mac Pro, or a MacBook started with its lid closed on an external display), the
+Lid Effects page says it can't check yet: if this Mac has a lid, open it and the page updates.
 
-**Honest note:** the sensor reading is tested on hardware; the effects are unit-tested and
-demo-tested. Closing a real lid with the effect on, and the whole-desktop mode with Screen
-Recording granted, haven't been checked on a real Mac yet. If something looks wrong, please open
-an issue.
+**Honest note:** the sensor reading is tested on hardware, every effect is unit-tested, and the
+smoothness was measured with the built-in demo in Whole desktop mode (see
+[Smoothness](#smoothness-measured)). Closing a real lid through every effect, and Wallpaper only
+on an uncovered desktop, still need a hands-on check. If something looks wrong, please open an
+issue.
 
 ## ◈ Permissions in plain words
 
@@ -267,12 +312,12 @@ Lightness is a hard rule here: nothing renders, decodes or polls while it can't 
 | State | CPU | Memory |
 |---|---|---|
 | Paused, lid effects off | **0.0 %** | 21 MB |
-| Paused, lid effects on, lid open and at rest | **≈ 0.3 %** (0.2–0.3 %) | 21 MB |
+| Paused, lid effects on, lid open and at rest | **≈ 0.1 %** (0.0–0.2 %) | 22 MB |
 | Playing, lid effects off | **≈ 2.7 %** (1.9–3.0 %) | 22 MB |
 | Playing, lid effects on, lid open and at rest | **≈ 2.9 %** (2.3–3.3 %) | 22 MB |
 | Covered by windows or a full-screen app | **≈ 0 %** for the wallpaper | unchanged |
 
-Lid effects cost about **0.2–0.3 % CPU** at rest (the lid open and still, or the effect
+Lid effects cost about **0.1–0.3 % CPU** at rest (the lid open and still, or the effect
 cleared): the sensor is read 4 times a second, and no picture is drawn or captured. While the
 lid moves, it's read 60 times a second and the effect is drawn. Only the polling drops back to
 4 times a second after 1.5 s without movement: if you hold the lid still part-way closed, the
@@ -286,7 +331,8 @@ on an external display, nothing reads or checks the sensor at all.
 
 <sub>Measured for v0.2 on a MacBook Air M3, macOS 27.2, with an external 1080p display attached,
 playing one 2560×1440 HEVC video, with `footprint` and `top -l 6 -s 2` (first sample ignored),
-15 s after each launch, Settings closed. Playback cost depends on the video and on what's
+15 s after each launch, Settings closed. The paused rows were measured again for the final v0.2
+build (`top -l 9 -s 2`, 8 samples): lid effects off 0.0 %, on about 0.1 %. Playback cost depends on the video and on what's
 visible; the v0.1 run measured ≈ 1.7 % (peak 3.1 %) while playing. The Settings window costs
 more while it's open; close it and the numbers drop back.</sub>
 
@@ -303,6 +349,31 @@ How it stays this light:
 - The live CPU and memory readout on the Advanced page samples once a second, and only while
   that page is open.
 
+### Smoothness (measured)
+
+Each lid effect played as the built-in 10-second demo sweep (whole-degree angles, like the real
+sensor, at 25°/s) with `--lid-perf`, on the MacBook Air M3 at 60 Hz, Whole desktop mode. Targets:
+velocity CV under 0.15 (even motion), at most 1 % of frames late, main thread blocked under 5 %,
+and 4 ms of GPU time per frame at the 95th percentile.
+
+| Effect | Velocity CV | Late frames | Main thread blocked | GPU p50 / p95 | Load average |
+|---|---|---|---|---|---|
+| Duo | 0.103 / 0.108 | 0 % / 0 % | 2.7 %* / 0.4 % | 0.8 / 2.2 ms | 8 |
+| Ghost | 0.105 / 0.114 | 0 % / 0 % | 1.5 % / 0.4 % | 0.8 / 2.2 ms | 9 |
+| Warp | 0.103 / 0.115 | 0.4 % / 0.2 % | 0.4 % / 0.3 % | 1.7 / 5.5–6.1 ms | 10–11 |
+| Matrix Rain | 0.110 / 0.102 | 0 % / 0.4 % | 0.3 % / 0.3 % | 0.9 / 2.4 ms | 9–11 |
+| Shatter | 0.108 / 0.106 | 0 % / 0 % | 0.3 % / 0.5 % | 1.5 / 5.3–5.5 ms | 7–11 |
+| Pixel Dissolve | 0.107 / 0.098 | 0 % / 0 % | 0.4 % / 0.4 % | 1.6 / 5.5–6.1 ms | 12–85 |
+
+<sub>Two runs each (first / second). Frames came exactly one refresh apart (16.67 ms at the median
+and the 95th percentile) in every run. \* Includes the app's own launch, which the demo overlaps.
+The Mac was busy with other apps throughout (load averages above, three cores pegged), so the
+GPU tails of Warp, Shatter and Pixel Dissolve include other apps' GPU work: drawn on their own,
+back to back, every effect stays at or under 3.3 ms at the 95th percentile even at the panel's
+full 2940×1912 (`LidEffectBenchmarkTests`). Wallpaper only mode draws the same frames from the
+video, but these runs had windows covering the desktop, so nothing reached the screen there; a
+run on a clear desktop is still to do. Measure your own Mac with `scripts/lid-perf.sh`.</sub>
+
 ## ◈ Settings tour
 
 <p align="center">
@@ -317,8 +388,8 @@ How it stays this light:
       <p align="center"><sub><b>General.</b> The main switch, pause/play, Open at login.</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/wallpaper.jpg" alt="Wallpaper page: the video library with four videos">
-      <p align="center"><sub><b>Wallpaper.</b> Your library, per-screen choice, Fill/Fit, speed, rotation, lock screen.</sub></p>
+      <img src="docs/assets/screenshots/wallpaper.jpg" alt="Wallpaper page: the library with four videos and one picture, and an All, Videos and Pictures filter">
+      <p align="center"><sub><b>Wallpaper.</b> Videos and pictures, per-screen choice, Fill/Fit, speed, slideshow, lock screen.</sub></p>
     </td>
   </tr>
   <tr>
@@ -362,13 +433,19 @@ Handy launch arguments for scripting and testing:
 | `--background` | Start without opening any window (used by the installer for updates). |
 | `--start-paused` | Start paused for this session only. The saved setting is left alone. |
 | `--restore-wallpaper-and-quit` | Put the original macOS wallpapers back, turn off Open at login, then quit (used by uninstall). |
-| `--render-screenshots <dir>` | Draw every settings page and the guide into `<dir>/*.png` with demo data, then quit. Never touches your library or wallpaper. |
+| `--render-screenshots <dir>` | Draw every settings page, the Picture Options sheet and the guide into `<dir>/*.png` with demo data, then quit. Never touches your library or wallpaper. |
 | `--render-lid-frames <effect> <dir> [image] [p,p,…]` | Draw a test picture (or `image`) through a lid effect (`duo`, `fade`, `iris`, `tilt`, …) at progress 0, 0.25, 0.5, 0.75 and 0.9 (or the comma-separated progress values given) into `<dir>/<effect>-<p>.png`, then quit. Frames are rendered as a lid closing from 130°. For checking an effect by eye; never touches your library or wallpaper. |
 | `--lid-diagnostics` | Print the lid angle, how often the sensor is read, and the effect's progress for 10 seconds, then quit. Prints `lid sensor: not available` on Macs without the sensor. |
-| `--lid-demo [effect]` | Start normally, then play a 3-second lid effect (`duo`, `fade`, `iris`, `tilt`, …; default `duo`) on the wallpaper without moving the lid. Saved settings are left alone. |
-| `--lid-demo-mode desktop` | With `--lid-demo <effect>` (`duo`, `fade`, `iris`, `tilt`, …): play the demo on the whole desktop instead (needs Screen Recording already allowed; otherwise it falls back to the wallpaper). |
+| `--lid-demo [effect]` | Start normally, then play a 3-second lid effect (any effect by its stored name: `duo`, `ghost`, `warp`, `matrixRain`, `shatter`, …; default `duo`) on the wallpaper without moving the lid. Saved settings are left alone. |
+| `--lid-demo-mode desktop` | With `--lid-demo <effect>`: play the demo on the whole desktop instead (needs Screen Recording already allowed; otherwise it falls back to the wallpaper). |
+| `--lid-demo-duration <s>` | With `--lid-demo`: how long the demo sweep lasts, 1 to 20 seconds (default 3). |
+| `--lid-perf` | Log smoothness numbers for every lid effect session (demo or real lid): one `perf …` line per second and a `perf session …` summary at the end (frames, frame-interval p50/p95, stalls, velocity CV, GPU time, main-thread blocking). Off by default, and costs nothing when off. |
 
-The demo writes what it did to the macOS log. Read it with
+To measure smoothness yourself, run `scripts/lid-perf.sh` from a clone and move the lid when it
+says so (or `scripts/lid-perf.sh --demo ghost [--desktop]` for the built-in sweep). It relaunches
+the installed app with `--lid-perf`, prints the lines and relaunches it normally.
+
+The demo (and `--lid-perf`) write what they did to the macOS log. Read it with
 `log show --last 2m --style compact --predicate 'subsystem == "io.github.soumen-developer.tesseract"'`.
 
 For example: `open -a Tesseract --args --start-paused`. `open` only passes the arguments when
@@ -425,7 +502,7 @@ the settings back, run `defaults import io.github.soumen-developer.tesseract <th
 | Version | Codename | What lands |
 |---|---|---|
 | **v0.1** ✓ | Live wallpapers | **Done.** Video wallpapers, per-screen choice, smart pausing, matching lock screen, one-command install. |
-| **v0.2** ✓ | Lid effects | **Done, this release.** The desktop reacts as the lid closes. Wallpaper-only mode (no permissions) with Duo, Fade, Tilt and Iris, and whole-desktop mode with Duo, Fade and Iris. |
+| **v0.2** ✓ | Lid effects | **Done, this release.** The desktop reacts as the lid closes, with 20 effects in both wallpaper-only (no permissions) and whole-desktop mode, drawn smoothly once per display refresh. Also picture wallpapers with picture options and a slideshow. |
 | v0.3 | Notch island | **Next.** Now Playing, volume and brightness HUD, battery and connection alerts, timer, calendar peek, file shelf with AirDrop, and a floating pill on screens without a notch. |
 
 Lid effects need a MacBook with the lid-angle sensor; see
@@ -435,10 +512,12 @@ what has shipped.
 ## ◈ Credits
 
 Tesseract stands on the shoulders of some great open-source work: Mac Duo, Sam Henri Gold's
-LidAngleSensor, Atoll, DynamicNotch and mediaremote-adapter. Each is credited, with its licence
-and what it's used for, in **[ATTRIBUTION.md](ATTRIBUTION.md)**. The lid effects follow Mac Duo's
-approach and LidAngleSensor's documentation of the sensor, but are written fresh: Tesseract
-contains no code copied from any of these projects.
+LidAngleSensor, gl-transitions, Atoll, DynamicNotch and mediaremote-adapter. Each is credited,
+with its licence and what it's used for, in **[ATTRIBUTION.md](ATTRIBUTION.md)**. Duo, Ghost,
+Roll, Shutter and Flex, the blur pyramid and the resting-angle start are ported from Mac Duo
+(MIT, its notice kept in the ported files). The other effects are written for Tesseract; some
+of their looks were inspired by gl-transitions (ideas only, no code). The sensor reader follows
+LidAngleSensor's documentation of the sensor, with no code copied.
 
 ## ◈ Licence
 

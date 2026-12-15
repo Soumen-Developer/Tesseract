@@ -393,7 +393,8 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// `--lid-demo`: plays the controller's 3 s demo sweep with `effect` in wallpaper-only mode,
+    /// `--lid-demo`: plays the controller's demo sweep (`duration`, 3 s by default, clamped to
+    /// 1...20 s by the controller) with `effect` in wallpaper-only mode,
     /// without changing the stored settings. With `desktop` (`--lid-demo-mode desktop`) it plays
     /// in full-desktop mode instead, but only if Screen Recording is already granted
     /// (`CGPreflightScreenCaptureAccess`, never a request); otherwise it logs the fallback, reports
@@ -401,7 +402,8 @@ final class AppState: ObservableObject {
     /// (the controller's transitions) after it has been applied; the overrides and the observer
     /// are dropped once the effect has ended. Returns the mode the demo plays in.
     @discardableResult
-    func runLidDemo(effect: LidEffect, desktop: Bool = false, observer: @escaping (LidOutput) -> Void) -> LidMode {
+    func runLidDemo(effect: LidEffect, desktop: Bool = false, duration: TimeInterval = 3,
+                    observer: @escaping (LidOutput) -> Void) -> LidMode {
         guard started else { return .wallpaperOnly }
         lidDemoEffect = effect
         lidDemoObserver = observer
@@ -410,14 +412,14 @@ final class AppState: ObservableObject {
         if desktop {
             if CGPreflightScreenCaptureAccess() {
                 lidDemoDesktop = true
-                lid.runDemo(duration: 3, mode: .fullDesktop, effect: effect)
+                lid.runDemo(duration: duration, mode: .fullDesktop, effect: effect)
                 return .fullDesktop
             }
             Self.lidLog.log("lid-demo desktop: Screen Recording not granted, falling back to wallpaper-only effect=\(effect.name, privacy: .public)")
             lidCaptureFailed(LidController.screenRecordingMessage)
         }
         wallpaper.warmUpLid()
-        lid.runDemo(duration: 3, mode: .wallpaperOnly, effect: effect)
+        lid.runDemo(duration: duration, mode: .wallpaperOnly, effect: effect)
         return .wallpaperOnly
     }
 

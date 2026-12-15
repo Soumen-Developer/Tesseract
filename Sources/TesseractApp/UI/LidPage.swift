@@ -295,7 +295,7 @@ struct LidPage: View {
             SettingRow(symbol: "pin.fill", tint: Color(red: 0.30, green: 0.50, blue: 0.95), title: "Fixed starting angle",
                        detail: lid.useFixedStart
                            ? "The effect begins when the lid passes the angle below."
-                           : "Off: the effect begins as soon as you start closing the lid, wherever it was.") {
+                           : "The effect begins as soon as you start closing the lid. Turn on to pick the angle instead.") {
                 Toggle("Fixed starting angle", isOn: Binding(get: { lid.useFixedStart },
                                                              set: { state.settings.lid.useFixedStart = $0 }))
                     .labelsHidden()

@@ -566,6 +566,9 @@ final class LidRendererTests: XCTestCase {
     /// add the turn on top).
     func testShatterShardsAreLocal() {
         XCTAssertLessThanOrEqual(LidShatter.bufferLength, 4096, "small enough for setFragmentBytes")
+        XCTAssertEqual(LidShatter.bufferLength, 4032, "36 shards + 216 crack words, as LidShards")
+        XCTAssertTrue(LidShaders.source.contains("sizeof(LidShards) == \(LidShatter.bufferLength)"),
+                      "the shader's static_assert reads the Swift size")
         let resolution = SIMD2<Float>(2940, 1912)
         let seeds = (0..<LidShatter.shardCount).map { LidShatter.seed($0, resolution: resolution) }
         let cell = SIMD2<Float>(2940, 1912) / SIMD2(9, 4)
@@ -643,6 +646,51 @@ final class LidRendererTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// `pyramidLevelsNeeded` mirrors each shader's blur math; if it ever says fewer levels than a
+    /// shader reads, that shader's blur is cut short (sampling clamps to the last level built).
+    /// So every effect that reads the pyramid, drawn with the levels it asks for, must match the
+    /// same frame drawn with every level, at a few progress values, blur and defocus on, from a
+    /// fine checkerboard (where any missing level shows) at a quarter of the source's size (so the
+    /// minification bounds count too). Below `minimumPyramidSigma` no level is built by design and
+    /// the shader's LOD of at most 0.1 reads the sharp source instead: a little more slack there.
+    func testPyramidLevelsNeededCoversWhatEachShaderReads() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let width = 1470, height = 956
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width where (x / 3 + y / 3) % 2 == 0 {
+                let i = (y * width + x) * 4
+                bytes[i] = 255; bytes[i + 1] = 230; bytes[i + 2] = 200; bytes[i + 3] = 255
+            }
+            for x in 0..<width where (x / 3 + y / 3) % 2 == 1 { bytes[(y * width + x) * 4 + 3] = 255 }
+        }
+        let source = try makeTexture(device, .bgra8Unorm, width, height, bytes: bytes, bytesPerPixel: 4)
+        let effects = LidEffect.allCases.filter { LidRenderer.usesPyramid($0, blur: LidRenderer.blurSoftness) }
+        XCTAssertGreaterThanOrEqual(effects.count, 10)
+        var worst: (effect: LidEffect, p: Double, diff: Int)?
+        for effect in effects {
+            for p in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                func render(all: Bool) throws -> (bytes: [UInt8], levels: Int) {
+                    let scratch = LidRenderScratch()
+                    if all { scratch.minimumLevels = LidRenderer.pyramidLevels }
+                    let out = try renderer.renderOffscreen(source: source, effect: effect, progress: p, blur: true,
+                                                           defocus: min(1, p * 1.2), width: 368, height: 239,
+                                                           scratch: scratch)
+                    return (readBytes(out, bytesPerPixel: 4), scratch.builtLevels)
+                }
+                let asked = try render(all: false), reference = try render(all: true)
+                var diff = 0
+                for i in asked.bytes.indices { diff = max(diff, abs(Int(asked.bytes[i]) - Int(reference.bytes[i]))) }
+                if diff > (worst?.diff ?? 0) { worst = (effect, p, diff) }
+                XCTAssertLessThanOrEqual(diff, asked.levels == 0 ? 8 : 3,
+                                         "\(effect.name) at p = \(p): fewer levels (\(asked.levels)) than the shader reads")
+            }
+        }
+        if let worst { print("pyramid tie: worst \(worst.effect.name) p=\(worst.p) diff=\(worst.diff)/255") }
+    }
 
     private func makeTexture(_ device: MTLDevice, _ format: MTLPixelFormat, _ width: Int, _ height: Int,
                              bytes: [UInt8], bytesPerPixel: Int) throws -> MTLTexture {

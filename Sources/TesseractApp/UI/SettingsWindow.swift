@@ -485,6 +485,19 @@ enum ScreenshotRenderer {
             }
             settings.close()
 
+            // The Picture Options sheet, for the demo picture, with a few options set.
+            if let picture = items.first(where: \.isPicture) {
+                var options = PictureOptions()
+                options.placement = .fit
+                options.dim = 0.15
+                options.tint = RGBColor(red: 0.55, green: 0.35, blue: 0.95)
+                options.motion = .subtle
+                state.settings.pictureOptions[picture.id] = options
+                NSApp.activate(ignoringOtherApps: true)
+                try await capturePictureOptions(state: state, item: picture,
+                                                to: dir.appendingPathComponent("picture-options.png"))
+            }
+
             let onboarding = OnboardingWindowController(state: state, snapshotMode: true)
             for (step, name) in [(0, "onboarding"), (2, "onboarding-features")] {
                 onboarding.showOffscreen(step: step)
@@ -500,6 +513,29 @@ enum ScreenshotRenderer {
     }
 
     private struct CaptureError: Error {}
+
+    /// Hosts the Picture Options sheet in an offscreen window of its own size, waits for its
+    /// preview to bake, and captures it.
+    @MainActor
+    private static func capturePictureOptions(state: AppState, item: VideoItem, to url: URL) async throws {
+        // Snapshot mode draws the glass as a flat tint (Liquid Glass can't be cached offscreen).
+        let sheet = PictureOptionsSheet(item: item, pictureURL: state.library.fileURL(for: item))
+            .environmentObject(state)
+            .environment(\.snapshotMode, true)
+        let hosting = NSHostingView(rootView: sheet)
+        let size = hosting.fittingSize
+        let window = KeySnapshotWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
+                                       styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = hosting
+        // Key, so switches and segments draw their active (accent) colours.
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        // The preview decodes and bakes off the main thread.
+        try await Task.sleep(nanoseconds: 1_800_000_000)
+        try capture(window, to: url)
+    }
 
     /// Tall enough for the Lid Effects page's whole Effect section (its three groups of tiles).
     static let effectsWindowHeight: CGFloat = 1000
@@ -525,12 +561,19 @@ enum ScreenshotRenderer {
     }
 }
 
+/// A borderless offscreen window that can be key (a plain borderless one can't).
+private final class KeySnapshotWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
+
 /// A few made-up library entries with painted thumbnails, so screenshots show a real-looking grid.
 private enum DemoLibrary {
     struct Scene {
         let name: String
         let colors: [CGColor]
         let width: Int, height: Int, duration: Double
+        /// A picture (a painted JPEG at its full size) instead of a video.
+        var isPicture = false
     }
 
     static let scenes: [Scene] = [
@@ -542,6 +585,8 @@ private enum DemoLibrary {
               width: 3840, height: 2160, duration: 42),
         Scene(name: "Desert Dusk", colors: [rgb(0.20, 0.08, 0.20), rgb(0.95, 0.45, 0.25), rgb(1.00, 0.80, 0.45)],
               width: 1920, height: 1080, duration: 31),
+        Scene(name: "Violet Hour", colors: [rgb(0.08, 0.05, 0.20), rgb(0.55, 0.35, 0.85), rgb(1.00, 0.70, 0.55)],
+              width: 1920, height: 1280, duration: 0, isPicture: true),
     ]
 
     static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGColor {
@@ -553,11 +598,19 @@ private enum DemoLibrary {
         var items: [VideoItem] = []
         for (index, scene) in scenes.enumerated() {
             let id = UUID()
-            let item = VideoItem(id: id, name: scene.name, fileName: "\(id.uuidString).mov",
+            let item = VideoItem(id: id, name: scene.name,
+                                 fileName: scene.isPicture ? "\(id.uuidString)-picture.jpg" : "\(id.uuidString).mov",
                                  thumbnailName: "\(id.uuidString).jpg", pixelWidth: scene.width,
                                  pixelHeight: scene.height, duration: scene.duration,
-                                 addedAt: Date(timeIntervalSince1970: 1_790_000_000 + Double(index) * 3600))
-            try Data().write(to: root.appendingPathComponent(item.fileName))
+                                 addedAt: Date(timeIntervalSince1970: 1_790_000_000 + Double(index) * 3600),
+                                 kind: scene.isPicture ? .image : .video)
+            if scene.isPicture {
+                // The Picture Options sheet decodes the picture itself for its preview.
+                try paint(scene, seed: UInt64(index + 1), width: scene.width, height: scene.height)
+                    .write(to: root.appendingPathComponent(item.fileName))
+            } else {
+                try Data().write(to: root.appendingPathComponent(item.fileName))
+            }
             try paint(scene, seed: UInt64(index + 1)).write(to: root.appendingPathComponent(item.thumbnailName))
             items.append(item)
         }
@@ -566,8 +619,8 @@ private enum DemoLibrary {
     }
 
     /// A soft landscape: sky gradient, a glow and two layered hills.
-    private static func paint(_ scene: Scene, seed: UInt64) throws -> Data {
-        let w = 640, h = 360
+    private static func paint(_ scene: Scene, seed: UInt64, width w: Int = 640, height h: Int = 360) throws -> Data {
+        let unit = CGFloat(h) / 360   // the shapes below are laid out for 640×360
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw CocoaError(.fileWriteUnknown) }
@@ -577,7 +630,7 @@ private enum DemoLibrary {
         let glow = CGGradient(colorsSpace: space, colors: [scene.colors[2], scene.colors[2].copy(alpha: 0)!] as CFArray,
                               locations: [0, 1])!
         let center = CGPoint(x: CGFloat(w) * (0.3 + 0.12 * CGFloat(seed % 4)), y: CGFloat(h) * 0.55)
-        ctx.drawRadialGradient(glow, startCenter: center, startRadius: 0, endCenter: center, endRadius: 170, options: [])
+        ctx.drawRadialGradient(glow, startCenter: center, startRadius: 0, endCenter: center, endRadius: 170 * unit, options: [])
         for (layer, alpha) in [(0, 0.55), (1, 0.9)] {
             let path = CGMutablePath()
             let base = CGFloat(h) * (layer == 0 ? 0.42 : 0.26)
@@ -586,7 +639,7 @@ private enum DemoLibrary {
             let phase = CGFloat(seed) * 1.7 + CGFloat(layer) * 2.3
             for x in stride(from: 0, through: w, by: 8) {
                 let fx = CGFloat(x)
-                let y = base + 28 * sin(fx / 90 + phase) + 14 * sin(fx / 37 + phase * 2)
+                let y = base + unit * (28 * sin(fx / (90 * unit) + phase) + 14 * sin(fx / (37 * unit) + phase * 2))
                 path.addLine(to: CGPoint(x: fx, y: y))
             }
             path.addLine(to: CGPoint(x: CGFloat(w), y: 0))

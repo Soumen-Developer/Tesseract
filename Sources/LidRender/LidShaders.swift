@@ -942,7 +942,8 @@ public enum LidShaders {
         float4 shard[36];    // seed x, y (reference px, row-major 9 × 4), fall, sin of its turn
         float4 cracks[216];  // per shard, its 8 cracks as (normal x, normal y, distance): 6 words
     };
-    static_assert(sizeof(LidShards) == 4032, "LidShards must match LidShatter.bufferLength");
+    // The size comes from Swift (`LidShatter.bufferLength`), so the two can't drift apart.
+    static_assert(sizeof(LidShards) == \#(LidShatter.bufferLength), "LidShards must match LidShatter.bufferLength");
 
     // Shatter: the desktop cracks into the Voronoi cells of 36 seeds (a jittered 9 × 4 grid); each
     // shard falls toward the hinge by p^2 (0.5 + hash) of the height, turns by up to ±40 p degrees
