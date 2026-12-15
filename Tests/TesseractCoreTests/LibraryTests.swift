@@ -53,10 +53,61 @@ final class LibraryTests: XCTestCase {
         try "garbage".write(to: root.appendingPathComponent("library.json"), atomically: true, encoding: .utf8)
         let lib = VideoLibrary(root: root)
         XCTAssertEqual(lib.items, [])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("library.json.bad").path))
+        let copies = try badCopies()
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(copies[0]), encoding: .utf8), "garbage")
     }
 
-    /// One malformed entry is dropped, not the whole library; the file as it was is kept aside.
+    /// Each unreadable library is put aside under its own name (an earlier copy is never
+    /// overwritten), and only the newest `badCopyLimit` are kept.
+    func testBadCopiesAreNotOverwrittenAndAreCapped() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try "legacy".write(to: root.appendingPathComponent("library.json.bad"), atomically: true, encoding: .utf8)
+        for n in 1...(VideoLibrary.badCopyLimit + 2) {
+            try "garbage \(n)".write(to: root.appendingPathComponent("library.json"), atomically: true, encoding: .utf8)
+            XCTAssertEqual(VideoLibrary(root: root).items, [])
+        }
+        let copies = try badCopies()
+        XCTAssertEqual(copies.count, VideoLibrary.badCopyLimit)
+        XCTAssertFalse(copies.contains("library.json.bad"), "the oldest (the legacy copy first) go")
+        let kept = try copies.map { try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }
+        XCTAssertEqual(kept, (3...(VideoLibrary.badCopyLimit + 2)).map { "garbage \($0)" }, "the newest, in order")
+    }
+
+    /// An entry this build can't read (a newer version's, say) isn't shown, but it, and keys and a
+    /// `kind` this build doesn't know on the entries it reads, survive a save.
+    func testEntriesAndKeysFromANewerVersionSurviveASave() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let id = UUID()
+        let future = UUID()
+        let json = """
+        [{"addedAt":818317471.8,"duration":30.5,"fileName":"A.mov","id":"\(id.uuidString)","kind":"hologram",
+          "name":"a","pixelHeight":1440,"pixelWidth":2560,"thumbnailName":"A.jpg","loop":{"from":1,"to":2.5}},
+         {"id":"\(future.uuidString)","kind":"scene","sceneFile":"s.scene","layers":[1,true,null,"x"]}]
+        """
+        try json.write(to: root.appendingPathComponent("library.json"), atomically: true, encoding: .utf8)
+        FileManager.default.createFile(atPath: root.appendingPathComponent("A.mov").path, contents: Data())
+        let lib = VideoLibrary(root: root)
+        XCTAssertEqual(lib.items.map(\.id), [id], "only the entry this build reads is shown")
+        lib.rename(id, to: "renamed")   // saves
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(contentsOf: root.appendingPathComponent("library.json"))) as? [[String: Any]])
+        XCTAssertEqual(saved.count, 2)
+        XCTAssertEqual(saved[0]["name"] as? String, "renamed")
+        XCTAssertEqual(saved[0]["kind"] as? String, "hologram", "a kind this build doesn't know stays")
+        XCTAssertEqual((saved[0]["loop"] as? [String: Any])?["to"] as? Double, 2.5, "unknown keys stay")
+        XCTAssertEqual(saved[1]["id"] as? String, future.uuidString, "the unreadable entry stays")
+        XCTAssertEqual(saved[1]["sceneFile"] as? String, "s.scene")
+        XCTAssertEqual((saved[1]["layers"] as? [Any])?.count, 4)
+        XCTAssertEqual(VideoLibrary(root: root).items.map(\.name), ["renamed"])
+        XCTAssertTrue(try badCopies().isEmpty, "nothing was lost, so nothing was put aside")
+    }
+
+    private func badCopies() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix("library.json.bad") }.sorted()
+    }
+
+    /// One malformed entry is left out, not the whole library; it is kept in the file as it was.
     func testOneBadEntryKeepsTheRest() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let good = VideoItem(id: UUID(), name: "good", fileName: "good.mov", thumbnailName: "good.jpg", pixelWidth: 1920,
@@ -67,8 +118,28 @@ final class LibraryTests: XCTestCase {
         try json.write(to: root.appendingPathComponent("library.json"), atomically: true, encoding: .utf8)
         let lib = VideoLibrary(root: root)
         XCTAssertEqual(lib.items.map(\.id), [good.id])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("library.json.bad").path))
-        XCTAssertEqual(VideoLibrary(root: root).items.map(\.id), [good.id], "the good entries were saved back")
+        lib.rename(good.id, to: "still good")   // saves
+        XCTAssertEqual(VideoLibrary(root: root).items.map(\.name), ["still good"])
+        let saved = try String(contentsOf: root.appendingPathComponent("library.json"), encoding: .utf8)
+        XCTAssertTrue(saved.contains("not-a-uuid"), "the malformed entry is written back as it was")
+    }
+
+    /// A library rewritten because media went missing is copied aside first if it holds entries
+    /// this build can't read.
+    func testRewriteWithUnreadEntriesKeepsACopy() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let gone = VideoItem(id: UUID(), name: "gone", fileName: "gone.mov", thumbnailName: "gone.jpg", pixelWidth: 1920,
+                             pixelHeight: 1080, duration: 5, addedAt: Date())
+        let encoded = try XCTUnwrap(String(data: try JSONEncoder().encode([gone]), encoding: .utf8))
+        let json = encoded.dropLast() + #",{"id":"not-a-uuid","name":3}]"#
+        try json.write(to: root.appendingPathComponent("library.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(VideoLibrary(root: root).items, [])
+        let copies = try badCopies()
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(copies[0]), encoding: .utf8), String(json))
+        let saved = try String(contentsOf: root.appendingPathComponent("library.json"), encoding: .utf8)
+        XCTAssertFalse(saved.contains("gone.mov"))
+        XCTAssertTrue(saved.contains("not-a-uuid"))
     }
 
     func testMissingFileEntriesDropped() async throws {

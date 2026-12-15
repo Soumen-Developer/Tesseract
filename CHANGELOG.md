@@ -107,7 +107,10 @@ The second release: **lid effects**, now smooth, with 20 effects, and **picture 
   rotate during one, and both modes share one compiled renderer.
 - `-h`/`--help` lists the launch arguments; an unknown `--` argument exits with status 2; a
   second copy started while Tesseract runs quits at once.
-- `library.json` is read item by item: one bad entry is dropped, not the whole library.
+- `library.json` is read item by item: an entry Tesseract can't read (a newer version's, or a
+  damaged one) is left out of the list but written back as it was, with any keys it doesn't
+  know on the others. An unreadable file is put aside as `library.json.bad-<UTC time>`, never
+  over an earlier copy, and only the newest five are kept.
 - Wording across the app says "wallpaper" where it covers videos and pictures.
 - `scripts/build.sh` builds version 0.2.0 by default.
 
