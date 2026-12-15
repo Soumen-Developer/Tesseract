@@ -134,6 +134,52 @@ final class LidSurfaceTests: XCTestCase {
         XCTAssertLessThanOrEqual(CVDisplayLinkClock.stopWaitLimit, 2)
     }
 
+    /// If `stop()` returns while a tick is still drawing (`CVDisplayLinkClock`'s 2 s backstop ran
+    /// out; `ManualClock.stop()` never waits), the session's scratch and fitter are freed by that
+    /// tick when it is done, not by main under it.
+    func testEndDuringAStuckTickLeavesTheReleaseToTheTick() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let renderer = try LidRenderer(device: device)
+        try renderer.prepareNow()
+        let clock = ManualClock()
+        let surface = LidSurface(renderer: renderer, makeClock: { _ in clock })
+        surface.layer.drawableSize = CGSize(width: 32, height: 32)
+        let source = try BlockingSource(device: device)
+        surface.begin(source: source, display: CGMainDisplayID()) {
+            LidMotionSnapshot(effect: .warp, progressAt: { _ in 0.5 }, blur: true, active: true)
+        }
+        // A tick that gets stuck reading the source (in place of any block over 2 s).
+        source.block()
+        let tickDone = expectation(description: "the stuck tick finished")
+        DispatchQueue.global().async {
+            clock.tick(at: CACurrentMediaTime() + 1.0 / 60)
+            tickDone.fulfill()
+        }
+        XCTAssertEqual(source.entered.wait(timeout: .now() + 2), .success, "the tick is inside the source")
+        let ended = expectation(description: "ended")
+        surface.end { finished in
+            XCTAssertTrue(finished)
+            ended.fulfill()
+        }
+        // No frame was drawn, so the clear's fallback ends it while the tick is still stuck.
+        wait(for: [ended], timeout: 3)
+        XCTAssertEqual(clock.stopCount, 1)
+        XCTAssertEqual(surface.stats.releasesDeferredToTick, 1, "main left the scratch to the tick")
+        source.unblock()
+        wait(for: [tickDone], timeout: 3)
+        XCTAssertGreaterThan(surface.stats.drawnFrames, 0, "the tick drew with its scratch intact")
+
+        // A normal end (no tick running) frees them on main as before.
+        surface.begin(source: source, display: CGMainDisplayID()) {
+            LidMotionSnapshot(effect: .warp, progressAt: { _ in 0.5 }, blur: true, active: true)
+        }
+        clock.tick(at: CACurrentMediaTime() + 1.0 / 60)
+        let endedAgain = expectation(description: "ended again")
+        surface.end { _ in endedAgain.fulfill() }
+        wait(for: [endedAgain], timeout: 3)
+        XCTAssertEqual(surface.stats.releasesDeferredToTick, 0)
+    }
+
     func testDrawsOnlyWhenProgressOrFrameChanges() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
         let renderer = try LidRenderer(device: device)
@@ -739,6 +785,33 @@ private final class FixedIdentitySource: LidFrameSource, @unchecked Sendable {
 
     func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidSourceFrame? {
         LidSourceFrame(texture: texture, keepAlive: texture, identity: 1)
+    }
+}
+
+/// A solid source whose `frame` waits, once `block()` is called, until `unblock()`.
+private final class BlockingSource: LidFrameSource, @unchecked Sendable {
+    let texture: MTLTexture
+    let entered = DispatchSemaphore(value: 0)
+    private let gate = DispatchSemaphore(value: 0)
+    private let blocking = LockedValue(0)
+    var hasNewFrame: Bool { true }
+
+    init(device: MTLDevice) throws {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 32, height: 32,
+                                                                  mipmapped: false)
+        descriptor.storageMode = .shared
+        texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+    }
+
+    func block() { blocking.value = 1 }
+    func unblock() { blocking.value = 0; gate.signal() }
+
+    func frame(forHostTime t: CFTimeInterval, cache: CVMetalTextureCache) -> LidSourceFrame? {
+        if blocking.value > 0 {
+            entered.signal()
+            gate.wait()
+        }
+        return LidSourceFrame(texture: texture, keepAlive: texture, identity: 1)
     }
 }
 

@@ -71,6 +71,9 @@ public struct LidSurfaceStats: Equatable, Sendable {
     /// `pyramidRebuildInterval` after the last one.
     public var pyramidReuses = 0
     public var lastActive = false
+    /// Ends whose clock stopped while a tick was still drawing (`clock.stop()`'s backstop ran
+    /// out): that tick released the session's resources when it was done, not main.
+    public var releasesDeferredToTick = 0
 }
 
 /// Draws a lid session into its `CAMetalLayer`, one frame per display refresh, off the main thread.
@@ -160,7 +163,11 @@ public final class LidSurface: @unchecked Sendable {
         /// The source was swapped: rebuild the pyramid whatever the next frame's identity
         /// (identities are only unique per source).
         var sourceSwapped = false
-        // Clock thread only:
+        /// A tick is drawing with the resources below; `releaseAfterTick`: it frees them when done
+        /// (the end came while it ran).
+        var ticking = false
+        var releaseAfterTick = false
+        // Clock thread only (and main once no tick can run):
         let scratch = LidRenderScratch()
         /// Crops or letterboxes frames to the layer's aspect (`LidSourceGravity`).
         let fitter = LidSourceFitter()
@@ -337,6 +344,8 @@ public final class LidSurface: @unchecked Sendable {
             lock.unlock()
             return
         }
+        session.ticking = true
+        defer { endTick(session) }
         let motion = session.motion
         let source = session.source
         let ending = session.ending
@@ -562,6 +571,23 @@ public final class LidSurface: @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in self?.completeEnd(sessionID: id, token: token) }
     }
 
+    /// Clock thread, at the end of every tick that drew or tried to: frees the session's resources
+    /// if its end came meanwhile (see `completeEnd`).
+    private func endTick(_ session: Session) {
+        lock.lock()
+        session.ticking = false
+        let release = session.releaseAfterTick
+        session.releaseAfterTick = false
+        lock.unlock()
+        if release { Self.releaseResources(of: session) }
+    }
+
+    private static func releaseResources(of session: Session) {
+        session.scratch.release()
+        session.fitter.release()
+        CVMetalTextureCacheFlush(session.cache, 0)
+    }
+
     // MARK: - Main thread
 
     /// Ends the session if `token` is still its running `end` (not cancelled by a `begin`, not
@@ -579,9 +605,21 @@ public final class LidSurface: @unchecked Sendable {
         lock.unlock()
         session.clock.stop()
         session.perf?.finish()
-        session.scratch.release()
-        session.fitter.release()
-        CVMetalTextureCacheFlush(session.cache, 0)
+        // `stop()` waits for a tick in flight, up to a backstop (`CVDisplayLinkClock`). If that ran
+        // out, the tick is still drawing with the scratch and the fitter: it frees them itself
+        // when it is done, instead of racing this.
+        lock.lock()
+        let ticking = session.ticking
+        if ticking {
+            session.releaseAfterTick = true
+            statistics.releasesDeferredToTick += 1
+        }
+        lock.unlock()
+        if ticking {
+            LidRenderer.log.error("lid surface: ended while a tick was still drawing; its resources are freed when it finishes")
+        } else {
+            Self.releaseResources(of: session)
+        }
         for completion in completions { completion(true) }
     }
 }
