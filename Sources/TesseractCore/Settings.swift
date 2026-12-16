@@ -139,6 +139,7 @@ public struct TesseractSettings: Codable, Equatable {
     public var onboardingDone = false
     public var savedSystemWallpapers: [String: URL] = [:]
     public var lid = LidSettings()
+    public var island = IslandSettings()
     public var schemaVersion = 1
 
     public init() {}
@@ -158,6 +159,7 @@ public struct TesseractSettings: Codable, Equatable {
         onboardingDone = (try? c.decodeIfPresent(Bool.self, forKey: .onboardingDone)) ?? false
         savedSystemWallpapers = (try? c.decodeIfPresent([String: URL].self, forKey: .savedSystemWallpapers)) ?? [:]
         lid = (try? c.decodeIfPresent(LidSettings.self, forKey: .lid)) ?? LidSettings()
+        island = (try? c.decodeIfPresent(IslandSettings.self, forKey: .island)) ?? IslandSettings()
         schemaVersion = (try? c.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? 1
         slideshow = (try? c.decodeIfPresent(SlideshowSettings.self, forKey: .slideshow)) ?? SlideshowSettings()
         let options = (try? c.decodeIfPresent([String: PictureOptions].self, forKey: .pictureOptions)) ?? [:]
@@ -169,7 +171,7 @@ public struct TesseractSettings: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case wallpaperEnabled, assignment, fit, speed, rotateMinutes, slideshow, pictureOptions, matchLockScreen,
-             optimizeOnImport, pause, userPaused, onboardingDone, savedSystemWallpapers, lid, schemaVersion
+             optimizeOnImport, pause, userPaused, onboardingDone, savedSystemWallpapers, lid, island, schemaVersion
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -191,6 +193,7 @@ public struct TesseractSettings: Codable, Equatable {
         try c.encode(onboardingDone, forKey: .onboardingDone)
         try c.encode(savedSystemWallpapers, forKey: .savedSystemWallpapers)
         try c.encode(lid, forKey: .lid)
+        try c.encode(island, forKey: .island)
         try c.encode(schemaVersion, forKey: .schemaVersion)
     }
 
