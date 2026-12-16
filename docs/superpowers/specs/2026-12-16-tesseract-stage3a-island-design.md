@@ -129,13 +129,13 @@ What the spike on the owner's Mac (macOS 27.2.1, 2026-12-15/16) showed:
   `test`), signed the same way. The `test` command takes the client's path as the argument after the
   framework: `perl mediaremote-adapter.pl <framework> <test-client> test`. The recheck showed
   `Contents/Resources/` passes `codesign --verify --strict`; `Contents/Helpers/` is fine too if the
-  builder prefers it.
+  builder prefers it. `swift build` alone doesn't build the framework; for development, a small
+  script (or a `build.sh` flag) builds it into `.build/`, and the app finds it there when not running
+  from a bundle.
 - **Entitlements:** 3a adds an entitlements file to `build.sh`'s `codesign` call (for Apple Events;
   see the fallback).
 - **Debug runs have no `Info.plist`** (`build.sh` writes it). So the Bluetooth and Automation
   permission flows can only be tested in a `build.sh` build, not from `.build/debug`.
-  `swift build` alone doesn't build the framework; for development, a small script (or a `build.sh`
-  flag) builds it into `.build/`, and the app finds it there when not running from a bundle.
 
 ### The island window
 
@@ -200,7 +200,8 @@ What the spike on the owner's Mac (macOS 27.2.1, 2026-12-15/16) showed:
 Compact shows one thing at a time. Priority: a pop-up, then Now Playing (while playing), then the timer.
 If music is paused, compact Now Playing stays for 10 s and then hides. Expanded shows Now Playing on
 top and, when a timer is running, a timer row below it. With nothing playing and no timer, the expanded
-island shows the timer presets and a short "Nothing playing" line.
+island shows the timer presets and a short "Nothing playing" line. If the timer is switched off too,
+hovering the notch with nothing playing does nothing.
 
 ### Now Playing
 
@@ -216,7 +217,8 @@ island shows the timer presets and a short "Nothing playing" line.
   128 × 128 px at 2×), and the raw bytes dropped. Only the current track's image is kept.
   *(Builder's call: whether to start the helper with `--no-artwork` and fetch the art with a one-shot
   `get` per track change, or keep it in the stream with the helper's debounce. Pick whichever keeps
-  memory in budget; the stream sends 0.5–1 MB of artwork per event.)*
+  memory in budget. Upstream warns of 0.5–1 MB of artwork per event; the recheck saw 125–160 KB from
+  Spotify.)*
 
 #### Controls
 
@@ -379,9 +381,10 @@ Bluetooth and Wi-Fi are event callbacks only.
   pop-up queueing, notch geometry for a notch screen, a no-notch screen and clamshell, battery
   transitions (plug, unplug, full, 20 %, 10 %, no re-fire), Wi-Fi flap filtering, timer end across
   sleep, settings decoding from 0.2's stored JSON (island defaults appear).
-- **Helper tests:** with the built framework present, `test` and a short `stream` run; skipped when
-  the framework isn't built (CI builds it, so CI runs them). A test that kills the parent and checks
-  no helper is left.
+- **Helper tests:** CI builds and signs the framework and the test client, and checks both
+  architectures. The live tests (`test`, a short `stream`, and killing the parent to check no helper
+  is left) run on a real Mac and skip themselves when the framework isn't built or the helper's
+  `test` fails there (a CI virtual Mac may have no Now Playing service).
 - **Owner's hands-on checklist** (written with the plan):
   1. Play in Spotify: the island shows the song; hover opens it; play/pause, next, previous and
      seeking work (**the first real check of controls**).
