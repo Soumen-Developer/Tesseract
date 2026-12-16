@@ -73,7 +73,10 @@ public struct IslandModel {
 
     public mutating func setExpandable(_ canExpand: Bool) {
         expandable = canExpand
-        if !canExpand { expanded = false }
+        if !canExpand, expanded {
+            expanded = false
+            advance()
+        }
         refresh()
     }
 

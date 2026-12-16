@@ -180,4 +180,31 @@ final class IslandModelTests: XCTestCase {
         XCTAssertEqual(IslandAlert.bluetoothConnected(name: "x", kind: .mouse).kind, .bluetooth)
         XCTAssertEqual(IslandAlert.pluggedIn(percent: 1).kind, .battery)
     }
+
+    func testBecomingNotExpandableReleasesWaitingPopups() {
+        var m = IslandModel()
+        m.setExpandable(true)
+        m.setExpanded(true)
+        m.enqueue(a1)
+        m.setExpandable(false)
+        XCTAssertEqual(m.presentation, .popup(a1))
+        m.popupFinished()
+        XCTAssertEqual(m.presentation, .hidden)
+    }
+
+    func testPopupFinishedWithNothingShownIsNoOp() {
+        var m = playing()
+        m.popupFinished()
+        XCTAssertEqual(m.presentation, .compact(.nowPlaying))
+        m.setExpanded(true)
+        m.popupFinished()
+        XCTAssertEqual(m.presentation, .expanded)
+    }
+
+    func testRepeatedPausedUpdateKeepsDeadline() {
+        var m = playing()
+        m.setNowPlaying(hasTrack: true, isPlaying: false, now: t0)
+        m.setNowPlaying(hasTrack: true, isPlaying: false, now: t0.addingTimeInterval(4))
+        XCTAssertEqual(m.pausedGraceDeadline, t0.addingTimeInterval(10))
+    }
 }
