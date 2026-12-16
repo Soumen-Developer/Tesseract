@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CoreGraphics
+import Island
 import Lid
 import os
 import TesseractCore
@@ -19,6 +20,9 @@ final class AppState: ObservableObject {
     /// Lid-angle effects. Its output drives the wallpaper-only effect on the built-in screen; in
     /// full-desktop mode it drives its own overlay and the wallpaper is left alone.
     let lid = LidController()
+    /// The notch island. `settings.island` is applied to it at start and whenever it changes; it
+    /// follows screen changes and wake through the observers below.
+    let island = IslandController()
     /// `CGPreflightScreenCaptureAccess()` as of the last lid apply (refreshed when the app becomes
     /// active, so a permission granted in System Settings takes effect). Never requests it.
     @Published private(set) var screenCaptureAllowed = false
@@ -110,6 +114,7 @@ final class AppState: ObservableObject {
         started = true
         applyWallpaper()
         applyLid()
+        island.apply(settings.island)
         // Probes only with a built-in screen present; in clamshell mode it stays unknown.
         lidSensorAvailable = lid.knownSensorAvailability
         // Back from System Settings: a Screen Recording grant takes effect without a relaunch.
@@ -128,15 +133,20 @@ final class AppState: ObservableObject {
                 guard let self else { return }
                 self.lid.screenParametersChanged()
                 self.lidSensorAvailable = self.lid.knownSensorAvailability
+                self.island.screensChanged()
                 guard self.lockScreenActive(self.settings) else { return }
                 self.enqueueLockScreenSync()
             }
         }
-        // After sleep: no fold left over from before it, and a freshly opened sensor.
+        // After sleep: no fold left over from before it, a freshly opened sensor, and the island
+        // placed for the screens there are now.
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.lid.systemDidWake() }
+            MainActor.assumeIsolated {
+                self?.lid.systemDidWake()
+                self?.island.systemDidWake()
+            }
         }
         if lockScreenActive(settings) {
             enqueueLockScreenSync()
@@ -456,11 +466,15 @@ final class AppState: ObservableObject {
         var withoutSaved = settings
         withoutSaved.savedSystemWallpapers = old.savedSystemWallpapers
         withoutSaved.lid = old.lid   // the wallpaper engine doesn't read the lid settings
-        if withoutSaved != old {   // more than the bookkeeping map (or the lid settings) changed
+        withoutSaved.island = old.island   // nor the island's
+        if withoutSaved != old {   // more than the bookkeeping map (or the lid or island settings) changed
             applyWallpaper()
         }
         if settings.lid != old.lid {
             applyLid()
+        }
+        if settings.island != old.island {
+            island.apply(settings.island)
         }
 
         let active = lockScreenActive(settings)
