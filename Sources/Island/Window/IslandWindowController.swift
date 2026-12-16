@@ -6,14 +6,17 @@ import TesseractCore
 let islandWindowLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "island")
 
 /// What the island draws on one screen. `none` draws nothing (and so takes no hover or clicks).
+/// `expandedWithTimer` is the open island with a track and a running timer: a timer row taller.
 enum IslandShapeState: Equatable {
-    case none, notch, compact, popup, expanded
+    case none, notch, compact, popup, expanded, expandedWithTimer
 
     /// Hidden is the notch itself (a pill isn't shown at all). On a screen showing a full-screen app,
-    /// Hidden and Compact draw nothing; pop-ups and the open island still show.
-    static func drawn(_ presentation: IslandPresentation, isPill: Bool, fullScreen: Bool) -> IslandShapeState {
+    /// Hidden and Compact draw nothing; pop-ups and the open island still show. `timerRow`: the open
+    /// island shows Now Playing and a timer row below it.
+    static func drawn(_ presentation: IslandPresentation, isPill: Bool, fullScreen: Bool,
+                      timerRow: Bool = false) -> IslandShapeState {
         switch presentation {
-        case .expanded: return .expanded
+        case .expanded: return timerRow ? .expandedWithTimer : .expanded
         case .popup: return .popup
         case .compact: return fullScreen ? .none : .compact
         case .hidden: return (isPill || fullScreen) ? .none : .notch
@@ -34,6 +37,8 @@ struct IslandLayout: Equatable {
     static let expandedWidth: CGFloat = 360
     /// How far the open island drops below the notch.
     static let expandedDrop: CGFloat = 120
+    /// The timer row below Now Playing in the open island.
+    static let timerRowHeight: CGFloat = 34
     /// A pill (no notch) is drawn as if it had a notch of this size.
     static let pillBase = CGSize(width: 180, height: 32)
 
@@ -65,6 +70,7 @@ struct IslandLayout: Equatable {
         case .popup: return CGSize(width: min(expanded.width, base.width + 2 * Self.popupSide),
                                    height: isPill ? base.height : base.height + Self.popupDrop)
         case .expanded: return expanded
+        case .expandedWithTimer: return CGSize(width: expanded.width, height: expanded.height + Self.timerRowHeight)
         }
     }
 
@@ -81,7 +87,7 @@ struct IslandLayout: Equatable {
         switch state {
         case .none, .notch, .compact: bottom = isPill ? base.height / 2 : 10
         case .popup: bottom = isPill ? base.height / 2 : 12
-        case .expanded: bottom = 22
+        case .expanded, .expandedWithTimer: bottom = 22
         }
         return (isPill ? bottom : 0, bottom)
     }

@@ -68,6 +68,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pauseItem: NSMenuItem?
     private var nextItem: NSMenuItem?
     private var lidItem: NSMenuItem?
+    /// The Timer submenu: hidden unless the island's timer is available.
+    private var timerItem: NSMenuItem?
+    private var cancelTimerItem: NSMenuItem?
+    private var cancelTimerSeparator: NSMenuItem?
     private var subscriptions: Set<AnyCancellable> = []
     private var settingsWindow: SettingsWindowController?
     private var onboardingWindow: OnboardingWindowController?
@@ -226,6 +230,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lid.target = self
         menu.addItem(lid)
 
+        // Shown only while the island and its timer switch are on (see updateMenu).
+        let timer = NSMenuItem(title: "Timer", action: nil, keyEquivalent: "")
+        let timerMenu = NSMenu(title: "Timer")
+        timerMenu.autoenablesItems = false
+        for duration in IslandTimer.presets {
+            let minutes = Int(duration / 60)
+            let preset = NSMenuItem(title: minutes == 1 ? "1 Minute" : "\(minutes) Minutes",
+                                    action: #selector(startTimer(_:)), keyEquivalent: "")
+            preset.target = self
+            preset.representedObject = duration
+            timerMenu.addItem(preset)
+        }
+        let cancelSeparator = NSMenuItem.separator()
+        timerMenu.addItem(cancelSeparator)
+        let cancelTimer = NSMenuItem(title: "Cancel Timer", action: #selector(cancelTimer), keyEquivalent: "")
+        cancelTimer.target = self
+        timerMenu.addItem(cancelTimer)
+        timer.submenu = timerMenu
+        menu.addItem(timer)
+
         menu.addItem(.separator())
 
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsFromMenu), keyEquivalent: ",")
@@ -245,6 +269,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pauseItem = pause
         nextItem = next
         lidItem = lid
+        timerItem = timer
+        cancelTimerItem = cancelTimer
+        cancelTimerSeparator = cancelSeparator
         updateMenu()
     }
 
@@ -261,6 +288,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lidItem?.isHidden = state.lidSensorAvailable != true
         lidItem?.state = lidOn ? .on : .off
         lidItem?.toolTip = lidOn ? "Click to turn lid effects off." : "Click to turn lid effects on."
+        timerItem?.isHidden = !state.island.timerAvailable
+        let running = state.island.timer.endDate != nil
+        cancelTimerItem?.isHidden = !running
+        cancelTimerSeparator?.isHidden = !running
     }
 
     @objc private func togglePause() {
@@ -273,6 +304,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleLidEffects() {
         state?.settings.lid.enabled.toggle()
+    }
+
+    @objc private func startTimer(_ sender: NSMenuItem) {
+        guard let duration = sender.representedObject as? TimeInterval else { return }
+        state?.island.startTimer(duration)
+    }
+
+    @objc private func cancelTimer() {
+        state?.island.cancelTimer()
     }
 
     @objc private func openSettingsFromMenu() {

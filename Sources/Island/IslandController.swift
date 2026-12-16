@@ -9,8 +9,9 @@ private let islandLog = Logger(subsystem: "io.github.soumen-developer.tesseract"
 /// The notch island at runtime: one panel per placement, the state machine, Now Playing, hover and
 /// full-screen handling. `AppState` hands it `settings.island` (`apply`) and forwards screen changes
 /// and wake. Event-driven only: the timers it keeps are one-shots (hover delays, the paused grace,
-/// the shown pop-up, the Wi-Fi settle deadline), and with the island off it holds no panels,
-/// observers, timers, monitors or helper. Each alert monitor exists only while its switch is on.
+/// the shown pop-up, the Wi-Fi settle deadline, the countdown's end and, while compact shows the
+/// countdown, its next minute), and with the island off it holds no panels, observers, timers,
+/// monitors or helper. Each alert monitor exists only while its switch is on.
 @MainActor
 public final class IslandController: ObservableObject {
     /// How long the mouse must be away before the open island closes.
@@ -23,6 +24,8 @@ public final class IslandController: ObservableObject {
     /// Whether Tesseract may use Bluetooth, read when Bluetooth alerts are switched on and on wake
     /// (never otherwise: reading it means loading CoreBluetooth). `.unknown` while they're off.
     @Published public private(set) var bluetoothAccess: BluetoothMonitor.Access = .unknown
+    /// The preset countdown; no end date while none runs. One at a time: starting another replaces it.
+    @Published public private(set) var timer = IslandTimer()
     /// Whether this Mac has an internal battery (the battery switch is hidden without one).
     public static var hasBattery: Bool { PowerSourceMonitor.hasBattery }
 
@@ -31,6 +34,8 @@ public final class IslandController: ObservableObject {
 
     /// Tests set this to false: panels are made but never ordered front.
     var ordersPanelsFront = true
+    /// Tests set this to false: a finished timer doesn't beep.
+    var playsSound = true
     /// Test hook: the panels' identities, to check a rebuild kept them.
     var panelIdentities: [ObjectIdentifier] { windows.map { ObjectIdentifier($0.panel) } }
     /// Test hook: each panel's frame while shown, nil while ordered out.
@@ -57,6 +62,14 @@ public final class IslandController: ObservableObject {
     private var popupTimer: Timer?
     private var popupTimerAlert: IslandAlert?
 
+    private let clock: () -> Date
+    /// One one-shot at the countdown's end date while a timer runs.
+    private var endTimer: Timer?
+    private var endTimerDeadline: Date?
+    /// One one-shot at the countdown's next minute boundary, only while compact shows it.
+    private var minuteTimer: Timer?
+    private var minuteTimerDeadline: Date?
+
     private let monitors: IslandMonitors
     private var powerMonitor: IslandAlertMonitor?
     private var wifiMonitor: IslandAlertMonitor?
@@ -71,9 +84,12 @@ public final class IslandController: ObservableObject {
 
     public init(helperLocation: HelperLocation? = HelperLocation.find(),
                 screens: @escaping @MainActor () -> [IslandScreen] = IslandController.systemScreens,
-                monitors: IslandMonitors = .system) {
+                monitors: IslandMonitors = .system,
+                clock: @escaping () -> Date = Date.init) {
         self.screens = screens
         self.monitors = monitors
+        self.clock = clock
+        viewState.timerState.clock = clock
         nowPlaying = NowPlayingService(helperLocation: helperLocation)
         fullScreen = FullScreenDetector(screens: screens)
         fullScreen.onChange = { [weak self] ids in self?.fullScreenChanged(ids) }
@@ -91,6 +107,8 @@ public final class IslandController: ObservableObject {
             Task { await self.nowPlaying.seek(toSeconds: seconds) }
         }
         viewState.onOpenPlayer = { [weak self] in self?.openPlayer() }
+        viewState.onStartTimer = { [weak self] duration in self?.startTimer(duration) }
+        viewState.onCancelTimer = { [weak self] in self?.cancelTimer() }
     }
 
     deinit {
@@ -98,6 +116,8 @@ public final class IslandController: ObservableObject {
         graceTimer?.invalidate()
         popupTimer?.invalidate()
         wifiSettleTimer?.invalidate()
+        endTimer?.invalidate()
+        minuteTimer?.invalidate()
         let panels = windows.map(\.panel)
         if !panels.isEmpty {
             DispatchQueue.main.async { for panel in panels { panel.orderOut(nil); panel.close() } }
@@ -157,6 +177,11 @@ public final class IslandController: ObservableObject {
             showHidden([], seekHidden: false)
             setTrackState(hasTrack: false, isPlaying: false)
         }
+        if !s.timer {
+            cancelTimer()
+            if old?.enabled == true, old?.timer == true { model.dropAlerts(of: .timer) }
+        }
+        if viewState.timerState.presetsShown != s.timer { viewState.timerState.presetsShown = s.timer }
         updateExpandable()
         syncMonitors(s)
         fullScreen.start()   // no-op while already observing
@@ -187,12 +212,15 @@ public final class IslandController: ObservableObject {
             setBluetoothAccess(bluetoothMonitor.currentAccess)
         }
         model.pausedGraceEnded(now: now)
+        timerWoke()
         rebuild()
         fullScreen.refresh()
     }
 
     private func tearDown() {
         cancelHoverTimer()
+        clearTimer()
+        if viewState.timerState.presetsShown { viewState.timerState.presetsShown = false }
         stopPowerMonitor()
         stopWiFiMonitor()
         stopBluetoothMonitor()
@@ -237,12 +265,16 @@ public final class IslandController: ObservableObject {
     }
 
     /// Each panel shows the model's presentation as drawn on its screen.
+    /// With a track and a running timer, the open island is a timer row taller.
     private func updateWindows(animated: Bool) {
+        let timerRow = lastTrackState?.hasTrack == true && timer.endDate != nil
         for window in windows {
             let shape = IslandShapeState.drawn(model.presentation, isPill: window.layout.isPill,
-                                               fullScreen: fullScreenIDs.contains(window.layout.screenID))
+                                               fullScreen: fullScreenIDs.contains(window.layout.screenID),
+                                               timerRow: timerRow)
             window.show(shape, animated: animated)
         }
+        syncMinuteTimer()
     }
 
     private func fullScreenChanged(_ ids: Set<String>) {
@@ -320,9 +352,12 @@ public final class IslandController: ObservableObject {
         if lastTrackState?.hasTrack != hasTrack || lastTrackState?.isPlaying != isPlaying {
             islandLog.info("now playing hasTrack=\(hasTrack, privacy: .public) isPlaying=\(isPlaying, privacy: .public)")
         }
+        let trackChanged = lastTrackState?.hasTrack != hasTrack
         lastTrackState = (hasTrack, isPlaying)
         model.setNowPlaying(hasTrack: hasTrack, isPlaying: isPlaying, now: Date())
         updateExpandable()
+        // The open island's height depends on the track while a timer runs.
+        if trackChanged, timer.endDate != nil, model.presentation == .expanded { updateWindows(animated: true) }
     }
 
     /// The island can open while a track is present or the timer feature is on.
@@ -346,6 +381,7 @@ public final class IslandController: ObservableObject {
         }
         syncGraceTimer()
         syncPopupTimer()
+        syncMinuteTimer()
         if hoverTimer != nil, !hoverTimerExpands, model.presentation != .expanded { cancelHoverTimer() }
     }
 
@@ -390,6 +426,120 @@ public final class IslandController: ObservableObject {
         RunLoop.main.add(timer, forMode: .common)
         return timer
     }
+
+    // MARK: - Timer
+
+    /// The timer can run: the island and its timer switch are both on.
+    public var timerAvailable: Bool { settings?.enabled == true && settings?.timer == true }
+
+    /// Starts a countdown of `duration` seconds, replacing a running one. Ignored while the timer
+    /// isn't available. The open island stays open.
+    public func startTimer(_ duration: TimeInterval) {
+        guard timerAvailable else { return }
+        islandLog.info("timer start \(Int(duration), privacy: .public)s")
+        timer.start(duration: duration, now: clock())
+        timerChanged()
+    }
+
+    /// Stops a running countdown without a pop-up.
+    public func cancelTimer() {
+        guard timer.endDate != nil else { return }
+        islandLog.info("timer cancelled")
+        timer.cancel()
+        timerChanged()
+    }
+
+    /// The end timer fired (tests call this directly). Before the end date (a clock change) it is
+    /// only scheduled again; at or after it, "Timer done" is queued once, with the system alert sound
+    /// (which follows the user's alert volume and mute), and the timer is cancelled.
+    func timerFired() {
+        endTimer?.invalidate(); endTimer = nil; endTimerDeadline = nil
+        guard timer.endDate != nil else { return }
+        guard timer.isFinished(at: clock()) else { syncEndTimer(); return }
+        islandLog.info("timer done")
+        model.enqueue(.timerDone)
+        if playsSound { NSSound.beep() }
+        timer.cancel()
+        timerChanged()
+    }
+
+    /// After wake: a countdown that ended during sleep pops up now; one still running gets fresh
+    /// one-shots (run-loop timers don't count sleep) and its ring restarts from the end date.
+    private func timerWoke() {
+        guard timer.endDate != nil else { return }
+        if timer.isFinished(at: clock()) {
+            timerFired()
+            return
+        }
+        endTimer?.invalidate(); endTimer = nil; endTimerDeadline = nil
+        minuteTimer?.invalidate(); minuteTimer = nil; minuteTimerDeadline = nil
+        syncEndTimer()
+        let state = viewState.timerState
+        state.minutes = timer.minutesLabel(at: clock())
+        state.ringEpoch &+= 1
+        syncMinuteTimer()
+    }
+
+    /// The island is going off: the countdown and its one-shots go without touching the panels (they
+    /// close next, and the model starts afresh).
+    private func clearTimer() {
+        endTimer?.invalidate(); endTimer = nil; endTimerDeadline = nil
+        minuteTimer?.invalidate(); minuteTimer = nil; minuteTimerDeadline = nil
+        guard timer.endDate != nil else { return }
+        islandLog.info("timer cancelled: island off")
+        timer.cancel()
+        viewState.timerState.timer = timer
+    }
+
+    /// The timer started, was replaced, cancelled or finished: the model, the views and the one-shots
+    /// follow it.
+    private func timerChanged() {
+        let state = viewState.timerState
+        if state.timer != timer { state.timer = timer }
+        let minutes = timer.minutesLabel(at: clock())
+        if state.minutes != minutes { state.minutes = minutes }
+        syncEndTimer()
+        model.setTimerRunning(timer.endDate != nil)   // modelChanged() syncs the minute timer
+        updateWindows(animated: true)   // the open island's timer row
+    }
+
+    private func syncEndTimer() {
+        let deadline = timer.endDate
+        guard deadline != endTimerDeadline || (deadline != nil && endTimer == nil) else { return }
+        endTimer?.invalidate(); endTimer = nil
+        endTimerDeadline = deadline
+        guard let deadline else { return }
+        endTimer = oneShot(at: deadline) { [weak self] in self?.timerFired() }
+    }
+
+    /// One one-shot at the next minute boundary while compact shows the countdown; none otherwise.
+    /// Showing it also brings the minutes up to date (they don't change while it's not shown).
+    private func syncMinuteTimer() {
+        let shown = model.presentation == .compact(.timer) && windows.contains { $0.shape == .compact }
+        if shown {
+            let minutes = timer.minutesLabel(at: clock())
+            if viewState.timerState.minutes != minutes { viewState.timerState.minutes = minutes }
+        }
+        let deadline = shown ? timer.nextMinuteBoundary(after: clock()) : nil
+        guard deadline != minuteTimerDeadline || (deadline != nil && minuteTimer == nil) else { return }
+        minuteTimer?.invalidate(); minuteTimer = nil
+        minuteTimerDeadline = deadline
+        guard let deadline else { return }
+        minuteTimer = oneShot(at: deadline) { [weak self] in self?.minuteTimerFired() }
+    }
+
+    /// A minute boundary passed while compact showed the countdown: new minutes, and the next one-shot.
+    func minuteTimerFired() {
+        minuteTimer?.invalidate(); minuteTimer = nil; minuteTimerDeadline = nil
+        let minutes = timer.minutesLabel(at: clock())
+        if viewState.timerState.minutes != minutes { viewState.timerState.minutes = minutes }
+        syncMinuteTimer()
+    }
+
+    /// Test hook: the end timer's fire date, nil while none is scheduled.
+    var endTimerDeadlineForTesting: Date? { endTimerDeadline }
+    /// Test hook: the minute timer's fire date, nil while none is scheduled.
+    var minuteTimerDeadlineForTesting: Date? { minuteTimerDeadline }
 
     // MARK: - Alerts
 

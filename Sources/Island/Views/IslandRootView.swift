@@ -29,6 +29,24 @@ final class PlayerViewState: ObservableObject {
     @Published var seekHidden = false
 }
 
+/// The timer as the island draws it. Only the timer views observe it: the minutes change once a
+/// minute while compact shows them, and `ringEpoch` changes only on wake (the ring then restarts from
+/// the end date).
+@MainActor
+final class TimerViewState: ObservableObject {
+    /// The running timer (no end date while none runs).
+    @Published var timer = IslandTimer()
+    /// The remaining whole minutes ("5m"), set by the controller when the timer starts, at each minute
+    /// boundary while compact shows it, and on wake.
+    @Published var minutes = "0m"
+    /// Bumped to restart the ring's animation from the wall-clock end date.
+    @Published var ringEpoch = 0
+    /// The timer switch is on: the open island offers the presets while nothing plays or runs.
+    @Published var presetsShown = false
+    /// The controller's clock.
+    var clock: () -> Date = Date.init
+}
+
 /// What every island panel shares, owned by `IslandController`: the presentation, what Now Playing
 /// shows, and the actions. The views see the music service only through this: the controller copies
 /// the track, its art and the hidden controls in (each published only when it changes), and the
@@ -43,6 +61,8 @@ final class IslandViewState: ObservableObject {
     @Published var batteryPercent: Int?
     /// The open island's player, observed separately.
     let player = PlayerViewState()
+    /// The timer, observed separately.
+    let timerState = TimerViewState()
 
     var onHover: (Bool) -> Void = { _ in }
     var onClick: () -> Void = {}
@@ -52,6 +72,9 @@ final class IslandViewState: ObservableObject {
     var onSeek: (Double) -> Void = { _ in }
     /// Bring the player app to the front.
     var onOpenPlayer: () -> Void = {}
+    /// Start a timer of this many seconds (a preset in the open island).
+    var onStartTimer: (TimeInterval) -> Void = { _ in }
+    var onCancelTimer: () -> Void = {}
 }
 
 /// The island on one screen. It fills its panel, which is sized to the current shape, so the black
@@ -88,9 +111,12 @@ struct IslandRootView: View {
         case .compact:
             if state.presentation == .compact(.nowPlaying), let track = state.compactTrack {
                 NowPlayingCompactView(track: track, layout: layout)
+            } else if state.presentation == .compact(.timer) {
+                TimerCompactView(timer: state.timerState, layout: layout)
             }
-        case .expanded:
-            NowPlayingExpandedView(player: state.player, actions: state, layout: layout)
+        case .expanded, .expandedWithTimer:
+            NowPlayingExpandedView(player: state.player, timer: state.timerState, actions: state,
+                                   layout: layout, shape: shapeState)
         case .popup:
             if case let .popup(alert) = state.presentation {
                 AlertView(alert: alert, batteryPercent: state.batteryPercent, layout: layout)

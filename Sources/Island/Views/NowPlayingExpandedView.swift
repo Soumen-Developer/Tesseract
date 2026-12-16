@@ -31,28 +31,48 @@ enum NowPlayingControls {
 }
 
 /// The open island: Now Playing below the notch (art, title, artist, controls, seek bar), or a
-/// short "Nothing playing" line. It's laid out at the open size and revealed by the window's own
+/// short "Nothing playing" line. With the timer switch on, the timer presets sit under "Nothing
+/// playing"; a running timer shows a timer row instead, below Now Playing (the island is then
+/// `expandedWithTimer`, a row taller) or below "Nothing playing". It's laid out at the open size and revealed by the window's own
 /// resize, so it never reflows while the frame animates. Clicks anywhere below the notch stay here:
 /// they don't close the island (leaving it does).
 struct NowPlayingExpandedView: View {
     @ObservedObject var player: PlayerViewState
+    @ObservedObject var timer: TimerViewState
     let actions: IslandViewState
     let layout: IslandLayout
+    /// `.expanded`, or `.expandedWithTimer` with a track and a running timer.
+    let shape: IslandShapeState
 
     var body: some View {
-        let size = layout.size(for: .expanded)
+        let size = layout.size(for: shape)
+        let running = timer.timer.endDate != nil
         VStack(spacing: 0) {
             // The notch strip: not hit-testable here, so a click on it reaches the island's own tap.
             Color.clear.frame(height: layout.base.height)
             Group {
                 if let info = player.track {
-                    NowPlayingPanel(info: info, artwork: player.artwork, hidden: player.hiddenCommands,
-                                    seekHidden: player.seekHidden, actions: actions)
+                    VStack(spacing: 0) {
+                        NowPlayingPanel(info: info, artwork: player.artwork, hidden: player.hiddenCommands,
+                                        seekHidden: player.seekHidden, actions: actions)
+                            .frame(height: IslandLayout.expandedDrop)
+                        if running, shape == .expandedWithTimer {
+                            TimerRow(timer: timer, onCancel: actions.onCancelTimer)
+                                .frame(height: IslandLayout.timerRowHeight, alignment: .top)
+                        }
+                    }
                 } else {
-                    nothingPlaying
+                    VStack(spacing: 12) {
+                        nothingPlaying
+                        if running {
+                            TimerRow(timer: timer, onCancel: actions.onCancelTimer)
+                        } else if timer.presetsShown {
+                            TimerPresetsView(onStart: actions.onStartTimer)
+                        }
+                    }
                 }
             }
-            .frame(width: size.width, height: IslandLayout.expandedDrop)
+            .frame(width: size.width, height: size.height - layout.base.height)
             .contentShape(Rectangle())
             .onTapGesture {}   // swallow: a click in the open island never closes it
         }

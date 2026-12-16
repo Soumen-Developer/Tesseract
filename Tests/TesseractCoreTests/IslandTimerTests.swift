@@ -42,4 +42,16 @@ final class IslandTimerTests: XCTestCase {
         XCTAssertEqual(timer.endDate, t.addingTimeInterval(630))
         XCTAssertEqual(timer.progress(at: t.addingTimeInterval(30)), 1, accuracy: 1e-9)
     }
+
+    func testNextMinuteBoundary() {
+        var timer = IslandTimer()
+        XCTAssertNil(timer.nextMinuteBoundary(after: t))
+        timer.start(duration: 300, now: t)
+        XCTAssertEqual(timer.nextMinuteBoundary(after: t), t.addingTimeInterval(60))
+        XCTAssertEqual(timer.nextMinuteBoundary(after: t.addingTimeInterval(59.5)), t.addingTimeInterval(60))
+        XCTAssertEqual(timer.nextMinuteBoundary(after: t.addingTimeInterval(60)), t.addingTimeInterval(120))
+        XCTAssertEqual(timer.minutesLabel(at: t.addingTimeInterval(120)), "3m", "the label changes at the boundary")
+        XCTAssertNil(timer.nextMinuteBoundary(after: t.addingTimeInterval(240)), "the last minute ends with the timer")
+        XCTAssertNil(timer.nextMinuteBoundary(after: t.addingTimeInterval(400)))
+    }
 }
