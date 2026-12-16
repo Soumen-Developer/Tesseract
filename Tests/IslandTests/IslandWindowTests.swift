@@ -104,6 +104,28 @@ final class IslandWindowTests: XCTestCase {
         wc.close()
     }
 
+    /// Hidden is the notch itself and draws nothing: a black block would show in screenshots,
+    /// recordings, screen sharing and mirroring. Hover and clicks don't need pixels (the tracking
+    /// area and the panel's rect take them).
+    func testHiddenNotchIsFullyTransparent() {
+        let actions = IslandViewState()
+        let wc = IslandWindowController(placement: .notch(screenID: "1", rect: ownerNotch),
+                                        actions: actions, orderFront: false)
+        wc.show(.notch, animated: false)
+        let size = wc.host.bounds.size
+        XCTAssertEqual(size, wc.layout.size(for: .notch))
+        var points: [CGPoint] = []
+        for fx in stride(from: 0.0, through: 1.0, by: 0.25) {
+            for fy in stride(from: 0.0, through: 1.0, by: 0.25) {
+                points.append(CGPoint(x: min(size.width - 0.5, size.width * fx), y: min(size.height - 0.5, size.height * fy)))
+            }
+        }
+        let a = alphas(of: wc.host, at: points)
+        XCTAssertEqual(a, Array(repeating: 0, count: points.count), "hidden: every pixel clear")
+        XCTAssertNotNil(wc.host.hoverArea, "the hover area is there without any drawing")
+        wc.close()
+    }
+
     // MARK: - The panel is sized to the shape (fallback C)
 
     func testPanelFollowsTheShape() {

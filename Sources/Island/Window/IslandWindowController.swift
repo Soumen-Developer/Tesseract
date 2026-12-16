@@ -5,14 +5,15 @@ import TesseractCore
 
 let islandWindowLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "island")
 
-/// What the island draws on one screen. `none` draws nothing (and so takes no hover or clicks).
+/// What the island draws on one screen. `none` shows no panel (and so takes no hover or clicks);
+/// `notch` is a clear panel over the notch: nothing drawn, but it takes hover and clicks.
 /// `expandedWithTimer` is the open island with a track and a running timer: a timer row taller.
 enum IslandShapeState: Equatable {
     case none, notch, compact, popup, expanded, expandedWithTimer
 
-    /// Hidden is the notch itself (a pill isn't shown at all). On a screen showing a full-screen app,
-    /// Hidden and Compact draw nothing; pop-ups and the open island still show. `timerRow`: the open
-    /// island shows Now Playing and a timer row below it.
+    /// Hidden is the notch itself, drawn clear (a pill isn't shown at all). On a screen showing a
+    /// full-screen app, Hidden and Compact show no panel; pop-ups and the open island still show.
+    /// `timerRow`: the open island shows Now Playing and a timer row below it.
     static func drawn(_ presentation: IslandPresentation, isPill: Bool, fullScreen: Bool,
                       timerRow: Bool = false) -> IslandShapeState {
         switch presentation {
@@ -97,6 +98,8 @@ struct IslandLayout: Equatable {
 @MainActor
 final class IslandPanelContent: ObservableObject {
     @Published var shape: IslandShapeState = .none
+    /// The shape is filled clear instead of black: Hidden (`notch`), once the panel has shrunk to it.
+    @Published var clear = false
 }
 
 /// One island panel for one placement. The panel is sized to the shape it shows (so it never blocks
@@ -149,19 +152,25 @@ final class IslandWindowController {
         // asynchronous, and a reset against the old, larger rect could still think the cursor is inside.
         let shrinks = target.width < oldSize.width || target.height < oldSize.height
         content.shape = shape
+        // Hidden draws nothing; it turns clear only after shrinking, so the island still visibly
+        // shrinks into the notch. Any other shape is black from the start.
+        if shape != .notch, content.clear { content.clear = false }
         if ordersFront, animated, isShown, panel.isVisible {
             let host = self.host
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Self.resizeDuration
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().setFrame(target, display: true)
-            } completionHandler: { [weak host] in
-                guard shrinks else { return }
-                MainActor.assumeIsolated { host?.resetHoverArea() }
+            } completionHandler: { [weak self, weak host] in
+                MainActor.assumeIsolated {
+                    if shrinks { host?.resetHoverArea() }
+                    if let self, self.shape == .notch, !self.content.clear { self.content.clear = true }
+                }
             }
         } else {
             panel.setFrame(target, display: ordersFront)
             if shrinks { host.resetHoverArea() }
+            if shape == .notch { content.clear = true }
         }
         if !isShown {
             isShown = true

@@ -58,6 +58,10 @@ public final class IslandController: ObservableObject {
 
     private var hoverTimer: Timer?
     private var hoverTimerExpands = false
+    /// The pointer is over the drawn shape (the last hover event said so).
+    private var hoverInside = false
+    /// The seek knob is being dragged: leaving the island doesn't close it until the drag ends.
+    private var seekDragging = false
     private var graceTimer: Timer?
     private var graceTimerDeadline: Date?
     private var popupTimer: Timer?
@@ -96,7 +100,7 @@ public final class IslandController: ObservableObject {
         fullScreen.onChange = { [weak self] ids in self?.fullScreenChanged(ids) }
         viewState.onHover = { [weak self] inside in self?.hoverChanged(inside) }
         viewState.onClick = { [weak self] in self?.islandClicked() }
-        viewState.onCollapse = { [weak self] in self?.collapseNow() }
+        viewState.onSeekDrag = { [weak self] active in self?.seekDragChanged(active) }
         viewState.onCommand = { [weak self] command in
             guard let self else { return }
             islandLog.info("control \(String(describing: command), privacy: .public)")
@@ -226,8 +230,16 @@ public final class IslandController: ObservableObject {
         setBluetoothAccess(bluetoothMonitor.currentAccess)
     }
 
+    /// The app is quitting: stop the music helper now (it gets SIGTERM before Tesseract exits). The
+    /// helper's parent watch stays as the net for a crash.
+    public func stopForQuit() {
+        nowPlaying.stop()
+    }
+
     private func tearDown() {
         cancelHoverTimer()
+        hoverInside = false
+        seekDragging = false
         clearTimer()
         if viewState.timerState.presetsShown { viewState.timerState.presetsShown = false }
         stopPowerMonitor()
@@ -255,6 +267,7 @@ public final class IslandController: ObservableObject {
         let next = IslandGeometry.placements(screens(), choice: s.screen)
         guard next != placements || windows.count != next.count else { return }
         cancelHoverTimer()   // a pending hover belonged to the old panels
+        hoverInside = false
         var kept: [IslandWindowController] = []
         for window in windows {
             if next.contains(window.placement), !kept.contains(where: { $0.placement == window.placement }) {
@@ -392,6 +405,7 @@ public final class IslandController: ObservableObject {
         syncPopupTimer()
         syncMinuteTimer()
         if hoverTimer != nil, !hoverTimerExpands, model.presentation != .expanded { cancelHoverTimer() }
+        if model.presentation != .expanded { seekDragging = false }   // the seek bar went with it
     }
 
     private func syncGraceTimer() {
@@ -694,6 +708,7 @@ public final class IslandController: ObservableObject {
     func hoverChanged(_ inside: Bool) {
         guard let s = settings, s.enabled else { return }
         islandLog.info("hover \(inside ? "in" : "out", privacy: .public)")
+        hoverInside = inside
         cancelHoverTimer()
         if inside {
             // Nothing playing and the timer off: hovering does nothing (and arms no timer).
@@ -704,12 +719,31 @@ public final class IslandController: ObservableObject {
                 self?.model.setExpanded(true)
             }
         } else {
-            guard model.presentation == .expanded else { return }
-            hoverTimerExpands = false
-            hoverTimer = oneShot(at: Date().addingTimeInterval(Self.collapseDelay)) { [weak self] in
-                self?.hoverTimer = nil
-                self?.model.setExpanded(false)
-            }
+            // Dragging the seek knob past the island's edge mustn't close it under the drag; the
+            // drag's end arms the close instead.
+            guard model.presentation == .expanded, !seekDragging else { return }
+            armCollapse()
+        }
+    }
+
+    /// A seek drag started or ended. While it runs, leaving the island doesn't close it; if the
+    /// pointer is outside when it ends, the island closes after the usual delay.
+    func seekDragChanged(_ active: Bool) {
+        guard settings?.enabled == true, active != seekDragging else { return }
+        seekDragging = active
+        if active {
+            if hoverTimer != nil, !hoverTimerExpands { cancelHoverTimer() }
+        } else if !hoverInside, model.presentation == .expanded {
+            armCollapse()
+        }
+    }
+
+    private func armCollapse() {
+        cancelHoverTimer()
+        hoverTimerExpands = false
+        hoverTimer = oneShot(at: Date().addingTimeInterval(Self.collapseDelay)) { [weak self] in
+            self?.hoverTimer = nil
+            self?.model.setExpanded(false)
         }
     }
 
@@ -740,11 +774,6 @@ public final class IslandController: ObservableObject {
         case .expanded: return "expanded"
         case let .popup(alert): return "popup.\(alert.kind)"
         }
-    }
-
-    private func collapseNow() {
-        cancelHoverTimer()
-        model.setExpanded(false)
     }
 
     private func cancelHoverTimer() {

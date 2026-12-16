@@ -66,10 +66,11 @@ final class IslandViewState: ObservableObject {
 
     var onHover: (Bool) -> Void = { _ in }
     var onClick: () -> Void = {}
-    var onCollapse: () -> Void = {}
     var onCommand: (NowPlayingCommand) -> Void = { _ in }
     /// Seek to this many seconds.
     var onSeek: (Double) -> Void = { _ in }
+    /// A seek drag started (true) or ended (false); the island doesn't close on hover-out meanwhile.
+    var onSeekDrag: (Bool) -> Void = { _ in }
     /// Bring the player app to the front.
     var onOpenPlayer: () -> Void = {}
     /// Start a timer of this many seconds (a preset in the open island).
@@ -91,7 +92,12 @@ struct IslandRootView: View {
         let shapeState = content.shape
         let radii = layout.radii(for: shapeState)
         let shape = IslandShape(topRadius: radii.top, bottomRadius: radii.bottom)
-        shape.fill(Color.black)
+        // Hidden (the notch shape) draws nothing once the panel has shrunk to it (`content.clear`): the
+        // real notch is already black, and a black block would show in screenshots, recordings, screen
+        // sharing and mirroring. Hover still works (the hosting view's tracking area doesn't depend on
+        // drawing) and so do clicks (the window server delivers them over the panel's clear pixels,
+        // gate G2; `contentShape` below covers SwiftUI).
+        shape.fill(content.clear ? Color.clear : Color.black)
             .overlay(alignment: .top) { inner(shapeState) }
             .overlay {
                 if layout.isPill {

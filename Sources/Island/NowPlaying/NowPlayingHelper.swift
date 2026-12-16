@@ -114,7 +114,8 @@ public final class NowPlayingHelper {
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
             let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { helperLog.error("helper stderr: \(text, privacy: .public)") }
+            // The text can quote payload values (titles, artists): private, only the label is public.
+            if !text.isEmpty { helperLog.error("helper stderr: \(text, privacy: .private)") }
         }
         p.terminationHandler = { [weak self] finished in
             let status = finished.terminationStatus

@@ -82,10 +82,13 @@ public struct WiFiAlertFilter {
         return latest ? .wifiConnected : .wifiDisconnected
     }
 
-    /// Sleep/wake: changes observed before `until` update the baseline silently.
+    /// Sleep/wake: changes observed before `until` update the baseline silently. A change still
+    /// settling is dropped and the last state seen becomes the baseline, so the next real change is
+    /// measured against what is true now (not missed, and no spurious pop-up from a stale baseline).
     public mutating func suppress(until: Date) {
         suppressUntil = until
         settleDeadline = nil
+        if let latest { reported = latest }
     }
 }
 

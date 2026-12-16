@@ -5,15 +5,21 @@ import TesseractCore
 /// Which screens show a full-screen app. There's no notification for that, so on a space change, an
 /// app activation and a screen change (`refresh()`, called by the controller) it makes one
 /// `CGWindowListCopyWindowInfo` call and looks for a visible layer-0 window of a regular (Dock) app
-/// covering a whole screen. Window bounds need no Screen Recording permission. Observes only between
-/// `start()` and `stop()`; no polling.
+/// other than Tesseract that covers either
+/// - the whole screen, or
+/// - on a notched screen, the whole screen below the notch (the frame minus the top `safeTop`): that's
+///   where macOS puts a full-screen app there, as the notch hides anything level with it.
+/// Window bounds need no Screen Recording permission. Observes only between `start()` and `stop()`;
+/// no polling.
 ///
 /// Limits, by design (the spec's fallback is to keep the island visible):
-/// - On a notched built-in screen a full-screen app sits below the notch, so its bounds aren't the
-///   screen's frame and it isn't detected there.
+/// - A window zoomed to fill the space under the menu bar isn't matched: the menu bar is a point
+///   taller than the notch (33 pt against 32 on a 13-inch MacBook Air), so such a window starts lower.
 /// - Background and accessory apps are ignored: some keep a clear overlay window covering every
 ///   screen at layer 0 (seen at gate G2: an automation agent), which would otherwise hide the island
 ///   everywhere.
+/// - The Window Server's menu-bar window going missing is not used as a sign: with "Automatically
+///   hide and show the menu bar" set to Always it is missing on every screen, all the time.
 @MainActor
 final class FullScreenDetector {
     private(set) var fullScreenIDs: Set<String> = []
@@ -83,9 +89,15 @@ final class FullScreenDetector {
         guard let primary = screens.first(where: { $0.frame.origin == .zero }) ?? screens.first(where: \.isMain)
         else { return [] }
         let primaryHeight = primary.frame.maxY
-        let cgFrames = screens.map { s in
-            (s.id, CGRect(x: s.frame.minX, y: primaryHeight - s.frame.maxY,
-                          width: s.frame.width, height: s.frame.height))
+        // Per screen, the full-screen bounds in CG coordinates: the frame, and on a notched screen
+        // also the frame below the notch.
+        let cgFrames: [(String, CGRect)] = screens.flatMap { s -> [(String, CGRect)] in
+            let frame = CGRect(x: s.frame.minX, y: primaryHeight - s.frame.maxY,
+                               width: s.frame.width, height: s.frame.height)
+            guard s.safeTop > 0 else { return [(s.id, frame)] }
+            let belowNotch = CGRect(x: frame.minX, y: frame.minY + s.safeTop,
+                                    width: frame.width, height: frame.height - s.safeTop)
+            return [(s.id, frame), (s.id, belowNotch)]
         }
         var result: Set<String> = []
         for window in windows {
@@ -94,7 +106,7 @@ final class FullScreenDetector {
                   let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   let dict = window[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary) else { continue }
-            let matched = cgFrames.filter { Self.same(bounds, $0.1) }.map(\.0)
+            let matched = Set(cgFrames.filter { Self.same(bounds, $0.1) }.map(\.0))
             // Only now ask who owns it: one app lookup per screen-sized window, not per window.
             if !matched.isEmpty, isRegularApp(pid) { result.formUnion(matched) }
         }

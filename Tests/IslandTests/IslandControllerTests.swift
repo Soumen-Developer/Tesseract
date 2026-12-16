@@ -132,6 +132,47 @@ final class IslandControllerTests: XCTestCase {
         XCTAssertEqual(c.model.presentation, .hidden)
     }
 
+    func testSeekDragHoldsOffTheHoverOutCollapse() {
+        let screens = [ownerMac]
+        let c = makeController { screens }
+        var s = IslandSettings()
+        s.hoverDelay = 0.1
+        c.apply(s)
+        c.islandClicked()
+        XCTAssertEqual(c.model.presentation, .expanded)
+        c.viewState.onSeekDrag(true)
+        c.hoverChanged(false)   // the knob was dragged past the island's edge
+        wait(0.45)
+        XCTAssertEqual(c.model.presentation, .expanded, "no collapse while the seek drag is on")
+        c.viewState.onSeekDrag(false)   // released outside: now it closes after the usual delay
+        XCTAssertEqual(c.model.presentation, .expanded)
+        wait(0.45)
+        XCTAssertEqual(c.model.presentation, .hidden)
+    }
+
+    func testSeekDragEndingInsideKeepsTheIslandOpen() {
+        let screens = [ownerMac]
+        let c = makeController { screens }
+        c.apply(IslandSettings())
+        c.islandClicked()
+        c.viewState.onSeekDrag(true)
+        c.hoverChanged(false)
+        c.hoverChanged(true)   // back inside before the release
+        c.viewState.onSeekDrag(false)
+        wait(0.45)
+        XCTAssertEqual(c.model.presentation, .expanded)
+    }
+
+    func testStopForQuitStopsNowPlaying() {
+        let screens = [ownerMac]
+        let c = makeController { screens }
+        c.apply(IslandSettings())
+        XCTAssertEqual(c.nowPlaying.source, .spotifyAndMusic, "no helper here: the fallback runs")
+        c.stopForQuit()
+        XCTAssertEqual(c.nowPlaying.source, .off)
+        XCTAssertNil(c.nowPlaying.helperPID)
+    }
+
     func testClickTogglesWhenHoverOpeningIsOff() {
         let screens = [ownerMac]
         let c = makeController { screens }
@@ -209,13 +250,29 @@ final class IslandControllerTests: XCTestCase {
                       window(externalCG, layer: 25)],
             screens: screens, isRegularApp: regular)
         XCTAssertEqual(full, ["built-in"], "only layer-0 windows count")
-        let none = FullScreenDetector.fullScreenIDs(
-            windows: [window(CGRect(x: 0, y: 32, width: 1470, height: 924))], screens: screens, isRegularApp: regular)
-        XCTAssertEqual(none, [], """
-            a window below the notch isn't matched: on a notched screen a full-screen app also sits below \
-            the notch, so it goes undetected there and the island stays visible (the spec's fallback)
-            """)
         let ext = FullScreenDetector.fullScreenIDs(windows: [window(externalCG)], screens: screens, isRegularApp: regular)
         XCTAssertEqual(ext, ["external"])
+    }
+
+    func testFullScreenAppBelowTheNotchIsMatched() {
+        let screens = [ownerMac, external(isMain: false)]
+        func window(_ r: CGRect, pid: Int32 = 100) -> [String: Any] {
+            [kCGWindowLayer as String: 0, kCGWindowAlpha as String: 1.0, kCGWindowOwnerPID as String: pid,
+             kCGWindowBounds as String: r.dictionaryRepresentation as NSDictionary]
+        }
+        let regular: (pid_t) -> Bool = { $0 == 100 }
+        func ids(_ r: CGRect, pid: Int32 = 100) -> Set<String> {
+            FullScreenDetector.fullScreenIDs(windows: [window(r, pid: pid)], screens: screens, isRegularApp: regular)
+        }
+        // On a notched screen macOS places a full-screen app below the notch: the screen minus safeTop.
+        XCTAssertEqual(ids(CGRect(x: 0, y: 32, width: 1470, height: 924)), ["built-in"])
+        XCTAssertEqual(ids(CGRect(x: 0, y: 32, width: 1470, height: 924), pid: 200), [],
+                       "only a regular (Dock) app other than Tesseract counts")
+        // A window zoomed to fill the space under the menu bar (33 pt here, a point taller than the
+        // notch) isn't full screen: the menu bar is still there.
+        XCTAssertEqual(ids(CGRect(x: 0, y: 33, width: 1470, height: 923)), [])
+        XCTAssertEqual(ids(CGRect(x: 0, y: 33, width: 1470, height: 872)), [])
+        // No notch, no below-the-notch rule: a window under a 32 pt strip of the external screen isn't matched.
+        XCTAssertEqual(ids(CGRect(x: -1920, y: 956 - 1045 + 32, width: 1920, height: 1048)), [])
     }
 }

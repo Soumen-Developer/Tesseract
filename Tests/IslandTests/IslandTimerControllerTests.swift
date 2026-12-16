@@ -160,7 +160,8 @@ final class IslandTimerControllerTests: XCTestCase {
         c.islandClicked()   // opens the island
         XCTAssertEqual(c.model.presentation, .expanded)
         XCTAssertNil(c.minuteTimerDeadlineForTesting, "none while open")
-        c.viewState.onCollapse()
+        c.hoverChanged(false)   // the mouse leaves: closes after 0.3 s
+        RunLoop.main.run(until: Date().addingTimeInterval(0.45))
         XCTAssertEqual(c.model.presentation, .compact(.timer))
         XCTAssertNotNil(c.minuteTimerDeadlineForTesting)
 

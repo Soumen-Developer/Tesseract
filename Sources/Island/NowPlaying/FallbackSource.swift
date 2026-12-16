@@ -37,11 +37,16 @@ public final class FallbackSource {
         tokens = []
     }
 
-    /// Runs one control script off the main actor. The first call to an app makes macOS ask the user
-    /// ("Tesseract wants to control Spotify"). True if the script ran without error.
+    /// The one queue every control script runs on: `NSAppleScript` isn't thread-safe, so scripts run
+    /// one at a time, in the order they were pressed.
+    private nonisolated static let scriptQueue = DispatchQueue(label: "io.github.soumen-developer.tesseract.applescript",
+                                                               qos: .userInitiated)
+
+    /// Runs one control script off the main actor, on `scriptQueue`. The first call to an app makes
+    /// macOS ask the user ("Tesseract wants to control Spotify"). True if the script ran without error.
     public nonisolated static func runAppleScript(_ source: String) async -> Bool {
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
+            scriptQueue.async {
                 var error: NSDictionary?
                 let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
                 continuation.resume(returning: result != nil && error == nil)

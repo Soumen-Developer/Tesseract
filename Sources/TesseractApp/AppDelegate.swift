@@ -189,6 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // On quit nothing is restored on purpose: the system wallpaper keeps the still frame so the
     // lock screen keeps matching.
 
+    /// Quitting: the music helper gets SIGTERM now, before Tesseract exits (its parent watch is the
+    /// net for a crash or `kill -9`).
+    func applicationWillTerminate(_ notification: Notification) {
+        state?.island.stopForQuit()
+    }
+
     // MARK: - Windows (one instance each, kept for the app's lifetime)
 
     func openSettings() {

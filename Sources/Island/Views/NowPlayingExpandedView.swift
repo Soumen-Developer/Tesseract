@@ -128,7 +128,8 @@ private struct NowPlayingPanel: View {
             }
             if let duration = info.duration {
                 SeekRow(info: info, duration: duration,
-                        draggable: NowPlayingControls.canDrag(info, seekHidden: seekHidden)) { seconds in
+                        draggable: NowPlayingControls.canDrag(info, seekHidden: seekHidden),
+                        onDragActive: { actions.onSeekDrag($0) }) { seconds in
                     actions.onSeek(seconds)
                 }
             }
@@ -184,6 +185,9 @@ private struct SeekRow: View {
     let info: NowPlayingInfo
     let duration: Double
     let draggable: Bool
+    /// The drag started (true) or ended (false), so the island stays open while the knob is dragged
+    /// past its edge.
+    let onDragActive: (Bool) -> Void
     let onSeek: (Double) -> Void
 
     @State private var scrub = SeekScrub()
@@ -202,7 +206,13 @@ private struct SeekRow: View {
         .font(.system(size: 10, weight: .medium).monospacedDigit())
         .foregroundColor(.white.opacity(0.55))
         .onChange(of: SeekScrub.Reading(info)) { scrub.readingChanged($0) }
-        .onChange(of: draggable) { _ in scrub.reset() }
+        .onChange(of: draggable) { _ in
+            if scrub.dragging != nil { onDragActive(false) }
+            scrub.reset()
+        }
+        .onDisappear {
+            if scrub.dragging != nil { onDragActive(false) }
+        }
     }
 
     private func row(now: Date) -> some View {
@@ -212,7 +222,10 @@ private struct SeekRow: View {
             Text(NowPlayingControls.time(shown * duration))
                 .frame(width: 40, alignment: .trailing)
             SeekBar(fraction: shown, draggable: draggable,
-                    onDrag: { scrub.drag(to: $0) },
+                    onDrag: { fraction in
+                        if scrub.dragging == nil { onDragActive(true) }
+                        scrub.drag(to: fraction)
+                    },
                     onRelease: release)
             Text(NowPlayingControls.time(duration))
                 .frame(width: 40, alignment: .leading)
@@ -221,6 +234,7 @@ private struct SeekRow: View {
 
     private func release(_ fraction: Double) {
         let f = scrub.release(at: fraction, reading: SeekScrub.Reading(info), now: Date())
+        onDragActive(false)
         onSeek(f * duration)
         // A one-shot, only after a release: drop the spot if the player never reports back.
         DispatchQueue.main.asyncAfter(deadline: .now() + SeekScrub.pendingLimit) {

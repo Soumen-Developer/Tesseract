@@ -100,6 +100,30 @@ final class IslandAlertsTests: XCTestCase {
         XCTAssertEqual(f.settle(now: t.addingTimeInterval(33)), .wifiConnected)
     }
 
+    /// A change seen just before sleep is dropped by the wake suppression, and the baseline becomes
+    /// what was last seen; so the next real change after wake is reported, not swallowed.
+    func testWakeSuppressionTakesTheLatestStateAsBaseline() {
+        var f = WiFiAlertFilter()
+        f.observe(connected: false, at: t)
+        f.observe(connected: true, at: t.addingTimeInterval(1))   // pending when the Mac sleeps
+        f.suppress(until: t.addingTimeInterval(7))
+        XCTAssertNil(f.settle(now: t.addingTimeInterval(8)), "the pending change is dropped, silently")
+        f.observe(connected: false, at: t.addingTimeInterval(20))   // a real disconnect later on
+        XCTAssertEqual(f.settle(now: t.addingTimeInterval(23)), .wifiDisconnected)
+    }
+
+    /// Without the new baseline, a later flap (down and straight back up) would end on a state that
+    /// differs from the stale baseline and pop up a spurious "connected".
+    func testWakeSuppressionThenFlapIsSilent() {
+        var f = WiFiAlertFilter()
+        f.observe(connected: false, at: t)
+        f.observe(connected: true, at: t.addingTimeInterval(1))   // pending when the Mac sleeps
+        f.suppress(until: t.addingTimeInterval(7))
+        f.observe(connected: false, at: t.addingTimeInterval(20))
+        f.observe(connected: true, at: t.addingTimeInterval(21))   // a 1 s flap
+        XCTAssertNil(f.settle(now: t.addingTimeInterval(24)))
+    }
+
     func testWakeSuppressesBluetoothBurst() {
         var g = BluetoothAlertGate()
         g.started(at: t)
