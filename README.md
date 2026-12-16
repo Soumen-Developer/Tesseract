@@ -314,7 +314,11 @@ and asks for nothing until you switch on a feature that needs it.
 
 On a screen without a notch (an older Mac, an external display, a MacBook closed on a display)
 the island is a floating pill just below the menu bar, shown only while it has something to show.
-Over a full-screen app the compact island hides; pop-ups still show.
+Over a full-screen app the compact island hides; pop-ups still show. Tesseract tells a screen
+is showing a full-screen app by its window filling the screen (on a notched screen, the screen
+below the notch), checked when you switch spaces or apps and when screens change. While hidden
+over the notch the island draws nothing, so it doesn't show in screenshots, recordings or
+screen sharing.
 
 ### The choices
 
@@ -360,8 +364,10 @@ song-change messages those two apps send anyway. The Island page says which sour
 "Source: All music apps" or "Source: Spotify and Music only". In the fallback there's no real
 artwork, and Music has no seek bar until Automation is allowed.
 
-Some players don't accept every command. When one ignores a button, that button hides and the
-Island page says "This player can't be controlled from the island." Nothing breaks.
+Some players don't accept every command. When one ignores a button twice in a row, that
+button hides (until the player changes) and the Island page says "This player can't be
+controlled from the island." Previous restarting the current song counts as working. Nothing
+breaks.
 
 To check the helper on your Mac, run
 `/Applications/Tesseract.app/Contents/MacOS/Tesseract --now-playing-check` (see

@@ -16,7 +16,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Now Playing from any app**: the song or video playing in Spotify, Music, a browser or a
   podcast app, with artwork, play/pause, next, previous and a seek bar. If the music helper can't
   run on your Mac, Tesseract falls back to Spotify and Music only, and the Island page says so.
-  Buttons a player doesn't accept are hidden instead of failing.
+  Buttons a player ignores twice in a row are hidden instead of failing.
+- Over a full-screen app (filling the screen, or on a notched screen the screen below the
+  notch) the compact island hides; pop-ups still show. Hidden in the notch, the island draws
+  nothing, so it doesn't show in screenshots, recordings or screen sharing.
 - **Pop-ups** for plugging in and unplugging, a full battery and low battery (20 % and 10 %),
   Bluetooth devices connecting and disconnecting (off by default), and Wi-Fi connecting or
   dropping. Devices and Wi-Fi reconnecting after sleep don't set off a burst of pop-ups.
@@ -36,7 +39,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Tesseract now bundles a small music helper** (mediaremote-adapter, BSD-3, credited in
   `ATTRIBUTION.md`) to read Now Playing for every app. It runs only while the island and Now
-  Playing are both on, and it quits with Tesseract, even after a crash.
+  Playing are both on, and it quits with Tesseract (stopped on quit, and even after a crash).
 - **Two new permission prompts, only when used:** Bluetooth, when you switch on Bluetooth alerts,
   and Automation ("Tesseract wants to control Spotify"), the first time you press a control while
   Now Playing uses the Spotify and Music fallback. Nothing new is asked at launch.
