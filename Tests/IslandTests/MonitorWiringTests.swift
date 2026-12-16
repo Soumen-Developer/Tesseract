@@ -191,14 +191,14 @@ final class MonitorWiringTests: XCTestCase {
                        "Battery low · 17 %")
     }
 
-    func testSwitchingWiFiOffDropsQueued() {
+    func testSwitchingWiFiOffDropsQueued() throws {
         let c = makeController()
         var s = IslandSettings()
         c.apply(s)
         fakes.onReading(onAC(50))
         fakes.onWiFi(true)            // the first update is the current state
         fakes.onWiFi(false)
-        let deadline = try! XCTUnwrap(c.wifiSettleDeadlineForTesting, "one one-shot timer for the settle deadline")
+        let deadline = try XCTUnwrap(c.wifiSettleDeadlineForTesting, "one one-shot timer for the settle deadline")
         fakes.onReading(onBattery(50))   // shown first
         c.wifiSettleTimerFired(now: deadline)
         XCTAssertEqual(c.model.presentation, .popup(.unplugged(percent: 50)), "Wi-Fi waits behind the shown pop-up")
@@ -211,22 +211,22 @@ final class MonitorWiringTests: XCTestCase {
         XCTAssertEqual(c.model.presentation, .hidden, "the queued Wi-Fi pop-up was dropped")
     }
 
-    func testWiFiShownAfterSettle() {
+    func testWiFiShownAfterSettle() throws {
         let c = makeController()
         c.apply(IslandSettings())
         fakes.onWiFi(false)
         fakes.onWiFi(true)
-        let deadline = try! XCTUnwrap(c.wifiSettleDeadlineForTesting)
+        let deadline = try XCTUnwrap(c.wifiSettleDeadlineForTesting)
         c.wifiSettleTimerFired(now: deadline)
         XCTAssertEqual(c.model.presentation, .popup(.wifiConnected))
     }
 
-    func testWiFiSettleHeldUpBySleepIsQuiet() {
+    func testWiFiSettleHeldUpBySleepIsQuiet() throws {
         let c = makeController()
         c.apply(IslandSettings())
         fakes.onWiFi(true)
         fakes.onWiFi(false)
-        let deadline = try! XCTUnwrap(c.wifiSettleDeadlineForTesting)
+        let deadline = try XCTUnwrap(c.wifiSettleDeadlineForTesting)
         c.wifiSettleTimerFired(now: deadline.addingTimeInterval(600))   // the Mac slept past the deadline
         XCTAssertEqual(c.model.presentation, .hidden)
         fakes.onWiFi(false)   // the same state again is no change
@@ -325,5 +325,67 @@ final class MonitorWiringTests: XCTestCase {
         XCTAssertNil(PowerSourceMonitor.reading(from: ["Type": "UPS", "Current Capacity": 1, "Max Capacity": 2]),
                      "only the internal battery counts")
         XCTAssertNil(PowerSourceMonitor.reading(from: ["Type": "InternalBattery", "Max Capacity": 0]))
+    }
+}
+
+/// A registration that records being withdrawn.
+final class FakeToken: BluetoothNotificationToken {
+    private(set) var unregistered = 0
+    func unregister() { unregistered += 1 }
+}
+
+@MainActor
+final class MonitorInternalsTests: XCTestCase {
+    private let airPods = BluetoothMonitor.Device(key: "aa-bb", name: "AirPods", major: 0x04, minor: 0x01)
+
+    /// IOBluetooth may report already-connected devices from inside the connect registration; those
+    /// devices must still get a disconnect notification. No real Bluetooth: the registration is faked.
+    func testDeviceReportedDuringStartGetsDisconnectRegistration() {
+        var events: [Bool] = []
+        let connectToken = FakeToken()
+        var disconnectTokens: [FakeToken] = []
+        let airPods = self.airPods
+        let monitor = BluetoothMonitor(onEvent: { connected, _, _, _ in events.append(connected) },
+                                       registerConnect: { monitor in
+            monitor.connected(airPods) {
+                let token = FakeToken()
+                disconnectTokens.append(token)
+                return token
+            }
+            return connectToken
+        })
+        monitor.start()
+        XCTAssertEqual(monitor.disconnectRegistrationCount, 1, "the device connected at start can report its disconnect")
+        XCTAssertEqual(events, [true])
+
+        monitor.connected(airPods) { XCTFail("one disconnect notification per device"); return nil }
+        monitor.disconnected(airPods)
+        XCTAssertEqual(monitor.disconnectRegistrationCount, 0)
+        XCTAssertEqual(events, [true, true, false])
+
+        monitor.connected(airPods) {
+            let token = FakeToken()
+            disconnectTokens.append(token)
+            return token
+        }
+        monitor.stop()
+        XCTAssertEqual(connectToken.unregistered, 1, "stop unregisters the connect notification")
+        XCTAssertEqual(disconnectTokens.last?.unregistered, 1, "and every disconnect notification")
+        XCTAssertEqual(monitor.disconnectRegistrationCount, 0)
+        monitor.connected(airPods) { XCTFail("nothing registers after stop"); return nil }
+        XCTAssertEqual(events, [true, true, false, true], "and nothing is reported after stop")
+    }
+
+    /// NWPathMonitor also fires for DNS, gateway or address changes with the status unchanged; only
+    /// status changes go on.
+    func testWiFiForwardsOnlyStatusChanges() {
+        var changes: [Bool] = []
+        let monitor = WiFiMonitor(onChange: { changes.append($0) })
+        monitor.pathUpdated(connected: true)
+        monitor.pathUpdated(connected: true)
+        monitor.pathUpdated(connected: false)
+        monitor.pathUpdated(connected: false)
+        monitor.pathUpdated(connected: true)
+        XCTAssertEqual(changes, [true, false, true])
     }
 }

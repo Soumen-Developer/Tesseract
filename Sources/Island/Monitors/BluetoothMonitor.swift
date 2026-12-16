@@ -2,25 +2,57 @@ import CoreBluetooth
 import Foundation
 import IOBluetooth
 
+/// A registered notification that can be withdrawn (`IOBluetoothUserNotification`, or a test fake).
+protocol BluetoothNotificationToken: AnyObject {
+    func unregister()
+}
+
+extension IOBluetoothUserNotification: BluetoothNotificationToken {}
+
 /// Bluetooth devices connecting and disconnecting, through IOBluetooth user notifications: one for
 /// connections, and one disconnect notification per connected device. Making a monitor touches
 /// nothing; the first IOBluetooth call is in `start`, which is what makes macOS 14+ ask for Bluetooth
 /// access, so the controller makes and starts one only when Bluetooth alerts are switched on. Every
 /// returned notification is kept and unregistered on `stop`.
 ///
-/// Devices already connected are reported (as connected) right after `start`; the controller's
-/// `BluetoothAlertGate` keeps those quiet. Device names are handed on for the pop-up only.
+/// Devices already connected are reported (as connected) right after `start`, possibly from inside
+/// the register call itself; the controller's `BluetoothAlertGate` keeps those quiet. Device names are
+/// handed on for the pop-up only.
 @MainActor
 public final class BluetoothMonitor: NSObject, IslandBluetoothMonitoring {
     public enum Access: Equatable { case allowed, denied, unknown }
 
-    private let onEvent: (_ connected: Bool, _ name: String, _ major: UInt32, _ minor: UInt32) -> Void
-    private var connectNotification: IOBluetoothUserNotification?
-    /// Disconnect notifications by device address.
-    private var disconnectNotifications: [String: IOBluetoothUserNotification] = [:]
+    /// What the monitor needs from one device.
+    struct Device {
+        let key: String
+        let name: String
+        let major: UInt32
+        let minor: UInt32
+    }
 
-    public init(onEvent: @escaping (_ connected: Bool, _ name: String, _ major: UInt32, _ minor: UInt32) -> Void) {
+    typealias RegisterConnect = @MainActor (BluetoothMonitor) -> BluetoothNotificationToken?
+
+    private let onEvent: (_ connected: Bool, _ name: String, _ major: UInt32, _ minor: UInt32) -> Void
+    private let registerConnect: RegisterConnect
+    /// Set before registering, so devices reported from inside the register call are handled.
+    private var running = false
+    private var connectNotification: BluetoothNotificationToken?
+    /// Disconnect notifications by device address.
+    private var disconnectNotifications: [String: BluetoothNotificationToken] = [:]
+
+    public convenience init(onEvent: @escaping (_ connected: Bool, _ name: String, _ major: UInt32, _ minor: UInt32) -> Void) {
+        self.init(onEvent: onEvent, registerConnect: { monitor in
+            IOBluetoothDevice.register(forConnectNotifications: monitor,
+                                       selector: #selector(BluetoothMonitor.deviceConnected(_:device:)))
+        })
+    }
+
+    /// `registerConnect` registers for connect notifications (tests pass a fake that never touches
+    /// Bluetooth).
+    init(onEvent: @escaping (_ connected: Bool, _ name: String, _ major: UInt32, _ minor: UInt32) -> Void,
+         registerConnect: @escaping RegisterConnect) {
         self.onEvent = onEvent
+        self.registerConnect = registerConnect
         super.init()
     }
 
@@ -42,13 +74,17 @@ public final class BluetoothMonitor: NSObject, IslandBluetoothMonitoring {
 
     public var currentAccess: Access { Self.access }
 
+    /// Test hook: how many devices have a disconnect notification.
+    var disconnectRegistrationCount: Int { disconnectNotifications.count }
+
     public func start() {
-        guard connectNotification == nil else { return }
-        connectNotification = IOBluetoothDevice.register(forConnectNotifications: self,
-                                                         selector: #selector(deviceConnected(_:device:)))
+        guard !running else { return }
+        running = true
+        connectNotification = registerConnect(self)
     }
 
     public func stop() {
+        running = false
         connectNotification?.unregister()
         connectNotification = nil
         for notification in disconnectNotifications.values { notification.unregister() }
@@ -56,28 +92,35 @@ public final class BluetoothMonitor: NSObject, IslandBluetoothMonitoring {
     }
 
     @objc private func deviceConnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        guard connectNotification != nil else { return }
-        let key = Self.key(for: device)
-        if disconnectNotifications[key] == nil,
-           let notification = device.register(forDisconnectNotification: self,
-                                               selector: #selector(deviceDisconnected(_:device:))) {
-            disconnectNotifications[key] = notification
+        connected(Self.device(device)) {
+            device.register(forDisconnectNotification: self, selector: #selector(self.deviceDisconnected(_:device:)))
         }
-        report(device, connected: true)
     }
 
     @objc private func deviceDisconnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        guard connectNotification != nil else { return }
         note.unregister()
-        disconnectNotifications[Self.key(for: device)] = nil
-        report(device, connected: false)
+        disconnected(Self.device(device))
     }
 
-    private func report(_ device: IOBluetoothDevice, connected: Bool) {
-        onEvent(connected, device.name ?? "Bluetooth device", device.deviceClassMajor, device.deviceClassMinor)
+    /// A device connected: register its disconnect notification (once per device), then report it.
+    func connected(_ device: Device, registerDisconnect: () -> BluetoothNotificationToken?) {
+        guard running else { return }
+        if disconnectNotifications[device.key] == nil, let notification = registerDisconnect() {
+            disconnectNotifications[device.key] = notification
+        }
+        onEvent(true, device.name, device.major, device.minor)
     }
 
-    private static func key(for device: IOBluetoothDevice) -> String {
-        device.addressString ?? String(describing: ObjectIdentifier(device))
+    /// A device disconnected; its notification has fired (and was unregistered by the caller).
+    func disconnected(_ device: Device) {
+        guard running else { return }
+        disconnectNotifications[device.key] = nil
+        onEvent(false, device.name, device.major, device.minor)
+    }
+
+    private static func device(_ device: IOBluetoothDevice) -> Device {
+        Device(key: device.addressString ?? String(describing: ObjectIdentifier(device)),
+               name: device.name ?? "Bluetooth device",
+               major: device.deviceClassMajor, minor: device.deviceClassMinor)
     }
 }

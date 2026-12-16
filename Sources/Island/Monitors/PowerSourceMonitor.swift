@@ -17,7 +17,10 @@ public final class PowerSourceMonitor: IslandAlertMonitor {
     }
 
     deinit {
-        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode) }
+        if let source {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
+            CFRunLoopSourceInvalidate(source)
+        }
     }
 
     /// True when the power sources include an internal battery (`kIOPSInternalBatteryType`).
@@ -42,6 +45,7 @@ public final class PowerSourceMonitor: IslandAlertMonitor {
     public func stop() {
         guard let source else { return }
         CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
+        CFRunLoopSourceInvalidate(source)
         self.source = nil
         last = nil
     }
