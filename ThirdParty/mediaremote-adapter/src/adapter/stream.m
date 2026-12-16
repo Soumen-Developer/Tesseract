@@ -1,3 +1,5 @@
+// Modified for Tesseract: exit when the parent process exits.
+// (adapter_stream now calls mra_exit_with_parent() first.)
 // Copyright (c) 2025 Jonas van den Berg
 // This file is licensed under the BSD 3-Clause License.
 
@@ -11,6 +13,7 @@
 #import "adapter/globals.h"
 #import "adapter/keys.h"
 #import "adapter/now_playing.h"
+#import "adapter/parent_watch.h"
 #import "private/MediaRemote.h"
 #import "test/NowPlayingTest.h"
 #import "utility/Debounce.h"
@@ -147,6 +150,7 @@ static MetadataStats compareIdentifyingTrackKeys(NSDictionary *prev,
 }
 
 extern void adapter_stream() {
+    mra_exit_with_parent();
 
     // Get ADAPTER_TEST_MODE as a boolean and set BOOL isTestMode
     BOOL isTestMode = NO;

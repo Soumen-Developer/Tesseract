@@ -52,6 +52,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/$APP_NAME"
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
+echo "==> Building the music helper"
+"$ROOT/scripts/build-helper.sh" "$APP/Contents/Resources/MediaRemoteAdapter"
+
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -85,6 +88,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Tesseract uses this to play, pause and skip songs from the notch island.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Tesseract uses this to show a pop-up when a Bluetooth device connects or disconnects.</string>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 the Tesseract contributors. GPL-3.0-only.</string>
 </dict>
@@ -102,7 +109,7 @@ if ! grep -qF "\"$IDENTITY\"" <<< "$IDENTITIES"; then
     IDENTITY="-"
 fi
 echo "==> Signing with \"$IDENTITY\""
-codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$APP"
+codesign --force --options runtime --timestamp=none --entitlements "$ROOT/Resources/Tesseract.entitlements" --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 
 echo "==> Zipping"
