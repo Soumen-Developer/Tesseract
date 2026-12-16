@@ -7,6 +7,9 @@ import ImageIO
 final class ArtworkCache {
     /// The side of the cached image, in pixels.
     nonisolated static let side: CGFloat = 128
+    /// The thumbnail's long side never exceeds this, however extreme the aspect ratio (a long strip
+    /// then comes out with a short side under `side`, and the square crop scales it up a little).
+    nonisolated static let maxThumbnailPixels: CGFloat = side * 4
 
     private let decode: (Data) -> NSImage?
     private var key: String?
@@ -19,9 +22,9 @@ final class ArtworkCache {
         self.decode = decode
     }
 
-    /// The bytes as a thumbnail whose short side is at least `side` pixels (its long side is capped
-    /// at `side` times the aspect ratio, so the square crop needs no upscaling), with the file's
-    /// orientation applied. A square cover comes out at exactly `side` × `side`.
+    /// The bytes as a thumbnail with the file's orientation applied. Its long side is `side` times the
+    /// aspect ratio, so the short side reaches `side` and the square crop needs no upscaling, but
+    /// never more than `maxThumbnailPixels`. A square cover comes out at exactly `side` × `side`.
     nonisolated static func thumbnail(_ data: Data) -> NSImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0 else { return nil }
@@ -29,7 +32,7 @@ final class ArtworkCache {
         if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
            let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
            let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, w > 0, h > 0 {
-            maxPixels = (side * max(w, h) / min(w, h)).rounded(.up)
+            maxPixels = min((side * max(w, h) / min(w, h)).rounded(.up), maxThumbnailPixels)
         }
         let options: [CFString: Any] = [
             kCGImageSourceThumbnailMaxPixelSize: maxPixels,

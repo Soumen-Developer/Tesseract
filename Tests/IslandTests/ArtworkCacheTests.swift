@@ -103,6 +103,15 @@ final class ArtworkThumbnailTests: XCTestCase {
                        CGSize(width: 128, height: 128))
     }
 
+    func testExtremeAspectIsCapped() {
+        let size = pixels(ArtworkCache.thumbnail(png(width: 40, height: 4000)))
+        XCTAssertNotNil(size)
+        XCTAssertLessThanOrEqual(max(size!.width, size!.height), ArtworkCache.side * 4,
+                                 "a long strip is never decoded at full size")
+        XCTAssertEqual(pixels(ArtworkCache().image(for: png(width: 40, height: 4000), trackKey: "strip")),
+                       CGSize(width: 128, height: 128), "still a 128 px square")
+    }
+
     func testJunkGivesNil() {
         XCTAssertNil(ArtworkCache.thumbnail(Data([0, 1, 2, 3])))
     }
