@@ -1,7 +1,7 @@
 import Foundation
 
 /// Where the bundled music helper (mediaremote-adapter, see ThirdParty/) lives.
-public struct HelperLocation: Equatable {
+public struct HelperLocation: Equatable, Sendable {
     public let script: URL
     public let framework: URL
     public let testClient: URL

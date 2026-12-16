@@ -2,13 +2,18 @@ import Foundation
 import OSLog
 import TesseractCore
 
+private let helperLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "island")
+
+/// Mutable splitter owned by one pipe's serial handler queue.
+private final class SplitterBox: @unchecked Sendable {
+    var splitter = LineSplitter()
+}
+
 /// Runs the music helper (`/usr/bin/perl mediaremote-adapter.pl <framework> <command> …`): a
 /// long-lived `stream` and short one-shot commands. The stream exits by itself when this process
 /// dies (the parent watch added to the vendored script), so it is never left running.
 @MainActor
 public final class NowPlayingHelper {
-    private static let log = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "island")
-
     private let location: HelperLocation
     private var process: Process?
     private var stopRequested = false
@@ -97,11 +102,11 @@ public final class NowPlayingHelper {
         p.standardError = err
         p.standardInput = FileHandle.nullDevice
 
-        var splitter = LineSplitter()  // only touched by the out handler's serial queue
+        let box = SplitterBox()  // only touched by the out handler's serial queue
         out.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
-            let lines = splitter.append(data)
+            let lines = box.splitter.append(data)
             if lines.isEmpty { return }
             DispatchQueue.main.async { for line in lines { onLine(line) } }
         }
@@ -109,7 +114,7 @@ public final class NowPlayingHelper {
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
             let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { Self.log.error("helper stderr: \(text, privacy: .public)") }
+            if !text.isEmpty { helperLog.error("helper stderr: \(text, privacy: .public)") }
         }
         p.terminationHandler = { [weak self] finished in
             let status = finished.terminationStatus
@@ -123,7 +128,7 @@ public final class NowPlayingHelper {
             try p.run()
             process = p
         } catch {
-            Self.log.error("helper failed to start: \(error.localizedDescription, privacy: .public)")
+            helperLog.error("helper failed to start: \(error.localizedDescription, privacy: .public)")
             out.fileHandleForReading.readabilityHandler = nil
             err.fileHandleForReading.readabilityHandler = nil
             onExit(-1)
@@ -144,21 +149,42 @@ public final class NowPlayingHelper {
         }
     }
 
-    /// Kills helper processes left by an earlier run (matched on the script path), never this process.
-    public static func killLeftovers(matching location: HelperLocation) {
-        let pgrep = Process()
-        pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        pgrep.arguments = ["-f", location.script.path]
+    /// Helper processes for this script: `/usr/bin/perl` processes whose command line contains the
+    /// script path as a plain substring (not a regex), never this process or `excluding`.
+    nonisolated static func leftoverPIDs(matching location: HelperLocation, excluding: Set<pid_t> = []) -> [pid_t] {
+        let ps = Process()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-axo", "pid=,command="]
         let out = Pipe()
-        pgrep.standardOutput = out
-        pgrep.standardError = FileHandle.nullDevice
-        guard (try? pgrep.run()) != nil else { return }
+        ps.standardOutput = out
+        ps.standardError = FileHandle.nullDevice
+        guard (try? ps.run()) != nil else { return [] }
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        pgrep.waitUntilExit()
+        ps.waitUntilExit()
         let me = getpid()
-        for pid in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap({ pid_t($0) })
-        where pid != me {
-            kill(pid, SIGTERM)
+        var pids: [pid_t] = []
+        for raw in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+            let line = raw.drop { $0 == " " }
+            guard let space = line.firstIndex(of: " "), let pid = pid_t(line[line.startIndex..<space]) else { continue }
+            let command = line[line.index(after: space)...].drop { $0 == " " }
+            guard command.hasPrefix("/usr/bin/perl "), command.contains(location.script.path),
+                  pid != me, !excluding.contains(pid) else { continue }
+            pids.append(pid)
+        }
+        return pids
+    }
+
+    /// Kills helper processes left by an earlier run (see `leftoverPIDs`): SIGTERM, then SIGKILL after
+    /// 1 s for any still alive. Pass the live stream's pid (and any in-flight one-shot's) in `excluding`.
+    public nonisolated static func killLeftovers(matching location: HelperLocation, excluding: Set<pid_t> = []) {
+        let pids = leftoverPIDs(matching: location, excluding: excluding)
+        for pid in pids { kill(pid, SIGTERM) }
+        guard !pids.isEmpty else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+            // Re-check by command line so a recycled pid is never killed.
+            for pid in leftoverPIDs(matching: location, excluding: excluding) where pids.contains(pid) {
+                kill(pid, SIGKILL)
+            }
         }
     }
 }

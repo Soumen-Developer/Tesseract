@@ -51,27 +51,58 @@ final class NowPlayingHelperTests: XCTestCase {
         let (_, location) = try await makeHelper()
         let sh = Process()
         sh.executableURL = URL(fileURLWithPath: "/bin/sh")
-        sh.arguments = ["-c", "/usr/bin/perl '\(location.script.path)' '\(location.framework.path)' stream >/dev/null 2>&1 & sleep 1; kill -9 $$"]
+        sh.arguments = ["-c", "/usr/bin/perl '\(location.script.path)' '\(location.framework.path)' stream >/dev/null 2>&1 & sleep 60"]
         try sh.run()
+        defer { if sh.isRunning { kill(sh.processIdentifier, SIGKILL) }; Self.reap(location) }
+        let started = try await Self.waitFor(timeout: 5) { !NowPlayingHelper.leftoverPIDs(matching: location).isEmpty }
+        XCTAssertTrue(started, "the stream was running before its parent died")
+        guard started else { return }
+        kill(sh.processIdentifier, SIGKILL)
         sh.waitUntilExit()
-        let deadline = Date().addingTimeInterval(2)
-        while Self.matchingPIDs(location).count > 0, Date() < deadline {
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        let left = Self.matchingPIDs(location)
-        for pid in left { kill(pid, SIGKILL) }  // only if the assertion below is about to fail
-        XCTAssertEqual(left, [], "the stream exits when its parent dies")
+        let gone = try await Self.waitFor(timeout: 2) { NowPlayingHelper.leftoverPIDs(matching: location).isEmpty }
+        XCTAssertTrue(gone, "the stream exits when its parent dies")
     }
 
-    private static func matchingPIDs(_ location: HelperLocation) -> [pid_t] {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        p.arguments = ["-f", location.script.path]
-        let out = Pipe()
-        p.standardOutput = out
-        try? p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { pid_t($0) }
+    func testKillLeftoversSparesExcludedAndNonPerl() async throws {
+        let (helper, location) = try await makeHelper()
+        helper.startStream(onLine: { _ in }, onExit: { _ in })
+        defer { helper.stop() }
+        let pid = try XCTUnwrap(helper.streamPID)
+        // A non-perl process whose command line contains the script path.
+        let decoy = Process()
+        decoy.executableURL = URL(fileURLWithPath: "/bin/sh")
+        decoy.arguments = ["-c", "sleep 30", "_", location.script.path]
+        try decoy.run()
+        defer { if decoy.isRunning { decoy.terminate() }; Self.reap(location) }
+        let listed = try await Self.waitFor(timeout: 3) {
+            NowPlayingHelper.leftoverPIDs(matching: location).contains(pid)
+        }
+        XCTAssertTrue(listed)
+        XCTAssertFalse(NowPlayingHelper.leftoverPIDs(matching: location).contains(decoy.processIdentifier),
+                       "a non-perl process is never a match")
+
+        NowPlayingHelper.killLeftovers(matching: location, excluding: [pid])
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(kill(pid, 0), 0, "an excluded pid survives")
+        XCTAssertTrue(decoy.isRunning, "a non-perl decoy survives")
+
+        NowPlayingHelper.killLeftovers(matching: location)
+        let dead = try await Self.waitFor(timeout: 3) { !NowPlayingHelper.leftoverPIDs(matching: location).contains(pid) }
+        XCTAssertTrue(dead, "an unexcluded perl helper is killed")
+        XCTAssertTrue(decoy.isRunning, "the decoy still survives")
+    }
+
+    private static func waitFor(timeout: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return condition()
+    }
+
+    /// Test cleanup: kill any helper this run left.
+    private static func reap(_ location: HelperLocation) {
+        for pid in NowPlayingHelper.leftoverPIDs(matching: location) { kill(pid, SIGKILL) }
     }
 }
