@@ -93,6 +93,27 @@ final class NowPlayingTests: XCTestCase {
         XCTAssertEqual(info.elapsed(at: t.addingTimeInterval(5)), 10)
     }
 
+    func testElapsedClampsAtZeroAndWithoutDuration() {
+        let t = Date(timeIntervalSince1970: 1000)
+        var info = NowPlayingInfo(title: "T")
+        info.elapsed = 10; info.timestamp = t; info.rate = -1; info.duration = 200
+        XCTAssertEqual(info.elapsed(at: t.addingTimeInterval(50)), 0)
+        info.rate = 1
+        XCTAssertEqual(info.elapsed(at: t.addingTimeInterval(-50)), 0)
+        info.duration = nil
+        XCTAssertEqual(info.elapsed(at: t.addingTimeInterval(1000)), 1010)
+    }
+
+    func testZeroDurationIsUnknown() {
+        var p = NowPlayingStreamParser()
+        _ = p.consume(line: "{\"type\":\"data\",\"diff\":false,\"payload\":{\"title\":\"T\",\"duration\":0,\"elapsedTime\":10,\"playbackRate\":1,\"timestamp\":1000000000}}")
+        XCTAssertNil(p.current?.duration)
+        XCTAssertEqual(p.current?.elapsed(at: Date(timeIntervalSince1970: 1005)), 15)
+        var info = NowPlayingInfo(title: "T")
+        info.elapsed = 10; info.duration = 0
+        XCTAssertEqual(info.elapsed(at: Date()), 10)
+    }
+
     func testParentBundleIDPreferred() {
         var p = NowPlayingStreamParser()
         _ = p.consume(line: full(extra: ",\"parentApplicationBundleIdentifier\":\"com.example.parent\""))

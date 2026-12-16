@@ -35,7 +35,7 @@ public struct NowPlayingInfo: Equatable {
         guard let elapsed else { return nil }
         var value = elapsed
         if let timestamp, rate != 0 { value += rate * now.timeIntervalSince(timestamp) }
-        if let duration, duration >= 0 { value = min(value, duration) }
+        if let duration, duration > 0 { value = min(value, duration) }
         return max(0, value)
     }
 }
@@ -96,7 +96,7 @@ public struct NowPlayingStreamParser {
         var info = NowPlayingInfo(title: title)
         info.artist = string(p["artist"])
         info.album = string(p["album"])
-        info.duration = number(p["duration"])
+        info.duration = number(p["duration"]).flatMap { $0 > 0 ? $0 : nil }  // 0 means unknown
         info.elapsed = number(p["elapsedTime"])
         info.timestamp = date(p["timestamp"])
         info.rate = number(p["playbackRate"]) ?? 0
