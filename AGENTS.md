@@ -1,8 +1,8 @@
 # AGENTS.md
 
 A guide for coding agents (and humans) working on **Tesseract**, a macOS 13+ menu-bar app.
-v0.1 did live video wallpapers, v0.2 adds picture wallpapers and lid effects, and v0.3 will add a notch island (see the
-design spec in `docs/superpowers/specs/`). It is a single Swift package with no Xcode project and no
+v0.1 did live video wallpapers, v0.2 added picture wallpapers and lid effects, and v0.3 adds the notch island (see the
+design specs in `docs/superpowers/specs/`). It is a single Swift package with no Xcode project and no
 third-party dependencies. Licence: GPL-3.0-only.
 
 ## Commands
@@ -11,15 +11,15 @@ Run everything from the repository root.
 
 | Task | Command | Notes |
 |---|---|---|
-| Build (debug) | `swift build` | Binary at `.build/debug/Tesseract`. |
+| Build (debug) | `swift build` | Binary at `.build/debug/Tesseract`. `swift build` doesn't build the music helper: run `scripts/build-helper.sh .build/mediaremote-adapter` once (and after changing `ThirdParty/`) so debug runs and the helper's live tests find it. |
 | Test | `swift test` | XCTest, the full suite. The HEVC optimizer test skips itself when VideoToolbox lists no HEVC encoder or the HEVC export preset can't handle its fixture (some CI runners). The fixture writer and the export it waits for throw after a deadline instead of hanging. If a run hangs, kill it after 15 minutes; CI does the same. |
-| Release build | `scripts/build.sh [--version X.Y.Z]` | Universal (arm64 + x86_64) `dist/Tesseract.app`, `dist/Tesseract.zip`, `dist/Tesseract-<version>.zip`. Signs with `Tesseract Self-Signed` if it's in the keychain, otherwise ad-hoc (prints a warning). Version defaults to `0.2.0`. |
+| Release build | `scripts/build.sh [--version X.Y.Z]` | Universal (arm64 + x86_64) `dist/Tesseract.app`, `dist/Tesseract.zip`, `dist/Tesseract-<version>.zip`. Signs with `Tesseract Self-Signed` if it's in the keychain, otherwise ad-hoc (prints a warning). Version defaults to `0.3.0`. |
 | Install from this checkout | `scripts/install.sh --from-source` | Runs `build.sh`, installs into `/Applications` (or `~/Applications`), launches with `--background`. Add `--no-launch` to skip the launch. |
 | Install the latest release | `scripts/install.sh` | Downloads `releases/latest/download/Tesseract.zip`. `TESSERACT_ZIP_URL` overrides the URL (any curl URL, including `file://`). |
 | Uninstall | `scripts/install.sh --uninstall` | Quits the app, runs it with `--restore-wallpaper-and-quit` (restores the original wallpapers and unregisters Open at login), moves the app to the Trash, then asks before trashing the library; a yes also exports the settings to `~/.Trash/Tesseract-settings-<timestamp>.plist` before `defaults delete` (no terminal means no). System Events is only asked when LiveWallpaper prototype files exist. Never run it against the owner's Mac. |
 | Lid smoothness | `scripts/lid-perf.sh [--seconds N] [--demo EFFECT [--desktop]]` | Quits the installed app, relaunches it with `--background --lid-perf` (plus `--lid-demo EFFECT --lid-demo-duration N [--lid-demo-mode desktop]` with `--demo`), records (real lid: move it after the countdown), prints the `perf` lines, saves them to `$OUT` (default a temp file) and, if it was running before, relaunches the app with `--background`. Targets below under "Lid smoothness". |
 | Signing identity | `scripts/create-signing-cert.sh` | One-time: creates `Tesseract Self-Signed` in the login keychain. `--export` writes the `.p12` and password for the release secrets into `$TMPDIR/tesseract-signing/`. Interactive (keychain prompts), so leave it to the owner. |
-| Screenshots | `swift build && .build/debug/Tesseract --render-screenshots docs/assets/screenshots` | Writes `general.png`, `wallpaper.png`, `lid.png`, `lid-effects.png` (the whole effect grid, in a window made tall enough for it), `lid-finetune.png` (the Lid Effects page scrolled to Fine-tune, with "Fixed starting angle" on), `picture-options.png` (the Picture Options sheet for the demo picture, with Fit, dim, a tint and subtle motion set), `advanced.png`, `about.png`, `onboarding.png` and `onboarding-features.png` (2×) from demo data (four painted videos and one painted picture). The Lid Effects page and the guide's lid option are drawn as if the Mac had the lid-angle sensor. Never touches the real library or wallpaper. The README uses JPEG copies to keep the repo small: `for f in docs/assets/screenshots/*.png; do sips -s format jpeg -s formatOptions 85 "$f" --out "${f%.png}.jpg"; done; rm docs/assets/screenshots/*.png`. |
+| Screenshots | `swift build && .build/debug/Tesseract --render-screenshots docs/assets/screenshots` | Writes `general.png`, `wallpaper.png`, `lid.png`, `island.png`, `lid-effects.png` (the whole effect grid, in a window made tall enough for it), `lid-finetune.png` (the Lid Effects page scrolled to Fine-tune, with "Fixed starting angle" on), `picture-options.png` (the Picture Options sheet for the demo picture, with Fit, dim, a tint and subtle motion set), `advanced.png`, `about.png`, `onboarding.png` and `onboarding-features.png` (2×) from demo data (four painted videos and one painted picture). The Lid Effects page and the guide's lid option are drawn as if the Mac had the lid-angle sensor. Never touches the real library or wallpaper, and never starts the island or the music helper (the Island page shows no Now Playing source line there). The README uses JPEG copies to keep the repo small: `for f in docs/assets/screenshots/*.png; do sips -s format jpeg -s formatOptions 85 "$f" --out "${f%.png}.jpg"; done; rm docs/assets/screenshots/*.png`. |
 
 ### Launch arguments
 
@@ -44,9 +44,10 @@ category `lid` (the `--lid-perf` lines: category `perf`), as public values:
 Opening the app while it's running (`open -a Tesseract`, a Finder double-click) shows Settings.
 The menu-bar icon can be hidden behind the notch, so this is the reliable way in.
 
-**Careful:** running `.build/debug/Tesseract` (or the installed app) without
-`--render-screenshots` starts the real app. It uses the real library in
-`~/Library/Application Support/Tesseract/` and changes the real desktop wallpaper.
+**Careful:** running `.build/debug/Tesseract` (or the installed app) without a one-shot flag
+(`--render-screenshots`, `--render-lid-frames`, `--lid-diagnostics`, `--now-playing-check`) starts
+the real app. It uses the real library in `~/Library/Application Support/Tesseract/`, changes the
+real desktop wallpaper and, with the island on, shows the island and starts the music helper.
 
 ## Layout
 
@@ -55,16 +56,22 @@ The menu-bar icon can be hidden behind the notch, so this is the reliable way in
 | `Package.swift` | SwiftPM manifest: `platforms: [.macOS(.v13)]`, Swift 5 language mode, product `Tesseract`. |
 | `Sources/TesseractCore/` | Logic with no UI, all unit-tested: `Settings` (model + pause rules), `SettingsStore` (UserDefaults, field-tolerant decoding), `VideoItem` (a video or, with `kind: .image`, a picture), `VideoLibrary` (library.json, video and picture import, thumbnails), `PictureOptions` (per-picture placement, dim, blur, tint, motion; `SlideshowSettings`, `SlideshowDeck`), `VideoOptimizer` (target size, HEVC export), `PlaybackPolicy` (pure `shouldPlay`), `ResourceSampler` (task_info CPU and memory), `WallpaperOwnership`. |
 | `Sources/TesseractCore/Lid/` | Pure lid logic, unit-tested: `LidMath` (report decoding, smoothstep progress from the threshold down to 5°, smoothing), `LidVisualState` (Mac Duo's progress, defocus and tilt curves, the reference angle and its 0.6 s eased clear), `LidStillness` (dwell with a 2° hysteresis anchor), `LidPollingPolicy` (0 / 4 / 60 Hz), `LidPresets` (modes, decode-only legacy presets), `LidEngine` (progress + stillness, the start angle (the resting angle, else the first reading) and the 2° activation, `LidModeResolver`), `LidRestingReference`, `LidBanner` (what the Lid Effects page warns about). `LidSettings` lives in `Settings.swift`. |
+| `Sources/TesseractCore/Island/` | Pure island logic, unit-tested: `IslandSettings` (its own per-field decoder), `IslandGeometry` (notch or pill placement per screen, clamshell), `IslandModel` (the state machine: hidden, compact, expanded, pop-ups and their queue and priorities), `NowPlaying` (the helper's JSON lines merged into a full state, elapsed time extrapolated), `FallbackNowPlaying` (Spotify and Music's broadcast messages), `IslandAlerts` (battery transitions, the Wi-Fi flap filter, the Bluetooth quiet period), `IslandTimer` (presets, the end across sleep). |
+| `Sources/Island/` | The island at runtime (depends on `TesseractCore`): `IslandController` (`@MainActor`; `apply(IslandSettings)` starts or stops everything; with the island off it holds no panels, observers, timers, monitors or helper; one-shot timers only), `Window/` (`IslandPanel`, a non-activating `NSPanel` above the menu bar sized to each state's shape; `IslandWindowController`; `FullScreenDetector`, one window-list check per space or app change), `Views/` (compact and expanded Now Playing, the seek scrub, pop-ups, the timer presets and its Core Animation ring), `NowPlaying/` (`NowPlayingHelper` runs the bundled helper, `NowPlayingService` picks the helper or the fallback and restarts with back-off, `FallbackSource` listens to Spotify and Music and controls them with AppleScript, `HelperLocation`, `LineSplitter`), `Monitors/` (`PowerSourceMonitor` with IOKit power-source notifications, `WiFiMonitor` with `NWPathMonitor`, `BluetoothMonitor` with IOBluetooth connect notifications; each exists only while its switch is on). |
 | `Sources/Wallpaper/` | The engine: `WallpaperController` (one desktop window per screen, one shared `AVPlayer` per distinct video, pictures baked once per screen size and cached, cut or crossfade swaps, pause wiring, `setLid` for the wallpaper-only lid effect), `WallpaperWindow` (desktop-level window with an `AVPlayerLayer`, or a picture layer with an optional Core Animation zoom and pan; hosts the lid surface on top during a session), `PictureCompositor` (bakes placement, blur, tint and dim into one image), `WallpaperLidSession` (one lid session: a `LidSurface` over the built-in screen's video or picture), `VideoFrameSource` (the playing video through an `AVPlayerItemVideoOutput`, attached only during a session, following looped and replaced items), `StillFrameSource` (the system wallpaper as a still, when that screen shows no video, and the lid source for a picture: the shown frame, cropped to its frozen zoom and pan), `SystemWallpaper` (still frame, save and restore the originals). |
 | `Sources/Lid/` | Lid effects at runtime: `LidSensor` (IOKit HID reader on its own queue: usage page `0x20`, usage `0x8A`, feature report 1), `LidController` (`@MainActor`: polling, engine, no animation timer: `onOutput` fires only on active/inactive transitions and mode changes, and `motionSnapshot()` gives a surface the progress at any presentation time; demo sweep; backs off to one retry every 5 s if the sensor fails), `LidMotionModel` (the lock-protected estimator, engine and Mac Duo clear behind the snapshot), `DesktopCapture` (ScreenCaptureKit stream of the built-in display, excluding only the overlay window so the live wallpaper is captured; it is the surface's frame source), `DesktopFoldOverlay` (a display-linked `LidSurface` in the overlay window, with a watchdog on the clock and the session) and `FoldOverlayWindow`. |
 | `Sources/LidRender/` | The shared lid renderer: `LidShaders` (Metal source compiled at runtime, one pipeline per effect via the function constant `effectIndex`; Duo, Ghost, Roll, Shutter, Flex, the pyramid sampler and downsample kernel are Mac Duo ports), `LidRenderer` (pipelines, async warm-up, blur pyramid, encode, offscreen render), `LidDisplayClock` (`CAMetalDisplayLink` on 14+, `CVDisplayLink` on 13), `LidSurface` (a `CAMetalLayer` drawn once per refresh off main), `LidFrameSource`, `LidFrameDump` (`--render-lid-frames`), `LidTesseract` (Tesseract Fold's wireframe, projected on the CPU per frame), `LidShatter` (Shatter's 36 shards: their cracks and fall per frame, and their polygons, fixed per size, drawn as triangles by Shatter's own vertex and fragment stages), `LidDissolve` (Pixel Dissolve's per-frame block table, filled by a small compute pass), `LidPerf` (`--lid-perf`: per-second smoothness lines and the main-thread heartbeat, only when enabled). |
-| `Sources/TesseractApp/` | The app: `main.swift`, `AppDelegate` (lifecycle, launch arguments, status item with a **Lid Effects** item that carries a checkmark while on), `AppState` (`@MainActor`, owns settings, library and controller), `LoginItem` (`SMAppService`), `Brand/TesseractMark` (vector logo), `UI/` (glass helpers, settings window and pages including `LidPage`, first-run guide, screenshot renderer). `AppState` also wires the lid controller (including screen-change and wake notifications) and the Screen Recording flow. |
+| `Sources/TesseractApp/` | The app: `main.swift`, `AppDelegate` (lifecycle, launch arguments, status item with a **Lid Effects** item that carries a checkmark while on), `AppState` (`@MainActor`, owns settings, library and controller), `LoginItem` (`SMAppService`), `Brand/TesseractMark` (vector logo), `UI/` (glass helpers, settings window and pages including `LidPage` and `IslandPage`, first-run guide, screenshot renderer). `AppState` also wires the lid controller and the island controller (including screen-change and wake notifications) and the Screen Recording flow. The status menu has an **Island** item (checked while on) and a **Timer** submenu (shown while the island and its timer are on). |
 | `Tests/TesseractCoreTests/` | XCTest suites for the core (including the `Lid*Tests`), plus `TestVideo.swift`, which generates fixture videos with `AVAssetWriter`. |
 | `Tests/LidTests/` | XCTest suites for the `Lid` module: sensor back-off and stopping, controller polling, clamshell mode, wake and sensor re-probing, desktop mode, the motion snapshot and transition-only outputs, the motion model, the fold overlay (timeout, watchdog, display removal, drawing off main). |
+| `Tests/IslandTests/` | XCTest suites for the `Island` module: the controller (panels per placement, rebuilds on screen changes, hover, full screen), the monitor wiring (each monitor only while its switch is on, Bluetooth access read only then), the timer and its ring, the Now Playing service (helper and fallback, restarts, hidden commands), the helper process (its live tests skip when the helper isn't built or its self-test fails, and check that killing the parent leaves no helper), the line splitter, the artwork cache, the views and the seek scrub. |
 | `Tests/WallpaperTests/` | XCTest suites for the wallpaper lid path: the video source across item swaps (queued loop items warmed, the track's transform and pixel aspect carried) and its outputs attached only during a session, the still source, the session's surface over the (always visible) player, the controller's routing (video or still, an end during a pending still load) with an injected environment, and pictures (baked options, placement, motion paused by the pause rules, crossfade swaps, the picture as the lid source). They skip without a screen or a Metal device. |
 | `Tests/LidRenderTests/` | XCTest suites for `LidRender` (Metal tests skip without a device): uniform layout against shader reflection, every pipeline builds, transparency at p = 0 and the alpha fade-in, Duo's hinge and top mapping, every effect the identity at p → 0 and changed at p = 0.5, the pyramid budget, a report-only GPU benchmark per effect at 2940×1912 (`lid-gpu …` lines; skipped on CI and on a paravirtual GPU), Ghost's own Perspective, Shatter's shards staying local to their grid cell and its triangles tiling the screen back to front, Pixel Dissolve's table covering every block the shader reads, the `--render-lid-frames` progress list, `pyramidLevelsNeeded` covering what each shader samples (drawn with the levels asked for vs every level), Shatter's shard buffer size tied to the shader's `static_assert`, the surface's clock stopping on `end` and drawing only on change, and `LidPerf`'s numbers (velocity CV, stalls, percentiles) and its heartbeat running only with `--lid-perf` during a session. |
 | `Resources/AppIcon.icns` | App icon, made by `scripts/make-icon.swift`. |
-| `scripts/` | `build.sh`, `install.sh`, `lid-perf.sh` (smoothness capture), `create-signing-cert.sh`, `make-icon.swift`. |
+| `Resources/Tesseract.entitlements` | `com.apple.security.automation.apple-events`, so the hardened-runtime app may ask for Automation (the fallback's Spotify and Music controls). `build.sh` signs the app with it. |
+| `ThirdParty/mediaremote-adapter/` | The music helper, vendored at v0.9.1 (BSD-3, `LICENSE` kept, entry in `ATTRIBUTION.md`): a framework that `/usr/bin/perl` loads to read and control Now Playing for every app. Changed files say so at their top; `src/adapter/parent_watch.m` (added) makes it exit when Tesseract does. |
+| `scripts/build-helper.sh` | `scripts/build-helper.sh <out-dir>` builds the helper with `clang` (universal framework, test client, the `.pl` script), signed like the app. `build.sh` runs it into `Contents/Resources/MediaRemoteAdapter/`; for debug runs and tests, run it into `.build/mediaremote-adapter/`. |
+| `scripts/` | `build.sh`, `build-helper.sh`, `install.sh`, `lid-perf.sh` (smoothness capture), `create-signing-cert.sh`, `make-icon.swift`. |
 | `.github/workflows/` | `ci.yml` (build and test every push and PR), `release.yml` (tags `vX.Y.Z` become GitHub releases). |
 | `docs/assets/` | `logo.png`, `icon.png` and `screenshots/*.jpg` for the README. |
 | `docs/superpowers/` | Design spec and implementation plans. |
@@ -93,6 +100,11 @@ Runtime data: videos, pictures (`<id>-picture.<ext>`), `<id>.jpg` thumbnails and
      cleared), and no timer or display clock outside a lid session (the display link runs from
      a session's begin to the end of its clear). `--lid-perf` adds its heartbeat and GPU timing
      only when passed, and only during a session.
+   - The island: event callbacks only (power sources, `NWPathMonitor`, IOBluetooth, distributed
+     notifications, the helper's stream). Its timers are one-shots, and nothing animates while it
+     is hidden or compact except the timer ring (one Core Animation animation). The music helper
+     runs only while the island and Now Playing are both on, and never outlives Tesseract. With
+     the island off there are no panels, monitors, timers or helper.
 2. **macOS 13 is the floor.** Keep `platforms: [.macOS(.v13)]`. Every API newer than macOS 13
    goes behind `if #available(macOS NN, *)` with a working fallback.
 3. **Liquid Glass only behind both guards:** `.glassEffect` must be inside `#if compiler(>=6.2)`
@@ -101,10 +113,15 @@ Runtime data: videos, pictures (`<id>-picture.<ext>`), `<id>.jpg` thumbnails and
 4. **Universal binary.** Release builds are `--arch arm64 --arch x86_64`. Don't add
    architecture-specific code without both paths.
 5. **Permissions only on demand.** Ask for a permission at the moment the feature that needs it
-   is switched on. v0.2 asks only for Screen Recording, and only when the user picks Whole
-   desktop on the Lid Effects page (`CGRequestScreenCaptureAccess` is called from nowhere else).
-6. **Stage discipline.** The UI shows no Island pages or toggles until v0.3. Lid controls are
-   shown only on Macs with the lid-angle sensor.
+   is switched on, never at launch. There are three:
+   - **Screen Recording**, only when the user picks Whole desktop on the Lid Effects page
+     (`CGRequestScreenCaptureAccess` is called from nowhere else).
+   - **Bluetooth**, only when Bluetooth alerts are switched on (the Bluetooth monitor's start is
+     the first IOBluetooth call; `CBManager.authorization` is read only while they're on).
+   - **Automation** (control Spotify or Music), only on the first control press while Now Playing
+     uses the Spotify and Music fallback.
+6. **Stage discipline.** Island controls are shown from v0.3. Lid controls are shown only on
+   Macs with the lid-angle sensor.
 7. **Commits:** short conventional messages (`feat(core): …`, `fix(app): …`, `docs: …`). Make
    them with the owner's own git identity. **Never add `Co-Authored-By`, "Generated with …" or
    any other AI attribution lines** to commits or PRs. This is the owner's standing rule.
@@ -189,6 +206,24 @@ With the real lid, run `scripts/lid-perf.sh` and move the lid through the effect
 
 AVFoundation logs playback changes too (`new playback state: Playing` / `Paused`):
 `log stream --predicate 'process == "Tesseract"' --level debug | grep -i 'playback state'`.
+
+### The music helper
+
+```bash
+scripts/build-helper.sh .build/mediaremote-adapter     # once, for debug builds
+.build/debug/Tesseract --now-playing-check             # expect helper: found, self-test: pass, exit 0
+/Applications/Tesseract.app/Contents/MacOS/Tesseract --now-playing-check   # the installed copy
+```
+
+`--now-playing-check` never starts AppState, so it is safe beside the running app. Then, with the
+island (or Now Playing) switched off in Settings, check that no helper is left:
+
+```bash
+pgrep -f mediaremote-adapter.pl          # expect no output
+```
+
+With the island and Now Playing on, the same command shows one helper, a child of Tesseract; it
+goes away within a second when either is switched off or Tesseract quits (`kill -9` included).
 
 ## Releases
 

@@ -9,9 +9,39 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The notch island.** A black island grows from the notch to show what's playing, short alerts
+  and a timer. On a screen without a notch it's a floating pill just below the menu bar, shown
+  only while it has something to show. It's on by default and stays out of sight until then.
+  Hover over it (or click, if you prefer) to open it.
+- **Now Playing from any app**: the song or video playing in Spotify, Music, a browser or a
+  podcast app, with artwork, play/pause, next, previous and a seek bar. If the music helper can't
+  run on your Mac, Tesseract falls back to Spotify and Music only, and the Island page says so.
+  Buttons a player doesn't accept are hidden instead of failing.
+- **Pop-ups** for plugging in and unplugging, a full battery and low battery (20 % and 10 %),
+  Bluetooth devices connecting and disconnecting (off by default), and Wi-Fi connecting or
+  dropping. Devices and Wi-Fi reconnecting after sleep don't set off a burst of pop-ups.
+- **A timer** with 1, 5, 10 and 25 minute presets, started from the open island or the new
+  **Timer** menu, with a countdown ring beside the notch. A timer that ends while the Mac sleeps
+  pops up when it wakes.
+- **Settings › Island**: the main switch, which screen (Automatic, Main screen or All screens),
+  open on hover and its delay, a switch for each activity (the battery one only on Macs with a
+  battery), and which Now Playing source is in use. The first-run guide has an Island switch, the
+  menu-bar menu an **Island** item (checked while on), and the Advanced page shows the music
+  helper's memory while it runs.
 - `--now-playing-check`: checks the bundled music helper (found, self-test, whether something is
   playing, the player and its controls; never a title) and quits with status 0 or 1. Never touches
   the library, settings or wallpaper.
+
+### Changed
+
+- **Tesseract now bundles a small music helper** (mediaremote-adapter, BSD-3, credited in
+  `ATTRIBUTION.md`) to read Now Playing for every app. It runs only while the island and Now
+  Playing are both on, and it quits with Tesseract, even after a crash.
+- **Two new permission prompts, only when used:** Bluetooth, when you switch on Bluetooth alerts,
+  and Automation ("Tesseract wants to control Spotify"), the first time you press a control while
+  Now Playing uses the Spotify and Music fallback. Nothing new is asked at launch.
+- `scripts/build.sh` builds version 0.3.0 by default, with the music helper and an entitlements
+  file for Automation.
 
 ## [0.2.0] - 2026-12-15
 

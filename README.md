@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A hyper-dimensional desktop for your Mac.</b><br>
-  <sub>Live video and picture wallpapers and lid effects today. A notch island on the way. One tiny menu-bar app.</sub>
+  <sub>Live video and picture wallpapers, lid effects and a notch island. One tiny menu-bar app.</sub>
 </p>
 
 <p align="center">
@@ -20,6 +20,7 @@
 <p align="center">
   <a href="#-install-in-one-command">Install</a> ·
   <a href="#-lid-effects">Lid effects</a> ·
+  <a href="#-notch-island">Island</a> ·
   <a href="#-settings-tour">Tour</a> ·
   <a href="#-permissions-in-plain-words">Permissions</a> ·
   <a href="#-resource-use-measured-not-promised">Resource use</a> ·
@@ -38,10 +39,10 @@ A tesseract is a cube that unfolds into the fourth dimension. **Tesseract** does
 similar for your desktop: it adds a dimension your Mac didn't have. Drop in any video (or a
 picture) and it becomes a living, looping wallpaper on every screen, then quietly powers down
 the moment nobody can see it. Close your MacBook's lid slowly and the desktop folds away with
-it.
+it. And a black island grows from the notch to show what's playing, short alerts and a timer.
 
-It lives in the menu bar, has no Dock icon, asks for **no permissions** unless you choose the
-whole-desktop lid effect, and is free and open source under the GPL.
+It lives in the menu bar, has no Dock icon, asks for **no permissions** unless you switch on a
+feature that needs one, and is free and open source under the GPL.
 
 ## ◈ What it does
 
@@ -62,9 +63,9 @@ whole-desktop lid effect, and is free and open source under the GPL.
     </td>
     <td width="33%" valign="top">
       <h3>⬭ Notch island</h3>
-      <sub><b>COMING SOON · v0.3</b></sub>
-      <p>A lean Dynamic Island in the notch: Now Playing, volume and brightness, battery alerts,
-      a timer, a calendar peek and a file shelf. Macs without a notch get a floating pill.</p>
+      <sub><b>NEW · v0.3</b></sub>
+      <p>A lean island in the notch: what's playing in any app, with controls, pop-ups for
+      battery, Bluetooth and Wi-Fi, and a timer. Macs without a notch get a floating pill.</p>
     </td>
   </tr>
 </table>
@@ -161,6 +162,8 @@ The code is all here, and every release is built from it by GitHub Actions
   older macOS or an Intel Mac, [open an issue](https://github.com/Soumen-Developer/Tesseract/issues).
 - Lid effects need a MacBook with the lid-angle sensor (see
   [Which Macs have the sensor?](#which-macs-have-the-sensor)).
+- The island works on every Mac: in the notch where there is one, as a floating pill below the
+  menu bar where there isn't.
 
 ## ◈ Lid effects
 
@@ -291,20 +294,100 @@ on an uncovered desktop, and lid effects on macOS 13 and 14 (only macOS 27 has b
 hardware) still need a hands-on check. If something looks wrong, please open an
 issue.
 
+## ◈ Notch island
+
+A black island grows from the notch to show what's playing, short alerts and a timer. While
+there's nothing to show it stays out of sight, blended into the notch. It's **on by default**
+and asks for nothing until you switch on a feature that needs it.
+
+- **Now Playing.** Play something in Spotify, Music, a browser or a podcast app and the island
+  shows it beside the notch. Rest the pointer on it (or click it, if you turn hover off) to open
+  it: artwork, title and artist, play/pause, next, previous and a seek bar. Click the artwork to
+  bring the player forward.
+- **Pop-ups.** A short message from the notch when you plug in or unplug, when the battery is
+  full or down to 20 % and 10 %, when Wi-Fi connects or drops, and (if you switch them on) when
+  Bluetooth headphones, keyboards and other devices connect or disconnect. They close by
+  themselves. Devices and Wi-Fi coming back after sleep stay quiet.
+- **Timer.** 1, 5, 10 or 25 minutes, started from the open island or from **Timer** in the
+  menu-bar menu. A ring beside the notch counts down, and the island pops up when it ends, even
+  if the Mac slept through it.
+
+On a screen without a notch (an older Mac, an external display, a MacBook closed on a display)
+the island is a floating pill just below the menu bar, shown only while it has something to show.
+Over a full-screen app the compact island hides; pop-ups still show.
+
+### The choices
+
+All of these are on the **Island** page in Settings.
+
+| Setting | What it does |
+|---|---|
+| **Island** | The main switch (on by default). Off, nothing of the island runs. Also in the menu-bar menu, checked while on. |
+| **Screen** | **Automatic** (default): the built-in screen's notch, or a pill on the main screen when there's no notch. **Main screen**: the screen with the menu bar. **All screens**: one island on every screen. |
+| **Open on hover** | On (default): rest the pointer on the island to open it, after the **Hover delay** (0.1 to 1 second, default 0.3). Off: click it. |
+| **Now Playing** | What's playing, with controls. On by default. |
+| **Battery** | Plugged in, unplugged, fully charged, 20 % and 10 %. On by default; shown only on Macs with a battery. |
+| **Bluetooth** | Devices connecting and disconnecting. **Off by default**, because it needs a permission. |
+| **Wi-Fi** | Wi-Fi connecting or dropping (no network name: reading it needs Location Services). On by default. |
+| **Timer** | The island's timer and the menu's **Timer** submenu. On by default. |
+
+<p align="center">
+  <img src="docs/assets/screenshots/island.jpg" width="560" alt="The Island settings page: the main switch, Show on with Automatic, Main screen and All screens, Open on hover with a 0.3 second delay, and the Activities switches">
+  <br><sub><b>The Island page.</b> One switch for the island, then where it shows and what it shows.</sub>
+</p>
+
+### What it asks for, and when
+
+- **Nothing at launch**, and nothing for Now Playing, battery, Wi-Fi or the timer.
+- **Bluetooth**, only when you switch on **Bluetooth** alerts: macOS asks once. If you say no,
+  the Island page shows "Bluetooth access is off." with an **Open System Settings** button
+  (Privacy & Security › Bluetooth).
+- **Automation** ("Tesseract wants to control Spotify"), only if Now Playing is using the
+  Spotify and Music fallback (below), and only the first time you press a control there.
+
+### How Now Playing works, and the fallback
+
+Since macOS 15.4, Apple lets only its own tools read what's playing system-wide. Tesseract
+bundles a small open-source music helper ([mediaremote-adapter](ATTRIBUTION.md), BSD-3) that
+runs through Apple's own `perl` and streams changes to Tesseract. That is how it sees every app
+that plays media. The helper runs only while the island and Now Playing are both on, uses next
+to no CPU, and quits with Tesseract, even after a crash. The Advanced page shows its memory while it
+runs.
+
+If the helper can't run on your Mac (a future macOS closes the gap, or a manual install kept
+its quarantine flag), Tesseract quietly falls back to **Spotify and Music only**, through the
+song-change messages those two apps send anyway. The Island page says which source is in use:
+"Source: All music apps" or "Source: Spotify and Music only". In the fallback there's no real
+artwork, and Music has no seek bar until Automation is allowed.
+
+Some players don't accept every command. When one ignores a button, that button hides and the
+Island page says "This player can't be controlled from the island." Nothing breaks.
+
+To check the helper on your Mac, run
+`/Applications/Tesseract.app/Contents/MacOS/Tesseract --now-playing-check` (see
+[For AI agents](#-for-ai-agents)).
+
+**Honest note:** the island is unit-tested, and the music helper was checked live, on a MacBook
+Air M3 with macOS 27.2. It hasn't been tried yet on macOS 13 or 14, on a real Intel Mac (the
+helper's Intel half was only checked under Rosetta), or with every music app. If something
+looks wrong, please [open an issue](https://github.com/Soumen-Developer/Tesseract/issues).
+
 ## ◈ Permissions in plain words
 
 Tesseract asks for a permission only at the moment you switch on a feature that needs it. Never
 all at once, never "just in case".
 
-| Permission | v0.2 (this release) | Why it would be needed |
+| Permission | v0.3 (this release) | Why it would be needed |
 |---|---|---|
 | Screen Recording | Only if you pick **Whole desktop** lid effects | The whole-desktop effect animates a live picture of the built-in screen while the effect is showing. Wallpaper-only lid effects don't need it. See [Whole desktop and Screen Recording](#whole-desktop-and-screen-recording). |
-| Accessibility | **Not asked** | The volume and brightness HUD (v0.3) listens for the media keys. |
-| Calendars | **Not asked** | Calendar peek in the island (v0.3) shows your next events. |
+| Bluetooth | Only if you switch on **Bluetooth** alerts on the Island page | To notice devices connecting and disconnecting. Off by default. |
+| Automation (Spotify, Music) | Only the first time you press a control while Now Playing uses the **Spotify and Music** fallback | To send play, pause, next, previous and seek to that app. Not needed while the music helper works. See [the fallback](#how-now-playing-works-and-the-fallback). |
+| Accessibility | **Not asked** | A later volume and brightness HUD would listen for the media keys. |
+| Calendars | **Not asked** | A later calendar peek in the island would show your next events. |
 | Login item | Only if you turn on **Open at login** | Starts Tesseract when you log in. macOS may show a notice that a login item was added. |
 | Files and folders | **Not asked** | Videos you pick or drop in are copied into Tesseract's own folder, so it never needs access to the rest of your files. |
 
-**With its default settings, v0.2 needs no permissions at all.**
+**With its default settings, v0.3 needs no permissions at all**, island included.
 
 ## ◈ Resource use (measured, not promised)
 
@@ -405,25 +488,33 @@ do. Measure your own Mac with `scripts/lid-perf.sh`.</sub>
       <p align="center"><sub><b>Lid Effects.</b> Wallpaper only or Whole desktop, 20 effects, Try it, and fine-tuning.</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/advanced.jpg" alt="Advanced page: pause rules, the optimize switch and the resource monitor">
-      <p align="center"><sub><b>Advanced.</b> Pause rules, video optimizing, a live CPU and memory readout.</sub></p>
+      <img src="docs/assets/screenshots/island.jpg" alt="Island page: the main switch, the screen choice, Open on hover with its delay, and the Activities switches">
+      <p align="center"><sub><b>Island.</b> Which screen, hover, and a switch for each activity.</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/onboarding-features.jpg" alt="The first-run guide's features step: Live wallpaper and Lid effects switches">
-      <p align="center"><sub><b>First run, step 3.</b> Live wallpaper and lid effects switches.</sub></p>
+      <img src="docs/assets/screenshots/advanced.jpg" alt="Advanced page: pause rules, the optimize switch and the resource monitor">
+      <p align="center"><sub><b>Advanced.</b> Pause rules, video optimizing, a live CPU and memory readout (and the music helper's memory while it runs).</sub></p>
     </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/screenshots/onboarding-features.jpg" alt="The first-run guide's features step: Live wallpaper, Lid effects and Island switches">
+      <p align="center"><sub><b>First run, step 3.</b> Live wallpaper, lid effects and island switches.</sub></p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/screenshots/about.jpg" alt="About page: version, licence and credits">
       <p align="center"><sub><b>About.</b> Version, licence and credits.</sub></p>
     </td>
+    <td width="50%" valign="top"></td>
   </tr>
 </table>
 
 From the menu-bar cube you can also **Pause/Play**, skip to the **Next Wallpaper**, switch
-**Lid Effects** on and off (a checkmark shows it's on; on Macs with the sensor), open
-**Settings…** (<kbd>⌘</kbd> <kbd>,</kbd>) or **Quit**. On macOS 26 and later the panels use
+**Lid Effects** on and off (a checkmark shows it's on; on Macs with the sensor), switch the
+**Island** on and off (checked while on), start or cancel a **Timer** (while the island and its
+timer are on), open **Settings…** (<kbd>⌘</kbd> <kbd>,</kbd>) or **Quit**. On macOS 26 and later the panels use
 Liquid Glass. Older versions get the classic frosted blur.
 
 ## ◈ For AI agents
@@ -469,12 +560,13 @@ are built with the newest Xcode on GitHub's macOS runner (Swift 6.2+ required).
 git clone https://github.com/Soumen-Developer/Tesseract.git
 cd tesseract
 swift build                       # debug build
+scripts/build-helper.sh .build/mediaremote-adapter   # the music helper, for debug runs and its tests
 swift test                        # unit tests
 scripts/build.sh                  # universal, signed dist/Tesseract.app + zips
 scripts/install.sh --from-source  # build, install into /Applications and launch
 ```
 
-`scripts/build.sh` signs with the *Tesseract Self-Signed* identity if your keychain has it, and
+`scripts/build.sh` builds the music helper itself and bundles it. It signs with the *Tesseract Self-Signed* identity if your keychain has it, and
 falls back to an ad-hoc signature if not. To make your own stable identity, so macOS keeps your
 permission grants across rebuilds, run `scripts/create-signing-cert.sh` once.
 
@@ -511,8 +603,9 @@ the settings back, run `defaults import io.github.soumen-developer.tesseract <th
 | Version | Codename | What lands |
 |---|---|---|
 | **v0.1** ✓ | Live wallpapers | **Done.** Video wallpapers, per-screen choice, smart pausing, matching lock screen, one-command install. |
-| **v0.2** ✓ | Lid effects | **Done, this release.** The desktop reacts as the lid closes, with 20 effects in both wallpaper-only (no permissions) and whole-desktop mode, drawn smoothly once per display refresh. Also picture wallpapers with picture options and a slideshow. |
-| v0.3 | Notch island | **Next.** Now Playing, volume and brightness HUD, battery and connection alerts, timer, calendar peek, file shelf with AirDrop, and a floating pill on screens without a notch. |
+| **v0.2** ✓ | Lid effects | **Done.** The desktop reacts as the lid closes, with 20 effects in both wallpaper-only (no permissions) and whole-desktop mode, drawn smoothly once per display refresh. Also picture wallpapers with picture options and a slideshow. |
+| **v0.3** | Notch island | **This release.** The island in the notch (a floating pill on screens without one): Now Playing from any app with controls, battery, Bluetooth and Wi-Fi pop-ups, and a preset timer. |
+| Later | More island | Lyrics, a beat-synced glow and AirPods battery; then volume and brightness HUDs, a calendar peek, a file shelf with AirDrop, and more. |
 
 Lid effects need a MacBook with the lid-angle sensor; see
 [Which Macs have the sensor?](#which-macs-have-the-sensor). See [CHANGELOG.md](CHANGELOG.md) for
