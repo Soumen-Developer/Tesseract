@@ -163,23 +163,25 @@ final class IslandControllerTests: XCTestCase {
 
     func testNotchLayoutAnchorsAtNotchTopCentre() {
         let layout = IslandLayout(placement: .notch(screenID: "built-in", rect: ownerNotch))
-        XCTAssertEqual(layout.panelFrame.midX, ownerNotch.midX)
-        XCTAssertEqual(layout.panelFrame.maxY, ownerNotch.maxY)
-        XCTAssertEqual(layout.size(for: .notch), ownerNotch.size, "hidden is exactly the notch")
+        XCTAssertEqual(layout.frame(for: .notch), ownerNotch, "hidden is exactly the notch")
         XCTAssertLessThanOrEqual(layout.size(for: .compact).width, ownerNotch.width + 80)
         let expanded = layout.size(for: .expanded)
-        XCTAssertEqual(layout.panelFrame.size, expanded, "the panel is sized to the expanded shape")
-        for state in [IslandShapeState.notch, .compact, .popup] {
-            XCTAssertLessThanOrEqual(layout.size(for: state).width, expanded.width)
-            XCTAssertLessThanOrEqual(layout.size(for: state).height, expanded.height)
+        for state in [IslandShapeState.notch, .compact, .popup, .expanded] {
+            let frame = layout.frame(for: state)
+            XCTAssertEqual(frame.midX, ownerNotch.midX, "\(state) is centred on the notch")
+            XCTAssertEqual(frame.maxY, ownerNotch.maxY, "\(state) hangs from the top edge")
+            XCTAssertLessThanOrEqual(frame.width, expanded.width)
+            XCTAssertLessThanOrEqual(frame.height, expanded.height)
         }
     }
 
     func testPillLayoutHangsBelowAnchor() {
         let anchor = CGPoint(x: -960, y: 1039)
         let layout = IslandLayout(placement: .pill(screenID: "external", topCenter: anchor))
-        XCTAssertEqual(layout.panelFrame.midX, anchor.x)
-        XCTAssertEqual(layout.panelFrame.maxY, anchor.y)
+        for state in [IslandShapeState.compact, .popup, .expanded] {
+            XCTAssertEqual(layout.frame(for: state).midX, anchor.x)
+            XCTAssertEqual(layout.frame(for: state).maxY, anchor.y)
+        }
         XCTAssertTrue(layout.isPill)
     }
 
@@ -197,19 +199,23 @@ final class IslandControllerTests: XCTestCase {
         // CG coordinates: origin at the primary screen's top-left, y down.
         let screens = [ownerMac, external(isMain: false)]
         func window(_ r: CGRect, layer: Int = 0) -> [String: Any] {
-            [kCGWindowLayer as String: layer,
+            [kCGWindowLayer as String: layer, kCGWindowAlpha as String: 1.0, kCGWindowOwnerPID as String: Int32(100),
              kCGWindowBounds as String: r.dictionaryRepresentation as NSDictionary]
         }
+        let regular: (pid_t) -> Bool = { $0 == 100 }
         let externalCG = CGRect(x: -1920, y: 956 - 1045, width: 1920, height: 1080)
         let full = FullScreenDetector.fullScreenIDs(
             windows: [window(CGRect(x: 0, y: 0, width: 1470, height: 956)),
                       window(externalCG, layer: 25)],
-            screens: screens)
+            screens: screens, isRegularApp: regular)
         XCTAssertEqual(full, ["built-in"], "only layer-0 windows count")
         let none = FullScreenDetector.fullScreenIDs(
-            windows: [window(CGRect(x: 0, y: 32, width: 1470, height: 924))], screens: screens)
-        XCTAssertEqual(none, [], "a zoomed window below the menu bar isn't full screen")
-        let ext = FullScreenDetector.fullScreenIDs(windows: [window(externalCG)], screens: screens)
+            windows: [window(CGRect(x: 0, y: 32, width: 1470, height: 924))], screens: screens, isRegularApp: regular)
+        XCTAssertEqual(none, [], """
+            a window below the notch isn't matched: on a notched screen a full-screen app also sits below \
+            the notch, so it goes undetected there and the island stays visible (the spec's fallback)
+            """)
+        let ext = FullScreenDetector.fullScreenIDs(windows: [window(externalCG)], screens: screens, isRegularApp: regular)
         XCTAssertEqual(ext, ["external"])
     }
 }

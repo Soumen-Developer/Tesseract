@@ -4,7 +4,7 @@ import CoreGraphics
 import OSLog
 import TesseractCore
 
-private let controllerLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "island")
+private let islandLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "island")
 
 /// The notch island at runtime: one panel per placement, the state machine, Now Playing, hover and
 /// full-screen handling. `AppState` hands it `settings.island` (`apply`) and forwards screen changes
@@ -27,6 +27,8 @@ public final class IslandController: ObservableObject {
     var ordersPanelsFront = true
     /// Test hook: the panels' identities, to check a rebuild kept them.
     var panelIdentities: [ObjectIdentifier] { windows.map { ObjectIdentifier($0.panel) } }
+    /// Test hook: each panel's frame while shown, nil while ordered out.
+    var panelFramesForTesting: [CGRect?] { windows.map(\.shownFrame) }
 
     private let screens: @MainActor () -> [IslandScreen]
     private let viewState = IslandViewState()
@@ -34,6 +36,10 @@ public final class IslandController: ObservableObject {
     private var settings: IslandSettings?
     private var windows: [IslandWindowController] = []
     private var infoSubscription: AnyCancellable?
+    private var sourceSubscription: AnyCancellable?
+    private var fullScreenIDs: Set<String> = []
+    /// The last (hasTrack, isPlaying) given to the model, for the log.
+    private var lastTrackState: (hasTrack: Bool, isPlaying: Bool)?
 
     private var hoverTimer: Timer?
     private var hoverTimerExpands = false
@@ -47,7 +53,7 @@ public final class IslandController: ObservableObject {
         self.screens = screens
         nowPlaying = NowPlayingService(helperLocation: helperLocation)
         fullScreen = FullScreenDetector(screens: screens)
-        fullScreen.onChange = { [weak self] ids in self?.viewState.fullScreenIDs = ids }
+        fullScreen.onChange = { [weak self] ids in self?.fullScreenChanged(ids) }
         viewState.onHover = { [weak self] inside in self?.hoverChanged(inside) }
         viewState.onClick = { [weak self] in self?.islandClicked() }
         viewState.onCollapse = { [weak self] in self?.collapseNow() }
@@ -95,11 +101,18 @@ public final class IslandController: ObservableObject {
                     .removeDuplicates()
                     .sink { [weak self] info in self?.nowPlayingChanged(info) }
             }
+            if sourceSubscription == nil {
+                sourceSubscription = nowPlaying.$source
+                    .removeDuplicates()
+                    .sink { source in islandLog.info("now playing source: \(String(describing: source), privacy: .public)") }
+            }
             nowPlaying.start()   // no-op while already running
         } else {
             infoSubscription = nil
+            sourceSubscription = nil
+            if nowPlaying.source != .off { islandLog.info("now playing source: off") }
             nowPlaying.stop()
-            model.setNowPlaying(hasTrack: false, isPlaying: false, now: Date())
+            setTrackState(hasTrack: false, isPlaying: false)
         }
         updateExpandable()
         fullScreen.start()   // no-op while already observing
@@ -126,10 +139,13 @@ public final class IslandController: ObservableObject {
     private func tearDown() {
         cancelHoverTimer()
         infoSubscription = nil
+        sourceSubscription = nil
         nowPlaying.stop()
         fullScreen.stop()
-        viewState.fullScreenIDs = []
+        fullScreenIDs = []
+        lastTrackState = nil
         for window in windows { window.close() }
+        if !windows.isEmpty { islandLog.info("island off: panels closed, now playing stopped") }
         windows = []
         placements = []
         model = IslandModel()   // modelChanged() cancels the grace and pop-up timers
@@ -140,6 +156,7 @@ public final class IslandController: ObservableObject {
         guard let s = settings, s.enabled else { return }
         let next = IslandGeometry.placements(screens(), choice: s.screen)
         guard next != placements || windows.count != next.count else { return }
+        cancelHoverTimer()   // a pending hover belonged to the old panels
         var kept: [IslandWindowController] = []
         for window in windows {
             if next.contains(window.placement), !kept.contains(where: { $0.placement == window.placement }) {
@@ -149,22 +166,63 @@ public final class IslandController: ObservableObject {
             }
         }
         windows = next.map { placement in
-            kept.first(where: { $0.placement == placement })
-                ?? IslandWindowController(placement: placement, state: viewState, orderFront: ordersPanelsFront)
+            if let window = kept.first(where: { $0.placement == placement }) { return window }
+            islandLog.info("panel created for \(Self.describe(placement), privacy: .public)")
+            return IslandWindowController(placement: placement, actions: viewState, orderFront: ordersPanelsFront)
         }
         placements = next
-        controllerLog.log("island placements: \(next.count, privacy: .public)")
+        islandLog.info("placements: \(next.count, privacy: .public)")
+        updateWindows(animated: false)
+    }
+
+    /// Each panel shows the model's presentation as drawn on its screen.
+    private func updateWindows(animated: Bool) {
+        for window in windows {
+            let shape = IslandShapeState.drawn(model.presentation, isPill: window.layout.isPill,
+                                               fullScreen: fullScreenIDs.contains(window.layout.screenID))
+            window.show(shape, animated: animated)
+        }
+    }
+
+    private func fullScreenChanged(_ ids: Set<String>) {
+        guard ids != fullScreenIDs else { return }
+        fullScreenIDs = ids
+        islandLog.info("full-screen screens: [\(ids.sorted().joined(separator: ","), privacy: .public)]")
+        cancelHoverTimer()
+        updateWindows(animated: true)
+    }
+
+    private static func describe(_ placement: IslandPlacement) -> String {
+        switch placement {
+        case let .notch(id, rect):
+            return "notch screen=\(id) rect=\(describe(rect))"
+        case let .pill(id, top):
+            return "pill screen=\(id) top=\(top.x),\(top.y)"
+        }
+    }
+
+    private static func describe(_ r: CGRect) -> String {
+        "\(r.minX),\(r.minY) \(r.width)x\(r.height)"
     }
 
     // MARK: - Model
 
+    /// `$info` publishes before the property changes, so this works from the value it's given.
     private func nowPlayingChanged(_ info: NowPlayingInfo?) {
-        model.setNowPlaying(hasTrack: info != nil, isPlaying: info?.isPlaying ?? false, now: Date())
+        setTrackState(hasTrack: info != nil, isPlaying: info?.isPlaying ?? false)
+    }
+
+    private func setTrackState(hasTrack: Bool, isPlaying: Bool) {
+        if lastTrackState?.hasTrack != hasTrack || lastTrackState?.isPlaying != isPlaying {
+            islandLog.info("now playing hasTrack=\(hasTrack, privacy: .public) isPlaying=\(isPlaying, privacy: .public)")
+        }
+        lastTrackState = (hasTrack, isPlaying)
+        model.setNowPlaying(hasTrack: hasTrack, isPlaying: isPlaying, now: Date())
         updateExpandable()
     }
 
     /// The island can open while a track is present or the timer feature is on.
-    private var canExpand: Bool { nowPlaying.info != nil || settings?.timer == true }
+    private var canExpand: Bool { lastTrackState?.hasTrack == true || settings?.timer == true }
 
     private func updateExpandable() {
         guard settings != nil else { return }
@@ -173,7 +231,12 @@ public final class IslandController: ObservableObject {
 
     /// Runs after every model change: shows the new state and keeps the one-shot timers in step.
     private func modelChanged() {
-        if viewState.presentation != model.presentation { viewState.presentation = model.presentation }
+        if viewState.presentation != model.presentation {
+            let old = Self.describe(viewState.presentation), new = Self.describe(model.presentation)
+            islandLog.info("presentation \(old, privacy: .public) -> \(new, privacy: .public)")
+            viewState.presentation = model.presentation
+            updateWindows(animated: true)
+        }
         syncGraceTimer()
         syncPopupTimer()
         if hoverTimer != nil, !hoverTimerExpands, model.presentation != .expanded { cancelHoverTimer() }
@@ -226,6 +289,7 @@ public final class IslandController: ObservableObject {
     /// The mouse entered or left the drawn shape. Opening waits `hoverDelay`; closing waits 0.3 s.
     func hoverChanged(_ inside: Bool) {
         guard let s = settings, s.enabled else { return }
+        islandLog.info("hover \(inside ? "in" : "out", privacy: .public)")
         cancelHoverTimer()
         if inside {
             // Nothing playing and the timer off: hovering does nothing (and arms no timer).
@@ -245,16 +309,33 @@ public final class IslandController: ObservableObject {
         }
     }
 
-    /// A click on the island: dismisses a pop-up; with "open on hover" off, opens or closes it.
+    /// A click on the island dismisses a pop-up, or opens the island at once (with or without "open on
+    /// hover"). With "open on hover" off, a click on the open island closes it; with it on, leaving does.
     func islandClicked() {
         guard let s = settings, s.enabled else { return }
+        let shown = Self.describe(model.presentation)
+        islandLog.info("click (\(shown, privacy: .public))")
         if case .popup = model.presentation {
             finishPopup()
             return
         }
-        guard !s.openOnHover else { return }
         cancelHoverTimer()
-        model.setExpanded(model.presentation != .expanded)
+        if model.presentation != .expanded {
+            model.setExpanded(true)
+        } else if !s.openOnHover {
+            model.setExpanded(false)
+        }
+    }
+
+    /// For the log: no titles, no device names.
+    static func describe(_ p: IslandPresentation) -> String {
+        switch p {
+        case .hidden: return "hidden"
+        case .compact(.nowPlaying): return "compact.nowPlaying"
+        case .compact(.timer): return "compact.timer"
+        case .expanded: return "expanded"
+        case let .popup(alert): return "popup.\(alert.kind)"
+        }
     }
 
     private func collapseNow() {

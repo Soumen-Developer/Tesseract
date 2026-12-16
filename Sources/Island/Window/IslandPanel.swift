@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The island's window: borderless, non-activating, just above the menu bar, on every space, never
-/// key or main. It is clear and non-opaque, and `ignoresMouseEvents` is deliberately left at its
-/// default, so clicks on its fully transparent pixels fall through to the menu bar below.
+/// key or main. It is sized to the shape drawn in it (gate G2 showed that the window server doesn't
+/// pass clicks through its clear pixels), so it never covers more of the menu bar than the island.
 final class IslandPanel: NSPanel {
     init(contentRect: CGRect) {
         super.init(contentRect: contentRect, styleMask: [.borderless, .nonactivatingPanel],
@@ -26,7 +26,46 @@ final class IslandPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
-/// Hosts the SwiftUI island and takes the first click, so buttons act without activating Tesseract.
+/// Hosts the SwiftUI island. Takes the first click, so buttons act without activating Tesseract, and
+/// tracks hover with its own `.activeAlways` tracking area: SwiftUI's `.onHover` didn't fire at gate
+/// G2 while another app was frontmost. The area follows the view's visible rect, so it resizes with
+/// the panel.
 final class IslandHostingView<Content: View>: NSHostingView<Content> {
+    var onHover: (Bool) -> Void = { _ in }
+    private(set) var hoverArea: NSTrackingArea?
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if hoverArea == nil || !trackingAreas.contains(where: { $0 === hoverArea }) {
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            hoverArea = area
+        }
+    }
+
+    /// A fresh hover area after the panel shrank: the old one may still think the cursor is inside
+    /// (no exit is sent when a window shrinks out from under it), which would swallow the next enter.
+    func resetHoverArea() {
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        hoverArea = nil
+        updateTrackingAreas()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isHoverEvent(event) else { super.mouseEntered(with: event); return }
+        onHover(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard isHoverEvent(event) else { super.mouseExited(with: event); return }
+        onHover(false)
+    }
+
+    /// Ours, not one of SwiftUI's own tracking areas (a synthesized event has none).
+    private func isHoverEvent(_ event: NSEvent) -> Bool {
+        event.trackingArea == nil || event.trackingArea === hoverArea
+    }
 }

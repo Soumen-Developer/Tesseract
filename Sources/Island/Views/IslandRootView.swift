@@ -4,63 +4,51 @@ import TesseractCore
 
 private let viewLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "island")
 
-/// What every island panel shows, owned by `IslandController`. The actions call back into the
-/// controller weakly, so the panels never keep it alive.
+/// What every island panel shares, owned by `IslandController`: the presentation (for the content
+/// that comes later) and the actions. The actions call back into the controller weakly, so the
+/// panels never keep it alive.
 @MainActor
 final class IslandViewState: ObservableObject {
     @Published var presentation: IslandPresentation = .hidden
-    /// Screens (by `IslandScreen.id`) showing a full-screen app.
-    @Published var fullScreenIDs: Set<String> = []
 
     var onHover: (Bool) -> Void = { _ in }
     var onClick: () -> Void = {}
     var onCollapse: () -> Void = {}
 }
 
-/// The island on one screen. In this stage it draws only the black shape for each state; the content
-/// comes later. Nothing animates while Hidden or Compact: the spring runs only on a state change.
+/// The island on one screen. It fills its panel, which is sized to the current shape, so the black
+/// shape is the whole window. In this stage it draws only the shape; the content comes later.
+/// The window's frame animation is the only motion (on a state change); the shape has no SwiftUI
+/// animation of its own, so it always fills the window and never lags behind it.
 struct IslandRootView: View {
-    @ObservedObject var state: IslandViewState
+    @ObservedObject var content: IslandPanelContent
+    let actions: IslandViewState
     let layout: IslandLayout
 
-    private var shapeState: IslandShapeState {
-        IslandShapeState.drawn(state.presentation, isPill: layout.isPill,
-                               fullScreen: state.fullScreenIDs.contains(layout.screenID))
-    }
-
     var body: some View {
-        let shapeState = self.shapeState
-        let size = layout.size(for: shapeState)
-        let radii = layout.radii(for: shapeState)
+        let state = content.shape
+        let radii = layout.radii(for: state)
         let shape = IslandShape(topRadius: radii.top, bottomRadius: radii.bottom)
-        VStack(spacing: 0) {
-            if shapeState != .none {
-                ZStack(alignment: .bottom) {
-                    shape.fill(Color.black)
-                    if layout.isPill {
-                        shape.stroke(Color.white.opacity(0.18), lineWidth: 1)
-                    }
-                    if shapeState == .expanded {
-                        placeholderButton
-                    }
-                }
-                .frame(width: size.width, height: size.height)
-                .contentShape(shape)
-                .onHover { inside in state.onHover(inside) }
-                .onTapGesture { state.onClick() }
+        ZStack(alignment: .bottom) {
+            shape.fill(Color.black)
+            if layout.isPill {
+                shape.stroke(Color.white.opacity(0.18), lineWidth: 1)
             }
-            Spacer(minLength: 0)
+            if state == .expanded {
+                placeholderButton
+            }
         }
-        .frame(width: layout.panelFrame.width, height: layout.panelFrame.height, alignment: .top)
-        .animation(.spring(response: 0.35, dampingFraction: 0.82), value: shapeState)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(shape)
+        .onTapGesture { actions.onClick() }
     }
 
     /// A stand-in hit area for the first-click check (gate G2): it closes the island at once.
     /// Replaced by the real controls in the next task.
     private var placeholderButton: some View {
         Button {
-            viewLog.log("island placeholder clicked")
-            state.onCollapse()
+            viewLog.info("island placeholder clicked")
+            actions.onCollapse()
         } label: {
             Image(systemName: "chevron.up")
                 .font(.system(size: 13, weight: .semibold))

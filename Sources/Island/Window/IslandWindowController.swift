@@ -1,6 +1,9 @@
 import AppKit
 import SwiftUI
+import OSLog
 import TesseractCore
+
+let islandWindowLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "island")
 
 /// What the island draws on one screen. `none` draws nothing (and so takes no hover or clicks).
 enum IslandShapeState: Equatable {
@@ -18,8 +21,8 @@ enum IslandShapeState: Equatable {
     }
 }
 
-/// The island's sizes for one placement, in points. The panel is sized to the expanded shape and
-/// every other shape is drawn top-centred inside it.
+/// The island's sizes for one placement, in points. Each shape hangs from the same top-centre anchor
+/// (the notch's top centre, or the pill anchor), and the panel is sized to the shape it shows.
 struct IslandLayout: Equatable {
     /// Compact adds at most this much on each side of the notch.
     static let compactSide: CGFloat = 40
@@ -35,11 +38,10 @@ struct IslandLayout: Equatable {
     let isPill: Bool
     /// The notch, or the pill's stand-in for it.
     let base: CGSize
-    /// Screen coordinates (AppKit: origin bottom-left, y up).
-    let panelFrame: CGRect
+    /// The top-centre anchor in screen coordinates (AppKit: origin bottom-left, y up).
+    let top: CGPoint
 
     init(placement: IslandPlacement) {
-        let top: CGPoint
         switch placement {
         case let .notch(id, rect):
             screenID = id; isPill = false; base = rect.size
@@ -48,21 +50,24 @@ struct IslandLayout: Equatable {
             screenID = id; isPill = true; base = Self.pillBase
             top = topCenter
         }
-        let expanded = CGSize(width: max(Self.expandedWidth, base.width + 2 * Self.compactSide),
-                              height: base.height + Self.expandedDrop)
-        panelFrame = CGRect(x: top.x - expanded.width / 2, y: top.y - expanded.height,
-                            width: expanded.width, height: expanded.height)
     }
 
     func size(for state: IslandShapeState) -> CGSize {
-        let full = panelFrame.size
+        let expanded = CGSize(width: max(Self.expandedWidth, base.width + 2 * Self.compactSide),
+                              height: base.height + Self.expandedDrop)
         switch state {
         case .none: return .zero
         case .notch: return base
         case .compact: return CGSize(width: base.width + 2 * Self.compactSide, height: base.height)
-        case .popup: return CGSize(width: min(full.width, base.width + 2 * Self.popupSide), height: base.height)
-        case .expanded: return full
+        case .popup: return CGSize(width: min(expanded.width, base.width + 2 * Self.popupSide), height: base.height)
+        case .expanded: return expanded
         }
+    }
+
+    /// The panel's frame for a shape: top-centred on the anchor.
+    func frame(for state: IslandShapeState) -> CGRect {
+        let size = size(for: state)
+        return CGRect(x: top.x - size.width / 2, y: top.y - size.height, width: size.width, height: size.height)
     }
 
     /// Corner radii: a notch shape is square at the top (flush with the screen edge) and rounded
@@ -78,27 +83,91 @@ struct IslandLayout: Equatable {
     }
 }
 
-/// One island panel for one placement. Ordered front once, then left alone: the SwiftUI view
-/// redraws from `IslandViewState`; nothing here runs on its own.
+/// What one panel draws; the panel's frame always matches it.
+@MainActor
+final class IslandPanelContent: ObservableObject {
+    @Published var shape: IslandShapeState = .none
+}
+
+/// One island panel for one placement. The panel is sized to the shape it shows (so it never blocks
+/// clicks on the menu bar beyond the drawn island) and ordered out when nothing is drawn. It changes
+/// only when the controller calls `show`; nothing here runs on its own.
 @MainActor
 final class IslandWindowController {
+    /// The frame animation on a state change.
+    static let resizeDuration: TimeInterval = 0.25
+
     let placement: IslandPlacement
     let layout: IslandLayout
     let panel: IslandPanel
+    let host: IslandHostingView<IslandRootView>
+    private let content = IslandPanelContent()
+    private let ordersFront: Bool
+    private(set) var shape: IslandShapeState = .none
+    /// Whether the panel is meant to be on screen (tests never order it front).
+    private(set) var isShown = false
 
-    init(placement: IslandPlacement, state: IslandViewState, orderFront: Bool) {
+    init(placement: IslandPlacement, actions: IslandViewState, orderFront: Bool) {
         self.placement = placement
+        ordersFront = orderFront
         layout = IslandLayout(placement: placement)
-        panel = IslandPanel(contentRect: layout.panelFrame)
-        let host = IslandHostingView(rootView: IslandRootView(state: state, layout: layout))
-        host.frame = CGRect(origin: .zero, size: layout.panelFrame.size)
+        let start = layout.frame(for: .notch)
+        panel = IslandPanel(contentRect: start)
+        host = IslandHostingView(rootView: IslandRootView(content: content, actions: actions, layout: layout))
+        host.frame = CGRect(origin: .zero, size: start.size)
+        host.autoresizingMask = [.width, .height]
+        host.onHover = { [weak actions] inside in actions?.onHover(inside) }
         panel.contentView = host
-        panel.setFrame(layout.panelFrame, display: false)
-        if orderFront { panel.orderFrontRegardless() }
+        host.updateTrackingAreas()
     }
+
+    /// Shows `shape`: resizes the panel to it (animated when already on screen), or orders the panel
+    /// out for `.none`. The same shape again does nothing.
+    func show(_ shape: IslandShapeState, animated: Bool) {
+        guard shape != self.shape else { return }
+        let old = self.shape
+        self.shape = shape
+        guard shape != .none else {
+            if ordersFront { panel.orderOut(nil) }
+            isShown = false
+            islandWindowLog.info("panel \(self.layout.screenID, privacy: .public) \(String(describing: old), privacy: .public) -> none: ordered out")
+            return
+        }
+        let target = layout.frame(for: shape)
+        let oldSize = layout.size(for: old)
+        content.shape = shape
+        if ordersFront, animated, isShown, panel.isVisible {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Self.resizeDuration
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().setFrame(target, display: true)
+            }
+        } else {
+            panel.setFrame(target, display: ordersFront)
+        }
+        if !isShown {
+            isShown = true
+            if ordersFront { panel.orderFrontRegardless() }
+        }
+        if target.width < oldSize.width || target.height < oldSize.height {
+            host.resetHoverArea()
+        }
+        islandWindowLog.info("""
+            panel \(self.layout.screenID, privacy: .public) \(String(describing: old), privacy: .public) -> \
+            \(String(describing: shape), privacy: .public) frame=\(Self.describe(target), privacy: .public)
+            """)
+    }
+
+    /// The panel's frame while shown, else nil.
+    var shownFrame: CGRect? { isShown ? panel.frame : nil }
 
     func close() {
         panel.orderOut(nil)
         panel.close()
+        isShown = false
+    }
+
+    private static func describe(_ r: CGRect) -> String {
+        String(format: "%.1f,%.1f %.1fx%.1f", r.minX, r.minY, r.width, r.height)
     }
 }

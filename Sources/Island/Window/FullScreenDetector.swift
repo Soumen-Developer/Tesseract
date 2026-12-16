@@ -4,8 +4,16 @@ import TesseractCore
 
 /// Which screens show a full-screen app. There's no notification for that, so on a space change, an
 /// app activation and a screen change (`refresh()`, called by the controller) it makes one
-/// `CGWindowListCopyWindowInfo` call and looks for a layer-0 window covering a whole screen. Window
-/// bounds need no Screen Recording permission. Observes only between `start()` and `stop()`; no polling.
+/// `CGWindowListCopyWindowInfo` call and looks for a visible layer-0 window of a regular (Dock) app
+/// covering a whole screen. Window bounds need no Screen Recording permission. Observes only between
+/// `start()` and `stop()`; no polling.
+///
+/// Limits, by design (the spec's fallback is to keep the island visible):
+/// - On a notched built-in screen a full-screen app sits below the notch, so its bounds aren't the
+///   screen's frame and it isn't detected there.
+/// - Background and accessory apps are ignored: some keep a clear overlay window covering every
+///   screen at layer 0 (seen at gate G2: an automation agent), which would otherwise hide the island
+///   everywhere.
 @MainActor
 final class FullScreenDetector {
     private(set) var fullScreenIDs: Set<String> = []
@@ -13,12 +21,15 @@ final class FullScreenDetector {
 
     private let screens: @MainActor () -> [IslandScreen]
     private let windowList: () -> [[String: Any]]
+    private let isRegularApp: @MainActor (pid_t) -> Bool
     private var tokens: [NSObjectProtocol] = []
 
     init(screens: @escaping @MainActor () -> [IslandScreen],
-         windowList: @escaping () -> [[String: Any]] = FullScreenDetector.onScreenWindows) {
+         windowList: @escaping () -> [[String: Any]] = FullScreenDetector.onScreenWindows,
+         isRegularApp: @escaping @MainActor (pid_t) -> Bool = FullScreenDetector.isRegularApp) {
         self.screens = screens
         self.windowList = windowList
+        self.isRegularApp = isRegularApp
     }
 
     deinit {
@@ -48,7 +59,7 @@ final class FullScreenDetector {
 
     func refresh() {
         guard isRunning else { return }
-        let next = Self.fullScreenIDs(windows: windowList(), screens: screens())
+        let next = Self.fullScreenIDs(windows: windowList(), screens: screens(), isRegularApp: isRegularApp)
         guard next != fullScreenIDs else { return }
         fullScreenIDs = next
         onChange(next)
@@ -59,9 +70,16 @@ final class FullScreenDetector {
             as? [[String: Any]]) ?? []
     }
 
+    /// A Dock app other than Tesseract. Background-only and accessory (menu-bar) apps never go full screen.
+    static func isRegularApp(_ pid: pid_t) -> Bool {
+        guard pid != ProcessInfo.processInfo.processIdentifier else { return false }
+        return NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
+    }
+
     /// `windows` are `CGWindowListCopyWindowInfo` entries (CG coordinates: origin at the primary
     /// screen's top-left, y down); `screens` are in AppKit coordinates.
-    nonisolated static func fullScreenIDs(windows: [[String: Any]], screens: [IslandScreen]) -> Set<String> {
+    static func fullScreenIDs(windows: [[String: Any]], screens: [IslandScreen],
+                              isRegularApp: (pid_t) -> Bool) -> Set<String> {
         guard let primary = screens.first(where: { $0.frame.origin == .zero }) ?? screens.first(where: \.isMain)
         else { return [] }
         let primaryHeight = primary.frame.maxY
@@ -72,11 +90,13 @@ final class FullScreenDetector {
         var result: Set<String> = []
         for window in windows {
             guard (window[kCGWindowLayer as String] as? Int) == 0,
+                  ((window[kCGWindowAlpha as String] as? Double) ?? 0) > 0,
+                  let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   let dict = window[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary) else { continue }
-            for (id, frame) in cgFrames where Self.same(bounds, frame) {
-                result.insert(id)
-            }
+            let matched = cgFrames.filter { Self.same(bounds, $0.1) }.map(\.0)
+            // Only now ask who owns it: one app lookup per screen-sized window, not per window.
+            if !matched.isEmpty, isRegularApp(pid) { result.formUnion(matched) }
         }
         return result
     }
