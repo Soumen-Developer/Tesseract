@@ -1,3 +1,4 @@
+import Island
 import SwiftUI
 import TesseractCore
 
@@ -50,6 +51,16 @@ struct AdvancedPage: View {
                               history: monitor.memoryHistory)
                 }
                 .padding(16)
+                if let helperMB = monitor.helperMB {
+                    HStack(spacing: 6) {
+                        Image(systemName: "music.note")
+                        Text("Music helper: \(Int(helperMB.rounded())) MB")
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 6)
+                }
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
                     Text("Tesseract only, measured once a second while this page is open.")
@@ -61,7 +72,11 @@ struct AdvancedPage: View {
             }
         }
         // Sample only while this page is on screen (not closed, switched away or minimized).
-        .onAppear { if !navigation.isMiniaturized { monitor.start() } }
+        .onAppear {
+            // The music helper runs as its own process: its memory is shown while it runs.
+            monitor.helperPID = { [weak island = state.island] in island?.nowPlaying.helperPID }
+            if !navigation.isMiniaturized { monitor.start() }
+        }
         .onDisappear { monitor.stop() }
         .onReceive(navigation.$isMiniaturized.dropFirst()) { minimized in
             minimized ? monitor.stop() : monitor.start()
@@ -79,7 +94,8 @@ struct AdvancedPage: View {
     }
 }
 
-/// Samples `ResourceSampler` once a second between `start()` and `stop()`.
+/// Samples `ResourceSampler` once a second between `start()` and `stop()` (and the music helper's
+/// memory, while it runs).
 @MainActor
 final class ResourceMonitor: ObservableObject {
     @Published private(set) var cpuPercent = 0.0
@@ -88,6 +104,10 @@ final class ResourceMonitor: ObservableObject {
     @Published private(set) var memoryHistory: [Double] = []
     /// False until two samples exist (CPU % is measured between samples).
     @Published private(set) var hasReading = false
+    /// The music helper's memory footprint, nil while it isn't running.
+    @Published private(set) var helperMB: Double?
+    /// Where to find the music helper's process, read at each sample.
+    var helperPID: () -> pid_t? = { nil }
 
     private let sampler = ResourceSampler()
     private var timer: Timer?
@@ -119,6 +139,8 @@ final class ResourceMonitor: ObservableObject {
         cpuHistory = Array((cpuHistory + [cpuPercent]).suffix(Self.historyLength))
         memoryHistory = Array((memoryHistory + [memoryMB]).suffix(Self.historyLength))
         hasReading = true
+        let helper = helperPID().flatMap { sampler.residentBytes(pid: $0) }.map { Double($0) / 1_048_576 }
+        if helper != helperMB { helperMB = helper }
     }
 }
 

@@ -214,6 +214,17 @@ final class IslandTimerControllerTests: XCTestCase {
         XCTAssertNil(view.ringLayer.animation(forKey: TimerRingNSView.animationKey))
     }
 
+    func testRingLayersFollowTheWindowScale() {
+        let window = NSWindow(contentRect: CGRect(x: -20_000, y: -20_000, width: 40, height: 40),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = TimerRingNSView(frame: CGRect(x: 0, y: 0, width: 18, height: 18))
+        window.contentView?.addSubview(view)
+        XCTAssertEqual(view.ringLayer.contentsScale, window.backingScaleFactor,
+                       "hand-added layers take the window's scale, or the ring is blurry on Retina")
+    }
+
     func testTallerOpenIslandOnlyWithTrackAndTimer() {
         let layout = IslandLayout(placement: .notch(screenID: "s", rect: CGRect(x: 0, y: 0, width: 179, height: 32)))
         XCTAssertEqual(IslandShapeState.drawn(.expanded, isPill: false, fullScreen: false, timerRow: true),

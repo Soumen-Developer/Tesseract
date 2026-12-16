@@ -14,4 +14,14 @@ final class ResourceSamplerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(second.cpuPercent, 0)
         XCTAssertGreaterThan(second.residentBytes, 1_000_000)
     }
+
+    func testResidentBytesForOwnPid() {
+        let bytes = ResourceSampler().residentBytes(pid: getpid())
+        XCTAssertNotNil(bytes)
+        XCTAssertGreaterThan(bytes ?? 0, 0)
+    }
+
+    func testResidentBytesForDeadPidIsNil() {
+        XCTAssertNil(ResourceSampler().residentBytes(pid: 999_999))
+    }
 }

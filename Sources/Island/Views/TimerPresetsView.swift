@@ -41,8 +41,8 @@ struct TimerRow: View {
             Image(systemName: "timer")   // SF Symbols 1 (macOS 11)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(.white.opacity(0.85))
-            TimelineView(.explicit(Self.boundaries(of: timer.timer, after: now))) { _ in
-                Text(timer.timer.minutesLabel(at: timer.clock()))
+            TimelineView(.explicit(Self.boundaries(of: timer.timer, after: now))) { context in
+                Text(timer.timer.minutesLabel(at: context.date))
                     .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .foregroundColor(.white)
             }

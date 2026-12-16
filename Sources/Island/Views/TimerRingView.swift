@@ -109,7 +109,26 @@ final class TimerRingNSView: NSView {
     /// Shown again (a new window, or back on screen): start again from the end date.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateContentsScale()
         if window != nil { restart() }
+    }
+
+    /// Moved to a screen with another scale (Retina and not).
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateContentsScale()
+    }
+
+    /// Hand-added layers don't follow the window's scale by themselves: without this the ring is
+    /// drawn at 1× and looks blurry on Retina.
+    private func updateContentsScale() {
+        guard let scale = window?.backingScaleFactor else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for shape in [trackLayer, ringLayer] where shape.contentsScale != scale {
+            shape.contentsScale = scale
+        }
+        CATransaction.commit()
     }
 
     private func layoutRing() {

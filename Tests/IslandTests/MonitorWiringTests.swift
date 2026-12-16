@@ -165,6 +165,29 @@ final class MonitorWiringTests: XCTestCase {
         XCTAssertEqual(c.bluetoothAccess, .unknown, "not known while off")
     }
 
+    func testRefreshBluetoothAccessReadsOnlyWhileSwitchedOn() {
+        let c = makeController()
+        c.apply(IslandSettings())
+        c.refreshBluetoothAccess()
+        XCTAssertEqual(fakes.bluetoothMade, 0, "with Bluetooth alerts off, a refresh makes nothing Bluetooth")
+        XCTAssertEqual(c.bluetoothAccess, .unknown, "and reads nothing")
+
+        var s = IslandSettings()
+        s.bluetoothAlerts = true
+        c.apply(s)
+        XCTAssertEqual(c.bluetoothAccess, .unknown, "not decided yet at switch-on")
+        fakes.bluetooth?.currentAccess = .denied   // the user answered the prompt
+        c.refreshBluetoothAccess()
+        XCTAssertEqual(c.bluetoothAccess, .denied, "the page's refresh picks up the answer")
+
+        s.enabled = false
+        c.apply(s)
+        fakes.bluetooth?.currentAccess = .allowed
+        c.refreshBluetoothAccess()
+        XCTAssertEqual(c.bluetoothAccess, .unknown, "with the island off, a refresh reads nothing")
+        XCTAssertEqual(fakes.bluetoothMade, 1)
+    }
+
     // MARK: - Alerts
 
     func testUnpluggedReadingQueuesAlert() {

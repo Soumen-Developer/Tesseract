@@ -88,6 +88,9 @@ struct OnboardingView: View {
     /// The lid effects choice, written to the settings when the guide is finished. On for a first
     /// run; a repeat run starts from the saved choice.
     @State private var lidEffects = true
+    /// The island choice, written to the settings when the guide is finished. It starts from the
+    /// saved choice, which is on by default.
+    @State private var island = true
     @State private var loginError: String?
     @State private var finished = false
 
@@ -128,6 +131,7 @@ struct OnboardingView: View {
         .onAppear {
             // Shown again from Settings: start from the current choice instead of switching it on.
             if state.settings.onboardingDone { lidEffects = state.settings.lid.enabled }
+            island = state.settings.island.enabled
         }
     }
 
@@ -231,15 +235,15 @@ struct OnboardingView: View {
                             .toggleStyle(.switch)
                     }
                 }
+                RowDivider()
+                SettingRow(symbol: SettingsPage.island.symbol, tint: SettingsPage.island.tint, title: "Island",
+                           detail: "What's playing, short alerts and a timer, right at the notch") {
+                    Toggle("Island", isOn: $island)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
             }
             .glassCard()
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .foregroundColor(Theme.violet)
-                Text("The notch island arrives in the next update.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -374,7 +378,8 @@ struct OnboardingView: View {
         var s = state.settings
         s.onboardingDone = true
         if lidSensorAvailable { s.lid.enabled = lidEffects }
-        state.settings = s   // one save, one lid apply
+        s.island.enabled = island
+        state.settings = s   // one save, one lid and island apply
         finished = true
         let enabled = LoginItem.isEnabled || LoginItem.needsApproval
         if openAtLogin != enabled {

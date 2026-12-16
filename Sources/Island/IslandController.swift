@@ -21,8 +21,9 @@ public final class IslandController: ObservableObject {
         didSet { modelChanged() }
     }
     public let nowPlaying: NowPlayingService
-    /// Whether Tesseract may use Bluetooth, read when Bluetooth alerts are switched on and on wake
-    /// (never otherwise: reading it means loading CoreBluetooth). `.unknown` while they're off.
+    /// Whether Tesseract may use Bluetooth, read when Bluetooth alerts are switched on, on wake and
+    /// when the Island page appears (never otherwise: reading it means loading CoreBluetooth).
+    /// `.unknown` while they're off.
     @Published public private(set) var bluetoothAccess: BluetoothMonitor.Access = .unknown
     /// The preset countdown; no end date while none runs. One at a time: starting another replaces it.
     @Published public private(set) var timer = IslandTimer()
@@ -215,6 +216,14 @@ public final class IslandController: ObservableObject {
         timerWoke()
         rebuild()
         fullScreen.refresh()
+    }
+
+    /// Reads Bluetooth access again (the Island page calls this when it appears, since the answer
+    /// to the first prompt arrives after switch-on). Only while the island and Bluetooth alerts are
+    /// both on: otherwise nothing Bluetooth is read.
+    public func refreshBluetoothAccess() {
+        guard settings?.enabled == true, settings?.bluetoothAlerts == true, let bluetoothMonitor else { return }
+        setBluetoothAccess(bluetoothMonitor.currentAccess)
     }
 
     private func tearDown() {

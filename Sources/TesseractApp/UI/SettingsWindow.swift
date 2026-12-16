@@ -3,11 +3,11 @@ import Combine
 import SwiftUI
 import TesseractCore
 
-// The settings window: a glass sidebar (General, Wallpaper, Lid Effects, Advanced, About) and the
-// selected page.
+// The settings window: a glass sidebar (General, Wallpaper, Lid Effects, Island, Advanced, About)
+// and the selected page.
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, wallpaper, lid, advanced, about
+    case general, wallpaper, lid, island, advanced, about
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .wallpaper: return "Wallpaper"
         case .lid: return "Lid Effects"
+        case .island: return "Island"
         case .advanced: return "Advanced"
         case .about: return "About"
         }
@@ -26,6 +27,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: return "gearshape.fill"
         case .wallpaper: return "play.rectangle.fill"
         case .lid: return SymbolCompat.resolve("macbook")
+        case .island: return SymbolCompat.resolve("capsule.fill")
         case .advanced: return "slider.horizontal.3"
         case .about: return "info.circle.fill"
         }
@@ -36,6 +38,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: return Color(red: 0.45, green: 0.48, blue: 0.56)
         case .wallpaper: return Theme.deepCyan
         case .lid: return Color(red: 0.90, green: 0.36, blue: 0.58)
+        case .island: return Color(red: 0.95, green: 0.58, blue: 0.16)
         case .advanced: return Color(red: 0.42, green: 0.32, blue: 0.92)
         case .about: return Color(red: 0.20, green: 0.48, blue: 0.95)
         }
@@ -389,6 +392,7 @@ struct SettingsRootView: View {
         case .general: GeneralPage(library: library, showOnboarding: showOnboarding)
         case .wallpaper: WallpaperPage(library: library)
         case .lid: LidPage()
+        case .island: IslandPage(island: state.island, nowPlaying: state.island.nowPlaying)
         case .advanced: AdvancedPage()
         case .about: AboutPage()
         }

@@ -13,6 +13,7 @@ public struct ResourceSample {
 
 /// Samples this process's CPU usage and memory footprint. Call `sample()` periodically
 /// (e.g. once per second) from a single thread; CPU% is computed between successive calls.
+/// `residentBytes(pid:)` reads another process's footprint (the music helper's).
 public final class ResourceSampler {
     private var lastCPUSeconds: Double?
     private var lastWall: TimeInterval = 0
@@ -29,6 +30,18 @@ public final class ResourceSampler {
         lastCPUSeconds = cpu
         lastWall = now
         return ResourceSample(cpuPercent: percent, residentBytes: Self.physFootprint())
+    }
+
+    /// Another process's memory footprint (the same figure as `phys_footprint` here), through
+    /// `proc_pid_rusage`; nil when the process is gone or can't be read.
+    public func residentBytes(pid: pid_t) -> UInt64? {
+        var info = rusage_info_v2()
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+            }
+        }
+        return result == 0 ? info.ri_phys_footprint : nil
     }
 
     private static func physFootprint() -> UInt64 {

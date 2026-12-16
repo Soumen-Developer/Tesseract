@@ -68,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pauseItem: NSMenuItem?
     private var nextItem: NSMenuItem?
     private var lidItem: NSMenuItem?
+    private var islandItem: NSMenuItem?
     /// The Timer submenu: hidden unless the island's timer is available.
     private var timerItem: NSMenuItem?
     private var cancelTimerItem: NSMenuItem?
@@ -230,6 +231,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lid.target = self
         menu.addItem(lid)
 
+        // Checked while the island is on (see updateMenu).
+        let island = NSMenuItem(title: "Island", action: #selector(toggleIsland), keyEquivalent: "")
+        island.target = self
+        menu.addItem(island)
+
         // Shown only while the island and its timer switch are on (see updateMenu).
         let timer = NSMenuItem(title: "Timer", action: nil, keyEquivalent: "")
         let timerMenu = NSMenu(title: "Timer")
@@ -269,6 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pauseItem = pause
         nextItem = next
         lidItem = lid
+        islandItem = island
         timerItem = timer
         cancelTimerItem = cancelTimer
         cancelTimerSeparator = cancelSeparator
@@ -288,6 +295,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lidItem?.isHidden = state.lidSensorAvailable != true
         lidItem?.state = lidOn ? .on : .off
         lidItem?.toolTip = lidOn ? "Click to turn lid effects off." : "Click to turn lid effects on."
+        let islandOn = state.settings.island.enabled
+        islandItem?.state = islandOn ? .on : .off
+        islandItem?.toolTip = islandOn ? "Click to turn the island off." : "Click to turn the island on."
         timerItem?.isHidden = !state.island.timerAvailable
         let running = state.island.timer.endDate != nil
         cancelTimerItem?.isHidden = !running
@@ -304,6 +314,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleLidEffects() {
         state?.settings.lid.enabled.toggle()
+    }
+
+    @objc private func toggleIsland() {
+        state?.settings.island.enabled.toggle()
     }
 
     @objc private func startTimer(_ sender: NSMenuItem) {
