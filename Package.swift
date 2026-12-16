@@ -27,9 +27,14 @@ let package = Package(
             dependencies: ["TesseractCore", "LidRender"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .target(
+            name: "Island",
+            dependencies: ["TesseractCore"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .executableTarget(
             name: "TesseractApp",
-            dependencies: ["TesseractCore", "LidRender", "Wallpaper", "Lid"],
+            dependencies: ["TesseractCore", "LidRender", "Wallpaper", "Lid", "Island"],
             path: "Sources/TesseractApp",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -55,6 +60,12 @@ let package = Package(
             name: "LidRenderTests",
             dependencies: ["LidRender", "TesseractCore"],
             path: "Tests/LidRenderTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "IslandTests",
+            dependencies: ["Island", "TesseractCore"],
+            path: "Tests/IslandTests",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

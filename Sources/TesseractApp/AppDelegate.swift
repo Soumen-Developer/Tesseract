@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Island
 import Lid
 import LidRender
 import os
@@ -27,6 +28,10 @@ import Wallpaper
 /// - `--lid-diagnostics`: reads the lid-angle sensor for 10 s with lid effects on, printing the
 ///   angle, polling rate, target and progress about 4 times a second, then quits. Prints
 ///   `lid sensor: not available` and exits 0 on Macs without the sensor. Never starts AppState.
+/// - `--now-playing-check`: checks the bundled music helper and prints `helper: found|missing`,
+///   `self-test: pass|fail`, `playing: yes|no`, `player: <bundle id or ->` and `commands: <names>`
+///   (never a title), then exits 0 when the self-test passes and 1 otherwise. Never starts AppState
+///   or touches the settings or the wallpaper.
 /// - `--lid-demo [effect]`: starts normally, then plays the 3 s lid demo sweep in wallpaper-only
 ///   mode with that effect (any stored effect name: `duo`, `fade`, `iris`, `tilt`, …; default
 ///   duo), drawn with Metal from the playing video (or a still of the system wallpaper), without
@@ -113,6 +118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if arguments.contains("--lid-diagnostics") {
             // Before AppState: no wallpaper windows, no status item.
             runLidDiagnostics()
+            return
+        }
+        if arguments.contains("--now-playing-check") {
+            // Before AppState: no wallpaper windows, no status item, no settings.
+            runNowPlayingCheck()
             return
         }
         if let index = arguments.firstIndex(of: "--render-lid-frames") {
@@ -419,6 +429,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         fflush(stdout)
         NSApp.terminate(nil)
+    }
+
+    private func runNowPlayingCheck() {
+        Task { @MainActor in
+            var passed = false
+            if let location = HelperLocation.find() {
+                print("helper: found")
+                let helper = NowPlayingHelper(location: location)
+                passed = await helper.selfTest()
+                print("self-test: \(passed ? "pass" : "fail")")
+                if passed {
+                    let info = await helper.currentInfo()
+                    print("playing: \(info?.isPlaying == true ? "yes" : "no")")
+                    print("player: \(info?.bundleID ?? "-")")
+                    let names = (info?.commands ?? []).sorted { $0.rawValue < $1.rawValue }.map { "\($0)" }
+                    print("commands: \(names.isEmpty ? "-" : names.joined(separator: ","))")
+                }
+            } else {
+                print("helper: missing")
+                print("self-test: fail")
+            }
+            fflush(stdout)
+            exit(passed ? 0 : 1)
+        }
     }
 
     private func runLidDiagnostics() {

@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `--now-playing-check`: checks the bundled music helper (found, self-test, whether something is
+  playing, the player and its controls; never a title) and quits with status 0 or 1. Never touches
+  the library, settings or wallpaper.
+
 ## [0.2.0] - 2026-12-15
 
 The second release: **lid effects**, now smooth, with 20 effects, and **picture wallpapers**.

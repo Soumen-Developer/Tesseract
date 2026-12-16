@@ -25,6 +25,9 @@ final class LaunchArgumentsTests: XCTestCase {
         XCTAssertTrue(LaunchArguments.isOneShot([app, "--render-lid-frames", "duo", "/tmp/x"]))
         XCTAssertTrue(LaunchArguments.isOneShot([app, "--restore-wallpaper-and-quit"]))
         XCTAssertTrue(LaunchArguments.isOneShot([app, "--lid-diagnostics"]))
+        XCTAssertTrue(LaunchArguments.known.contains("--now-playing-check"))
+        XCTAssertTrue(LaunchArguments.isOneShot([app, "--now-playing-check"]))
+        XCTAssertEqual(LaunchArguments.unknownFlags([app, "--now-playing-check"]), [])
         XCTAssertTrue(LaunchArguments.isOneShot([app, "--render-screenshots", "/tmp/s"]))
         for flag in LaunchArguments.known where flag != "--help" {
             XCTAssertTrue(LaunchArguments.help.contains(flag), "\(flag) is in --help")

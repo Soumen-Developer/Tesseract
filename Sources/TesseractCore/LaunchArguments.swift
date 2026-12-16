@@ -10,13 +10,14 @@ public enum LaunchArguments {
     public static let known: Set<String> = [
         "--background", "--start-paused", "--restore-wallpaper-and-quit", "--render-screenshots",
         "--render-lid-frames", "--lid-diagnostics", "--lid-demo", "--lid-demo-mode", "--lid-demo-duration",
-        "--lid-perf", "--help",
+        "--lid-perf", "--now-playing-check", "--help",
     ]
 
     /// Flags that run a job and quit without starting the wallpaper, so they may run beside the
     /// running app.
     public static let oneShot: Set<String> = [
         "--restore-wallpaper-and-quit", "--render-screenshots", "--render-lid-frames", "--lid-diagnostics",
+        "--now-playing-check",
     ]
 
     /// `-h` or `--help` among the arguments (not counting the program's path).
@@ -47,6 +48,7 @@ public enum LaunchArguments {
       --render-lid-frames <effect> <dir> [image] [p,p,…]
                                        Draw a lid effect at a few progress values into <dir>, then quit.
       --lid-diagnostics                Print the lid angle and the effect's progress for 10 s, then quit.
+      --now-playing-check              Check the music helper (found, self-test, what is playing; no titles), then quit.
       --lid-demo [effect]              Play a lid effect demo on the wallpaper once started.
       --lid-demo-mode desktop          With --lid-demo: on the whole desktop.
       --lid-demo-duration <s>          With --lid-demo: the sweep's length, 1 to 20 s (default 3).
