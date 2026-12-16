@@ -239,26 +239,31 @@ public final class IslandController: ObservableObject {
     }
 
     /// Hands the track to the views: the art goes through the cache (decoded once per track, scaled
-    /// down) and the raw bytes stay out of the view state. Unchanged values aren't republished.
+    /// down) and the raw bytes stay out of the view state. Unchanged values aren't republished, and
+    /// compact gets only what it draws, so a position-only update reaches the open island alone.
     private func showTrack(_ info: NowPlayingInfo?) {
         let key = info.map { "\($0.bundleID ?? "")\u{1F}\($0.title)\u{1F}\($0.album ?? "")" } ?? ""
         let art = artworkCache.image(for: info?.artworkData, trackKey: key)
-        if viewState.artwork !== art { viewState.artwork = art }
+        let player = viewState.player
+        if player.artwork !== art { player.artwork = art }
         var shown = info
         shown?.artworkData = nil
         shown?.artworkMIME = nil
-        if viewState.track != shown { viewState.track = shown }
+        if player.track != shown { player.track = shown }
+        let compact = info.map { CompactTrack(title: $0.title, isPlaying: $0.isPlaying, artwork: art) }
+        if viewState.compactTrack != compact { viewState.compactTrack = compact }
     }
 
     private func showHidden(_ commands: Set<NowPlayingCommand>, seekHidden: Bool) {
-        if viewState.hiddenCommands != commands { viewState.hiddenCommands = commands }
-        if viewState.seekHidden != seekHidden { viewState.seekHidden = seekHidden }
+        let player = viewState.player
+        if player.hiddenCommands != commands { player.hiddenCommands = commands }
+        if player.seekHidden != seekHidden { player.seekHidden = seekHidden }
     }
 
     /// The artwork was clicked: bring the player to the front, the way a Dock click does. Nothing
     /// happens without a bundle ID or when the player isn't running.
     func openPlayer() {
-        guard let id = viewState.track?.bundleID,
+        guard let id = viewState.player.track?.bundleID,
               let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { return }
         islandLog.info("open player \(id, privacy: .public)")
         if let url = app.bundleURL {
@@ -266,7 +271,10 @@ public final class IslandController: ObservableObject {
             // refused (cooperative activation); opening the running app always brings it forward.
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
-            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
+                guard error != nil else { return }
+                islandLog.info("open player failed: \(id, privacy: .public)")
+            }
         } else {
             app.activate(options: [])
         }

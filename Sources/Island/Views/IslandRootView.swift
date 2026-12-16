@@ -2,13 +2,23 @@ import AppKit
 import SwiftUI
 import TesseractCore
 
-/// What every island panel shares, owned by `IslandController`: the presentation, what Now Playing
-/// shows, and the actions. The views see the music service only through this: the controller copies
-/// the track, its art and the hidden controls in, and the actions call back into the controller
-/// weakly, so the panels never keep it alive.
+/// What compact Now Playing shows. Elapsed time isn't part of it, so a position-only update
+/// (a seek, a new reading) doesn't redraw the compact island.
+struct CompactTrack: Equatable {
+    var title: String
+    var isPlaying: Bool
+    /// The scaled artwork; compared by identity (`ArtworkCache` hands back the same image per track).
+    var artwork: NSImage?
+
+    static func == (a: CompactTrack, b: CompactTrack) -> Bool {
+        a.title == b.title && a.isPlaying == b.isPlaying && a.artwork === b.artwork
+    }
+}
+
+/// What the open island's player shows. Only the expanded view observes it, so its frequent updates
+/// (every helper reading) never reach the compact or hidden island.
 @MainActor
-final class IslandViewState: ObservableObject {
-    @Published var presentation: IslandPresentation = .hidden
+final class PlayerViewState: ObservableObject {
     /// The current track, without its raw artwork bytes (those become `artwork`).
     @Published var track: NowPlayingInfo?
     /// The track's artwork, scaled down by `ArtworkCache`; nil shows a placeholder.
@@ -17,6 +27,19 @@ final class IslandViewState: ObservableObject {
     @Published var hiddenCommands: Set<NowPlayingCommand> = []
     /// Seeking failed for the current player.
     @Published var seekHidden = false
+}
+
+/// What every island panel shares, owned by `IslandController`: the presentation, what Now Playing
+/// shows, and the actions. The views see the music service only through this: the controller copies
+/// the track, its art and the hidden controls in (each published only when it changes), and the
+/// actions call back into the controller weakly, so the panels never keep it alive.
+@MainActor
+final class IslandViewState: ObservableObject {
+    @Published var presentation: IslandPresentation = .hidden
+    /// Compact Now Playing; nil with no track.
+    @Published var compactTrack: CompactTrack?
+    /// The open island's player, observed separately.
+    let player = PlayerViewState()
 
     var onHover: (Bool) -> Void = { _ in }
     var onClick: () -> Void = {}
@@ -60,11 +83,11 @@ struct IslandRootView: View {
     @ViewBuilder private func inner(_ shapeState: IslandShapeState) -> some View {
         switch shapeState {
         case .compact:
-            if state.presentation == .compact(.nowPlaying), let info = state.track {
-                NowPlayingCompactView(info: info, artwork: state.artwork, layout: layout)
+            if state.presentation == .compact(.nowPlaying), let track = state.compactTrack {
+                NowPlayingCompactView(track: track, layout: layout)
             }
         case .expanded:
-            NowPlayingExpandedView(state: state, layout: layout)
+            NowPlayingExpandedView(player: state.player, actions: state, layout: layout)
         case .none, .notch, .popup:
             EmptyView()
         }

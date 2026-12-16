@@ -70,3 +70,40 @@ final class ArtworkCacheTests: XCTestCase {
         XCTAssertNil(cache.image(for: nil, trackKey: "a"), "art taken away: nothing shown, nothing kept")
     }
 }
+
+/// The default decoder: an ImageIO thumbnail, never the full-size image.
+@MainActor
+final class ArtworkThumbnailTests: XCTestCase {
+    private func png(width: Int, height: Int) -> Data {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.systemTeal.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])!
+    }
+
+    private func pixels(_ image: NSImage?) -> CGSize? {
+        image?.cgImage(forProposedRect: nil, context: nil, hints: nil).map { CGSize(width: $0.width, height: $0.height) }
+    }
+
+    func testSquareThumbnailIsExactlySide() {
+        XCTAssertEqual(pixels(ArtworkCache.thumbnail(png(width: 1200, height: 1200))), CGSize(width: 128, height: 128))
+    }
+
+    func testWideThumbnailKeepsTheShortSideAtSide() {
+        let size = pixels(ArtworkCache.thumbnail(png(width: 1280, height: 720)))
+        XCTAssertNotNil(size)
+        XCTAssertGreaterThanOrEqual(size!.height, 128, "the square crop needs no upscaling")
+        XCTAssertLessThan(size!.width, 1280, "not decoded at full size")
+        XCTAssertEqual(pixels(ArtworkCache().image(for: png(width: 1280, height: 720), trackKey: "w")),
+                       CGSize(width: 128, height: 128))
+    }
+
+    func testJunkGivesNil() {
+        XCTAssertNil(ArtworkCache.thumbnail(Data([0, 1, 2, 3])))
+    }
+}

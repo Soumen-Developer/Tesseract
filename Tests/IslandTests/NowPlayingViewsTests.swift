@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import AppKit
 import SwiftUI
 import TesseractCore
@@ -89,39 +90,64 @@ final class NowPlayingViewsTests: XCTestCase {
         feed(c, ["title": "Song", "artist": "Band", "playing": true, "playbackRate": 1,
                  "parentApplicationBundleIdentifier": "com.spotify.client",
                  "artworkData": png(.systemTeal).base64EncodedString()])
-        XCTAssertEqual(c.viewState.track?.title, "Song")
-        XCTAssertNil(c.viewState.track?.artworkData, "raw bytes stay out of the view state")
-        let art = c.viewState.artwork
+        XCTAssertEqual(c.viewState.player.track?.title, "Song")
+        XCTAssertNil(c.viewState.player.track?.artworkData, "raw bytes stay out of the view state")
+        let art = c.viewState.player.artwork
         XCTAssertNotNil(art)
         XCTAssertEqual(art?.size, NSSize(width: 64, height: 64))
 
         feed(c, ["title": "Song", "artist": "Band", "playing": false, "playbackRate": 0,
                  "parentApplicationBundleIdentifier": "com.spotify.client",
                  "artworkData": png(.systemTeal).base64EncodedString()])
-        XCTAssertTrue(c.viewState.artwork === art, "same track, same art: not decoded again")
-        XCTAssertEqual(c.viewState.track?.isPlaying, false)
+        XCTAssertTrue(c.viewState.player.artwork === art, "same track, same art: not decoded again")
+        XCTAssertEqual(c.viewState.player.track?.isPlaying, false)
 
         c.nowPlaying.stop()
-        XCTAssertNil(c.viewState.track)
-        XCTAssertNil(c.viewState.artwork)
+        XCTAssertNil(c.viewState.player.track)
+        XCTAssertNil(c.viewState.player.artwork)
     }
 
     func testTurningNowPlayingOffClearsTheViews() {
         let c = makeController()
         c.apply(IslandSettings())
         feed(c, ["title": "Song", "playing": true, "playbackRate": 1])
-        XCTAssertNotNil(c.viewState.track)
+        XCTAssertNotNil(c.viewState.player.track)
         var s = IslandSettings()
         s.nowPlaying = false
         c.apply(s)
-        XCTAssertNil(c.viewState.track)
+        XCTAssertNil(c.viewState.player.track)
+    }
+
+    func testElapsedOnlyUpdateDoesNotRepublishCompact() {
+        let c = makeController()
+        c.apply(IslandSettings())
+        var compactPublishes = 0
+        let sub = c.viewState.$compactTrack.dropFirst().sink { _ in compactPublishes += 1 }
+        defer { sub.cancel() }
+        let base: [String: Any] = ["title": "Song", "playing": true, "playbackRate": 1, "duration": 200,
+                                   "parentApplicationBundleIdentifier": "com.spotify.client"]
+        func with(_ extra: [String: Any]) -> [String: Any] { base.merging(extra) { $1 } }
+        feed(c, with(["elapsedTime": 10, "timestamp": "2026-12-16T10:00:00Z"]))
+        XCTAssertEqual(compactPublishes, 1)
+        XCTAssertEqual(c.viewState.compactTrack, CompactTrack(title: "Song", isPlaying: true, artwork: nil))
+        var playerPublishes = 0
+        let psub = c.viewState.player.$track.dropFirst().sink { _ in playerPublishes += 1 }
+        defer { psub.cancel() }
+        feed(c, with(["elapsedTime": 70, "timestamp": "2026-12-16T10:01:00Z"]))   // a seek: elapsed only
+        XCTAssertEqual(playerPublishes, 1, "the open island gets the new position")
+        XCTAssertEqual(compactPublishes, 1, "compact shows no time, so it isn't told")
+        feed(c, with(["elapsedTime": 70, "timestamp": "2026-12-16T10:01:00Z", "playing": false, "playbackRate": 0]))
+        XCTAssertEqual(compactPublishes, 2, "play state is shown in compact")
+        XCTAssertEqual(c.viewState.compactTrack?.isPlaying, false)
+        c.nowPlaying.stop()
+        XCTAssertNil(c.viewState.compactTrack)
     }
 
     func testOpenPlayerWithoutBundleIDDoesNothing() {
         let c = makeController()
         c.apply(IslandSettings())
         feed(c, ["title": "Song", "playing": true, "playbackRate": 1])
-        XCTAssertNil(c.viewState.track?.bundleID)
+        XCTAssertNil(c.viewState.player.track?.bundleID)
         c.openPlayer()   // must not crash or activate anything
     }
 
@@ -158,8 +184,8 @@ final class NowPlayingViewsTests: XCTestCase {
     func testCompactDrawsArtLeftAndKeepsTheNotchBlack() {
         let state = IslandViewState()
         state.presentation = .compact(.nowPlaying)
-        state.track = NowPlayingInfo(title: "Song", isPlaying: true)
-        state.artwork = ArtworkCache().image(for: png(.white), trackKey: "k")
+        state.compactTrack = CompactTrack(title: "Song", isPlaying: true,
+                                          artwork: ArtworkCache().image(for: png(.white), trackKey: "k"))
         let wc = IslandWindowController(placement: .notch(screenID: "1", rect: ownerNotch),
                                         actions: state, orderFront: false)
         wc.show(.compact, animated: false)
@@ -176,7 +202,7 @@ final class NowPlayingViewsTests: XCTestCase {
     func testExpandedDrawsBelowTheNotchOnly() {
         let state = IslandViewState()
         state.presentation = .expanded
-        state.track = NowPlayingInfo(title: "Song", artist: "Band", duration: 200, elapsed: 50, isPlaying: false,
+        state.player.track = NowPlayingInfo(title: "Song", artist: "Band", duration: 200, elapsed: 50, isPlaying: false,
                                      bundleID: "com.spotify.client", commands: [.play, .next, .previous],
                                      canSeek: true)
         let wc = IslandWindowController(placement: .notch(screenID: "1", rect: ownerNotch),

@@ -1,36 +1,34 @@
 import SwiftUI
-import TesseractCore
 
 /// Compact Now Playing: the artwork in the slot left of the notch, a still glyph in the slot on the
-/// right. Nothing here moves or ticks (spec: nothing animates in compact), so it redraws only when
-/// the track, its art or its play state changes. On a pill (no notch) the title fills the middle.
+/// right. Nothing here moves or ticks (spec: nothing animates in compact), and it redraws only when
+/// the title, the art or the play state changes (`CompactTrack` leaves the position out). On a pill (no notch) the title fills the middle.
 struct NowPlayingCompactView: View {
     static let artSide: CGFloat = 22
     static let artRadius: CGFloat = 5
 
-    let info: NowPlayingInfo
-    let artwork: NSImage?
+    let track: CompactTrack
     let layout: IslandLayout
 
     var body: some View {
         let side = IslandLayout.compactSide
         HStack(spacing: 0) {
-            ArtworkView(image: artwork, side: Self.artSide, radius: Self.artRadius)
+            ArtworkView(image: track.artwork, side: Self.artSide, radius: Self.artRadius)
                 .frame(width: side, height: layout.base.height)
             middle
                 .frame(width: layout.base.width, height: layout.base.height)
             Image(systemName: "waveform")   // SF Symbols 1 (macOS 11): no macOS 13 fallback needed
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.white.opacity(info.isPlaying ? 0.85 : 0.4))
+                .foregroundColor(.white.opacity(track.isPlaying ? 0.85 : 0.4))
                 .frame(width: side, height: layout.base.height)
-                .accessibilityLabel(info.isPlaying ? "Playing" : "Paused")
+                .accessibilityLabel(track.isPlaying ? "Playing" : "Paused")
         }
         .frame(width: layout.size(for: .compact).width, height: layout.base.height)
     }
 
     @ViewBuilder private var middle: some View {
         if layout.isPill {
-            Text(info.title)
+            Text(track.title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(.white.opacity(0.85))
                 .lineLimit(1)

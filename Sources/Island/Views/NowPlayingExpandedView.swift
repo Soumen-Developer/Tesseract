@@ -35,7 +35,8 @@ enum NowPlayingControls {
 /// resize, so it never reflows while the frame animates. Clicks anywhere below the notch stay here:
 /// they don't close the island (leaving it does).
 struct NowPlayingExpandedView: View {
-    @ObservedObject var state: IslandViewState
+    @ObservedObject var player: PlayerViewState
+    let actions: IslandViewState
     let layout: IslandLayout
 
     var body: some View {
@@ -44,9 +45,9 @@ struct NowPlayingExpandedView: View {
             // The notch strip: not hit-testable here, so a click on it reaches the island's own tap.
             Color.clear.frame(height: layout.base.height)
             Group {
-                if let info = state.track {
-                    NowPlayingPanel(info: info, artwork: state.artwork, hidden: state.hiddenCommands,
-                                    seekHidden: state.seekHidden, actions: state)
+                if let info = player.track {
+                    NowPlayingPanel(info: info, artwork: player.artwork, hidden: player.hiddenCommands,
+                                    seekHidden: player.seekHidden, actions: actions)
                 } else {
                     nothingPlaying
                 }
@@ -106,13 +107,9 @@ private struct NowPlayingPanel: View {
                 .frame(height: Self.artSide)
             }
             if let duration = info.duration {
-                if info.isPlaying {
-                    // Ticks once a second, and only here: open and playing.
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        seekRow(duration: duration, now: context.date)
-                    }
-                } else {
-                    seekRow(duration: duration, now: Date())
+                SeekRow(info: info, duration: duration,
+                        draggable: NowPlayingControls.canDrag(info, seekHidden: seekHidden)) { seconds in
+                    actions.onSeek(seconds)
                 }
             }
         }
@@ -158,71 +155,95 @@ private struct NowPlayingPanel: View {
         .buttonStyle(IslandPressStyle())
         .accessibilityLabel(label)
     }
+}
 
-    private func seekRow(duration: Double, now: Date) -> some View {
-        let elapsed = info.elapsed(at: now) ?? 0
-        return HStack(spacing: 8) {
-            Text(NowPlayingControls.time(elapsed))
-                .frame(width: 40, alignment: .trailing)
-            SeekBar(fraction: min(1, max(0, elapsed / duration)),
-                    draggable: NowPlayingControls.canDrag(info, seekHidden: seekHidden)) { fraction in
-                actions.onSeek(fraction * duration)
+/// Elapsed time, the seek bar and the length. It owns the drag state (`SeekScrub`) outside the
+/// timeline, so neither the 1 Hz tick nor a play/pause switch resets it. While dragging, or after
+/// a release until the player reports back, the bar and the elapsed label show the chosen spot.
+private struct SeekRow: View {
+    let info: NowPlayingInfo
+    let duration: Double
+    let draggable: Bool
+    let onSeek: (Double) -> Void
+
+    @State private var scrub = SeekScrub()
+
+    var body: some View {
+        Group {
+            if info.isPlaying {
+                // Ticks once a second, and only here: open and playing.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    row(now: context.date)
+                }
+            } else {
+                row(now: Date())
             }
-            Text(NowPlayingControls.time(duration))
-                .frame(width: 40, alignment: .leading)
         }
         .font(.system(size: 10, weight: .medium).monospacedDigit())
         .foregroundColor(.white.opacity(0.55))
+        .onChange(of: SeekScrub.Reading(info)) { scrub.readingChanged($0) }
+        .onChange(of: draggable) { _ in scrub.reset() }
+    }
+
+    private func row(now: Date) -> some View {
+        let fraction = min(1, max(0, (info.elapsed(at: now) ?? 0) / duration))
+        let shown = scrub.shown(fraction)
+        return HStack(spacing: 8) {
+            Text(NowPlayingControls.time(shown * duration))
+                .frame(width: 40, alignment: .trailing)
+            SeekBar(fraction: shown, draggable: draggable,
+                    onDrag: { scrub.drag(to: $0) },
+                    onRelease: release)
+            Text(NowPlayingControls.time(duration))
+                .frame(width: 40, alignment: .leading)
+        }
+    }
+
+    private func release(_ fraction: Double) {
+        let f = scrub.release(at: fraction, reading: SeekScrub.Reading(info), now: Date())
+        onSeek(f * duration)
+        // A one-shot, only after a release: drop the spot if the player never reports back.
+        DispatchQueue.main.asyncAfter(deadline: .now() + SeekScrub.pendingLimit) {
+            scrub.expire(now: Date())
+        }
     }
 }
 
 /// A thin progress line. When the player can seek it shows a knob and follows a drag (the first
-/// click works: the panel accepts first mouse); the seek is sent when the drag ends. The dragged
-/// spot is kept until the next reading, so the bar doesn't jump back while the player catches up.
+/// click works: the panel accepts first mouse). It draws the fraction it's given; `SeekRow` decides
+/// whether that's the player's position or the user's.
 private struct SeekBar: View {
     let fraction: Double
     let draggable: Bool
-    let onCommit: (Double) -> Void
-
-    @State private var dragging: Double?
-    @State private var pending: Double?
+    let onDrag: (Double) -> Void
+    let onRelease: (Double) -> Void
 
     var body: some View {
         GeometryReader { geo in
             let width = max(1, geo.size.width)
-            let shown = dragging ?? pending ?? fraction
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.2))
                     .frame(height: 4)
                 Capsule().fill(Color.white.opacity(0.9))
-                    .frame(width: max(4, width * shown), height: 4)
+                    .frame(width: max(4, width * fraction), height: 4)
                 if draggable {
                     Circle().fill(Color.white)
                         .frame(width: 10, height: 10)
-                        .offset(x: min(max(0, width * shown - 5), width - 10))
+                        .offset(x: min(max(0, width * fraction - 5), width - 10))
                 }
             }
             .frame(width: width, height: geo.size.height)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { dragging = Self.clamp($0.location.x / width) }
-                        .onEnded { value in
-                            let f = Self.clamp(value.location.x / width)
-                            dragging = nil
-                            pending = f
-                            onCommit(f)
-                        },
+                        .onChanged { onDrag($0.location.x / width) }
+                        .onEnded { onRelease($0.location.x / width) },
                      including: draggable ? .all : .subviews)
         }
         .frame(height: 16)
-        .onChange(of: fraction) { _ in pending = nil }
-        .onChange(of: draggable) { _ in pending = nil; dragging = nil }
         .accessibilityElement()
         .accessibilityLabel("Position")
         .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
     }
-
-    private static func clamp(_ x: Double) -> Double { min(1, max(0, x)) }
 }
 
 /// Dims and shrinks a little while pressed; no animation, so nothing runs afterwards.
