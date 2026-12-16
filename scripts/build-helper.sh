@@ -92,4 +92,5 @@ for target in "$FW" "$OUT/MediaRemoteAdapterTestClient"; do
         2> >(grep -v 'replacing existing signature' >&2)
 done
 codesign --verify --strict "$FW"
+codesign --verify --strict "$OUT/MediaRemoteAdapterTestClient"
 echo "==> Helper built in $OUT"

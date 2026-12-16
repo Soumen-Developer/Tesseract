@@ -49,3 +49,17 @@ jobs:
       # No signing identity on CI, so build.sh signs ad-hoc (and prints a warning saying so).
       - name: Package universal app (ad-hoc signed)
         run: scripts/build.sh
+
+      # The bundled music helper: both binaries universal, the test client's signature valid.
+      - name: Check the bundled helper
+        run: |
+          set -euo pipefail
+          HELPER=dist/Tesseract.app/Contents/Resources/MediaRemoteAdapter
+          for bin in "$HELPER/MediaRemoteAdapter.framework/Versions/A/MediaRemoteAdapter" \
+                     "$HELPER/MediaRemoteAdapterTestClient"; do
+            ARCHS="$(lipo -archs "$bin")"
+            echo "$bin: $ARCHS"
+            [[ " $ARCHS " == *" x86_64 "* && " $ARCHS " == *" arm64 "* ]] || {
+              echo "::error title=Helper not universal::$bin has only: $ARCHS"; exit 1; }
+          done
+          codesign --verify --strict "$HELPER/MediaRemoteAdapterTestClient"

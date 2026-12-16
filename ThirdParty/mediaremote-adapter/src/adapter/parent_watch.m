@@ -24,8 +24,10 @@ void mra_exit_with_parent(void) {
     if (!g_parentWatch) {
         return;
     }
+    // _exit, not exit: this runs on a dispatch queue while the main thread is in the stream's run
+    // loop, and exit() would run atexit handlers and C++/ObjC teardown concurrently with it.
     dispatch_source_set_event_handler(g_parentWatch, ^{
-        exit(0);
+        _exit(0);
     });
     dispatch_resume(g_parentWatch);
     // The parent may have exited between getppid() and the source starting.
