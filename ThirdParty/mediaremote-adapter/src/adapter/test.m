@@ -1,5 +1,7 @@
 // Copyright (c) 2025 Alexander5015
 // This file is licensed under the BSD 3-Clause License.
+//
+// Modified for Tesseract: retry the self-test read while MediaRemote warms up.
 
 #import <Foundation/Foundation.h>
 #include <signal.h>
@@ -205,10 +207,17 @@ extern void adapter_test(void) {
         // first call to adapter_get slows down MediaRemote?
         [NSThread sleepForTimeInterval:0.01];
 
-        result = internal_get(YES);
-        if (result != nil) {
-            cleanup_helper();
-            exit(0);
+        // Tesseract: a cold MediaRemote can return nil at first, so retry up to
+        // 10 times, 100 ms apart (about 1 s worst case).
+        for (int attempt = 0; attempt < 10; attempt++) {
+            result = internal_get(YES);
+            if (result != nil) {
+                cleanup_helper();
+                exit(0);
+            }
+            if (attempt < 9) {
+                [NSThread sleepForTimeInterval:0.1];
+            }
         }
 
         cleanup_helper();
