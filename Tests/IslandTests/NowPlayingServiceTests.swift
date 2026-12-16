@@ -40,18 +40,56 @@ final class NowPlayingServiceTests: XCTestCase {
         while !condition(), Date() < end { try? await Task.sleep(nanoseconds: 10_000_000) }
     }
 
-    func testFailedCommandIsHidden() {
+    func testCommandIsHiddenAfterTwoFailuresInARow() {
         let s = allAppsService()
         s.ingest(line: line(bundle: "com.spotify.client"))
         s.commandFinished(.next, succeeded: true, player: "com.spotify.client")
         XCTAssertTrue(s.hiddenCommands.isEmpty)
         s.commandFinished(.next, succeeded: false, player: "com.spotify.client")
+        XCTAssertTrue(s.hiddenCommands.isEmpty, "one failure isn't enough: a press can be missed")
+        s.commandFinished(.next, succeeded: false, player: "com.spotify.client")
         XCTAssertEqual(s.hiddenCommands, [.next])
+    }
+
+    func testSuccessBreaksTheFailureRun() {
+        let s = allAppsService()
+        s.ingest(line: line(bundle: "com.spotify.client"))
+        s.commandFinished(.toggle, succeeded: false, player: "com.spotify.client")
+        s.commandFinished(.toggle, succeeded: true, player: "com.spotify.client")
+        s.commandFinished(.toggle, succeeded: false, player: "com.spotify.client")
+        XCTAssertTrue(s.hiddenCommands.isEmpty, "failures must be in a row")
+        s.commandFinished(.next, succeeded: false, player: "com.spotify.client")
+        XCTAssertTrue(s.hiddenCommands.isEmpty, "each command counts its own failures")
+    }
+
+    func testFailureRunStartsAgainForAnotherPlayer() {
+        let s = allAppsService()
+        s.ingest(line: line(bundle: "com.spotify.client"))
+        s.commandFinished(.next, succeeded: false, player: "com.spotify.client")
+        s.ingest(line: line(bundle: "com.apple.Music"))
+        s.commandFinished(.next, succeeded: false, player: "com.apple.Music")
+        XCTAssertTrue(s.hiddenCommands.isEmpty, "Spotify's failure doesn't count against Music")
+    }
+
+    func testReplacedPressIsNotChecked() {
+        let s = allAppsService()
+        s.ingest(line: line(bundle: "com.spotify.client", playing: true))
+        let before = s.info!
+        let first = s.pressBegan()
+        let second = s.pressBegan()
+        // Both presses saw no change; only the later one is judged.
+        s.verifyReaction(.toggle, press: first, before: before, player: "com.spotify.client")
+        s.verifyReaction(.toggle, press: first, before: before, player: "com.spotify.client")
+        XCTAssertTrue(s.hiddenCommands.isEmpty, "a press that a later one replaced is never judged")
+        s.verifyReaction(.toggle, press: second, before: before, player: "com.spotify.client")
+        s.verifyReaction(.toggle, press: second, before: before, player: "com.spotify.client")
+        XCTAssertEqual(s.hiddenCommands, [.toggle])
     }
 
     func testHiddenCommandsResetOnPlayerChange() {
         let s = allAppsService()
         s.ingest(line: line(bundle: "com.spotify.client"))
+        s.commandFinished(.next, succeeded: false, player: "com.spotify.client")
         s.commandFinished(.next, succeeded: false, player: "com.spotify.client")
         s.ingest(line: line(bundle: "com.spotify.client", title: "Other"))
         XCTAssertEqual(s.hiddenCommands, [.next], "same player keeps the command hidden")
@@ -71,14 +109,41 @@ final class NowPlayingServiceTests: XCTestCase {
         XCTAssertFalse(s.seekHidden)
     }
 
-    func testToggleThatDoesNotFlipIsHidden() async {
+    func testToggleThatDoesNotFlipTwiceIsHidden() async {
         let s = fallbackService()
         s.start()
         XCTAssertEqual(s.source, .spotifyAndMusic)
         s.ingestFallback(userInfo: ["Name": "S", "Duration": 1000, "Player State": "Playing"], player: .spotify)
         await s.perform(.toggle)
+        XCTAssertTrue(s.hiddenCommands.isEmpty, "one missed press keeps the button")
+        await s.perform(.toggle)
         XCTAssertEqual(s.hiddenCommands, [.toggle])
         s.stop()
+    }
+
+    /// Pause, then resume before the first press's check: by then the state has flipped back, which
+    /// must not count against the toggle (the fallback's only play/pause control).
+    func testQuickPauseAndResumeKeepsToggle() async {
+        var service: NowPlayingService!
+        var playing = true
+        service = fallbackService(verify: 0.3) { _ in
+            playing.toggle()
+            let state = playing ? "Playing" : "Paused"
+            await MainActor.run {
+                service.ingestFallback(userInfo: ["Name": "S", "Duration": 1000, "Player State": state], player: .spotify)
+            }
+            return true
+        }
+        service.start()
+        service.ingestFallback(userInfo: ["Name": "S", "Duration": 1000, "Player State": "Playing"], player: .spotify)
+        for _ in 0..<2 {
+            let pause = Task { await service.perform(.toggle) }
+            await waitUntil { service.info?.isPlaying == false }
+            await service.perform(.toggle)
+            await pause.value
+        }
+        XCTAssertTrue(service.hiddenCommands.isEmpty)
+        service.stop()
     }
 
     func testToggleThatFlipsIsKept() async {
@@ -96,19 +161,58 @@ final class NowPlayingServiceTests: XCTestCase {
         service.stop()
     }
 
-    func testNextThatKeepsTitleIsHidden() async {
+    func testNextThatKeepsTitleAndPositionTwiceIsHidden() async {
         let s = fallbackService()
         s.start()
         s.ingestFallback(userInfo: ["Name": "S", "Player State": "Playing"], player: .music)
+        await s.perform(.next)
+        XCTAssertTrue(s.hiddenCommands.isEmpty)
         await s.perform(.next)
         XCTAssertEqual(s.hiddenCommands, [.next])
         s.stop()
     }
 
-    func testScriptFailureHidesImmediately() async {
+    /// Previous partway into a song restarts it (Spotify and Music both do): same title, but the
+    /// position jumped back. That is a reaction.
+    func testPreviousThatRestartsTheSongIsKept() async {
+        var service: NowPlayingService!
+        service = fallbackService { _ in
+            await MainActor.run {
+                service.ingestFallback(userInfo: ["Name": "S", "Duration": 200000, "Playback Position": 0.2,
+                                                  "Player State": "Playing"], player: .spotify)
+            }
+            return true
+        }
+        service.start()
+        for _ in 0..<2 {
+            service.ingestFallback(userInfo: ["Name": "S", "Duration": 200000, "Playback Position": 60.0,
+                                              "Player State": "Playing"], player: .spotify)
+            await service.perform(.previous)
+        }
+        XCTAssertTrue(service.hiddenCommands.isEmpty)
+        service.stop()
+    }
+
+    func testPositionMovingForwardIsNoReactionToPrevious() {
+        let t = Date(timeIntervalSince1970: 1000)
+        var before = NowPlayingInfo(title: "S", elapsed: 60, timestamp: t, rate: 1, isPlaying: true, bundleID: "b")
+        var after = before
+        after.elapsed = 60.9; after.timestamp = t.addingTimeInterval(1)   // a fresh reading, still playing on
+        XCTAssertFalse(NowPlayingService.reacted(to: .previous, before: before, after: after, now: t.addingTimeInterval(1)))
+        after.elapsed = 0.5
+        XCTAssertTrue(NowPlayingService.reacted(to: .previous, before: before, after: after, now: t.addingTimeInterval(1)))
+        XCTAssertTrue(NowPlayingService.reacted(to: .next, before: before, after: after, now: t.addingTimeInterval(1)))
+        before.elapsed = nil; after.elapsed = nil
+        XCTAssertFalse(NowPlayingService.reacted(to: .next, before: before, after: after, now: t.addingTimeInterval(1)),
+                       "no position and the same title: no reaction")
+    }
+
+    func testScriptFailingTwiceHides() async {
         let s = fallbackService { _ in false }
         s.start()
         s.ingestFallback(userInfo: ["Name": "S", "Player State": "Playing"], player: .spotify)
+        await s.perform(.previous)
+        XCTAssertTrue(s.hiddenCommands.isEmpty)
         await s.perform(.previous)
         XCTAssertEqual(s.hiddenCommands, [.previous])
         s.stop()

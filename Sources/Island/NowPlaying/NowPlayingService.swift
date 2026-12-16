@@ -61,6 +61,12 @@ public final class NowPlayingService: ObservableObject {
     private var restartTask: Task<Void, Never>?
     private var generation = 0
     private var hiddenBundle: String?
+    /// Each control press gets the next number; a check whose press isn't the latest is skipped.
+    private var latestPress = 0
+    /// Failed presses in a row per command, for `failurePlayer`; a command is hidden at two.
+    private var failureRuns: [NowPlayingCommand: Int] = [:]
+    private var failurePlayer: String?
+    static let failuresToHide = 2
     /// Set once the helper is given up on (two failed self-tests, or too many exits); kept across
     /// stop() and start() so the fallback stays until the next launch.
     private var helperGivenUp = false
@@ -122,6 +128,7 @@ public final class NowPlayingService: ObservableObject {
         source = .off
         info = nil
         resetHidden()
+        failureRuns = [:]; failurePlayer = nil
     }
 
     private func beginStream() {
@@ -203,7 +210,11 @@ public final class NowPlayingService: ObservableObject {
 
     // MARK: Controls
 
+    /// Sends a control, then checks that the player reacted within `verifyWindow`. A press that a
+    /// later press (of any control) replaced is not checked: its effect may already be undone (pause,
+    /// then play again). A button is hidden only after two failed presses in a row.
     public func perform(_ command: NowPlayingCommand) async {
+        let press = pressBegan()
         let before = info
         let player = before?.bundleID
         let ok: Bool
@@ -222,11 +233,25 @@ public final class NowPlayingService: ObservableObject {
         // The exit status says the call went through; the player has to actually react within the window.
         try? await Task.sleep(nanoseconds: UInt64(timings.verifyWindow * 1e9))
         guard source != .off else { return }
-        let reacted = Self.reacted(to: command, before: before, after: info)
+        verifyReaction(command, press: press, before: before, player: player)
+    }
+
+    /// Test hook: numbers a press.
+    func pressBegan() -> Int {
+        latestPress += 1
+        return latestPress
+    }
+
+    /// Test hook: judges press `press` of `command` against the current state, unless a later press
+    /// replaced it.
+    func verifyReaction(_ command: NowPlayingCommand, press: Int, before: NowPlayingInfo, player: String?) {
+        guard press == latestPress else { return }
+        let reacted = Self.reacted(to: command, before: before, after: info, now: clock())
         commandFinished(command, succeeded: reacted, player: player)
     }
 
     public func seek(toSeconds seconds: Double) async {
+        _ = pressBegan()   // a seek moves the position: an earlier next or previous can't be judged by it
         let player = info?.bundleID
         let ok: Bool
         switch source {
@@ -243,9 +268,15 @@ public final class NowPlayingService: ObservableObject {
         seekFinished(succeeded: ok, player: player)
     }
 
-    /// Test hook: report a command result.
+    /// Test hook: report a command result. Two failures in a row (for the same player) hide the
+    /// command; a success starts the count again.
     func commandFinished(_ command: NowPlayingCommand, succeeded: Bool, player: String?) {
-        guard !succeeded, player == info?.bundleID else { return }  // the player changed meanwhile: stale
+        guard player == info?.bundleID else { return }  // the player changed meanwhile: stale
+        if failurePlayer != player { failureRuns = [:]; failurePlayer = player }
+        guard !succeeded else { failureRuns[command] = 0; return }
+        let run = (failureRuns[command] ?? 0) + 1
+        failureRuns[command] = run
+        guard run >= Self.failuresToHide else { return }
         hiddenBundle = player
         hiddenCommands.insert(command)
     }
@@ -256,13 +287,22 @@ public final class NowPlayingService: ObservableObject {
         seekHidden = true
     }
 
-    private static func reacted(to command: NowPlayingCommand, before: NowPlayingInfo, after: NowPlayingInfo?) -> Bool {
+    /// Whether the player reacted to `command`. Next and previous count a new title, or a position
+    /// that jumped back more than `jumpBack` (Previous partway into a song restarts it; so does Next
+    /// on a one-song queue): `before` extrapolated to `now` against the newest reading.
+    static func reacted(to command: NowPlayingCommand, before: NowPlayingInfo, after: NowPlayingInfo?, now: Date) -> Bool {
         guard let after, after.bundleID == before.bundleID else { return true }  // player went away or changed: not a control failure
         switch command {
         case .play: return after.isPlaying
         case .pause: return !after.isPlaying
         case .toggle: return after.isPlaying != before.isPlaying
-        case .next, .previous: return after.title != before.title
+        case .next, .previous:
+            if after.title != before.title { return true }
+            guard let expected = before.elapsed(at: now), let actual = after.elapsed(at: now) else { return false }
+            return actual < expected - jumpBack
         }
     }
+
+    /// Seconds the position must move back to count as a restart (more than a reading's jitter).
+    static let jumpBack: Double = 1
 }
