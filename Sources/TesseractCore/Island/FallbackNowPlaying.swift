@@ -49,6 +49,14 @@ public enum FallbackNowPlaying {
         return "tell application id \"\(player.rawValue)\" to \(verb)"
     }
 
+    /// The AppleScript that moves Spotify's playhead. Only Spotify exposes `player position` without a
+    /// per-track query, so Music gets nil. The number is plain decimal, whatever the locale.
+    public static func seekScript(toSeconds seconds: Double, player: FallbackPlayer) -> String? {
+        guard player == .spotify, seconds.isFinite else { return nil }
+        let value = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), max(0, seconds))
+        return "tell application id \"\(player.rawValue)\" to set player position to \(value)"
+    }
+
     private static func string(_ v: Any?) -> String? {
         guard let s = v as? String, !s.isEmpty else { return nil }
         return s

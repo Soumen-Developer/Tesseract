@@ -6,7 +6,7 @@ private let serviceLog = Logger(subsystem: "io.github.soumen-developer.tesseract
 
 public enum NowPlayingSourceKind: Equatable { case off, allApps, spotifyAndMusic }
 
-/// Restart back-off for the helper stream: 1 s, 5 s, 30 s; the third exit within the window means
+/// Restart back-off for the helper stream: 1 s, 5 s, 30 s; the fourth exit within the window means
 /// "give up and use the fallback".
 struct HelperRestartPolicy {
     enum Decision: Equatable { case restart(after: TimeInterval), fallback }
@@ -16,7 +16,7 @@ struct HelperRestartPolicy {
     let maxExits: Int
     private var exits: [Date] = []
 
-    init(delays: [TimeInterval] = [1, 5, 30], window: TimeInterval = 600, maxExits: Int = 3) {
+    init(delays: [TimeInterval] = [1, 5, 30], window: TimeInterval = 600, maxExits: Int = 4) {
         self.delays = delays; self.window = window; self.maxExits = maxExits
     }
 
@@ -52,7 +52,7 @@ public final class NowPlayingService: ObservableObject {
     private let location: HelperLocation?
     private let clock: () -> Date
     private let timings: Timings
-    private let runScript: (FallbackPlayer, NowPlayingCommand) async -> Bool
+    private let runScript: (String) async -> Bool
     private var helper: NowPlayingHelper?
     private var parser = NowPlayingStreamParser()
     private var restartPolicy: HelperRestartPolicy
@@ -61,14 +61,17 @@ public final class NowPlayingService: ObservableObject {
     private var restartTask: Task<Void, Never>?
     private var generation = 0
     private var hiddenBundle: String?
+    /// Set once the helper is given up on (two failed self-tests, or too many exits); kept across
+    /// stop() and start() so the fallback stays until the next launch.
+    private var helperGivenUp = false
 
     public convenience init(helperLocation: HelperLocation?, clock: @escaping () -> Date = Date.init) {
         self.init(helperLocation: helperLocation, clock: clock, timings: Timings(),
-                  runScript: { await FallbackSource.runAppleScript(player: $0, command: $1) })
+                  runScript: { await FallbackSource.runAppleScript($0) })
     }
 
     init(helperLocation: HelperLocation?, clock: @escaping () -> Date = Date.init, timings: Timings,
-         runScript: @escaping (FallbackPlayer, NowPlayingCommand) async -> Bool) {
+         runScript: @escaping (String) async -> Bool) {
         self.location = helperLocation
         self.clock = clock
         self.timings = timings
@@ -84,7 +87,7 @@ public final class NowPlayingService: ObservableObject {
         guard source == .off, startTask == nil else { return }
         generation += 1
         let gen = generation
-        guard let location else { useFallback(); return }
+        guard let location, !helperGivenUp else { useFallback(); return }
         startTask = Task { [weak self] in
             // Before any helper of this service exists, so nothing is excluded.
             await Task.detached { NowPlayingHelper.killLeftovers(matching: location) }.value
@@ -103,6 +106,7 @@ public final class NowPlayingService: ObservableObject {
                 self.beginStream()
             } else {
                 serviceLog.error("music helper self-test failed twice; using the Spotify and Music fallback")
+                self.helperGivenUp = true
                 self.useFallback()
             }
         }
@@ -115,7 +119,6 @@ public final class NowPlayingService: ObservableObject {
         helper?.stop(); helper = nil
         fallback?.stop(); fallback = nil
         parser = NowPlayingStreamParser()
-        restartPolicy = HelperRestartPolicy(delays: timings.restartDelays, window: timings.restartWindow)
         source = .off
         info = nil
         resetHidden()
@@ -123,13 +126,20 @@ public final class NowPlayingService: ObservableObject {
 
     private func beginStream() {
         guard source == .allApps, let helper else { return }
+        let gen = generation
         parser = NowPlayingStreamParser()
         helper.startStream(
-            onLine: { [weak self] in self?.ingest(line: $0) },
-            onExit: { [weak self] status in self?.streamExited(status) })
+            onLine: { [weak self] line in
+                guard let self, self.generation == gen else { return }
+                self.ingest(line: line)
+            },
+            onExit: { [weak self] status in
+                guard let self, self.generation == gen else { return }
+                self.streamExited(status)
+            })
     }
 
-    private func streamExited(_ status: Int32) {
+    func streamExited(_ status: Int32) {
         guard source == .allApps else { return }
         switch restartPolicy.exited(at: clock()) {
         case .restart(let delay):
@@ -143,6 +153,7 @@ public final class NowPlayingService: ObservableObject {
             }
         case .fallback:
             serviceLog.error("music helper keeps exiting; using the Spotify and Music fallback")
+            helperGivenUp = true
             helper?.stop(); helper = nil
             useFallback()
         }
@@ -159,14 +170,19 @@ public final class NowPlayingService: ObservableObject {
         fallback?.start()
     }
 
+    /// Test hook: behave as if the helper stream were running (no process).
+    func adoptAllAppsForTesting() { source = .allApps }
+
     // MARK: Data
 
     /// Test hook: feed a helper line as if streamed.
     func ingest(line: String) {
+        guard source == .allApps else { return }  // late lines after stop() or a fallback switch
         if parser.consume(line: line) { setInfo(parser.current) }
     }
 
     func ingestFallback(userInfo: [AnyHashable: Any], player: FallbackPlayer) {
+        guard source == .spotifyAndMusic else { return }
         // Spotify and Music both post; the newest message wins. A Stopped message from the other
         // app must not clear a track that the first app is playing.
         let next = FallbackNowPlaying.info(from: userInfo, player: player, now: clock())
@@ -196,8 +212,9 @@ public final class NowPlayingService: ObservableObject {
             guard let helper else { return }
             ok = await helper.send(command)
         case .spotifyAndMusic:
-            guard let id = player, let p = FallbackPlayer(rawValue: id) else { return }
-            ok = await runScript(p, command)
+            guard let id = player, let p = FallbackPlayer(rawValue: id),
+                  let script = FallbackNowPlaying.script(for: command, player: p) else { return }
+            ok = await runScript(script)
         case .off:
             return
         }
@@ -210,9 +227,19 @@ public final class NowPlayingService: ObservableObject {
     }
 
     public func seek(toSeconds seconds: Double) async {
-        guard source == .allApps, let helper else { return }
         let player = info?.bundleID
-        let ok = await helper.seek(toSeconds: seconds)
+        let ok: Bool
+        switch source {
+        case .allApps:
+            guard let helper else { return }
+            ok = await helper.seek(toSeconds: seconds)
+        case .spotifyAndMusic:
+            guard let id = player, let p = FallbackPlayer(rawValue: id),
+                  let script = FallbackNowPlaying.seekScript(toSeconds: seconds, player: p) else { return }
+            ok = await runScript(script)
+        case .off:
+            return
+        }
         seekFinished(succeeded: ok, player: player)
     }
 

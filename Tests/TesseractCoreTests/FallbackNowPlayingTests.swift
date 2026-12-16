@@ -65,4 +65,11 @@ final class FallbackNowPlayingTests: XCTestCase {
                        "tell application id \"com.apple.Music\" to previous track")
         XCTAssertNil(FallbackNowPlaying.script(for: .play, player: .music))
     }
+
+    func testSeekScript() {
+        XCTAssertEqual(FallbackNowPlaying.seekScript(toSeconds: 12.5, player: .spotify),
+                       "tell application id \"com.spotify.client\" to set player position to 12.500")
+        XCTAssertNil(FallbackNowPlaying.seekScript(toSeconds: 12, player: .music))
+        XCTAssertNil(FallbackNowPlaying.seekScript(toSeconds: .nan, player: .spotify))
+    }
 }

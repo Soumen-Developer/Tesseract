@@ -39,8 +39,7 @@ public final class FallbackSource {
 
     /// Runs one control script off the main actor. The first call to an app makes macOS ask the user
     /// ("Tesseract wants to control Spotify"). True if the script ran without error.
-    public nonisolated static func runAppleScript(player: FallbackPlayer, command: NowPlayingCommand) async -> Bool {
-        guard let source = FallbackNowPlaying.script(for: command, player: player) else { return false }
+    public nonisolated static func runAppleScript(_ source: String) async -> Bool {
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 var error: NSDictionary?
