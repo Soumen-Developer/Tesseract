@@ -68,7 +68,7 @@ final class NowPlayingViewsTests: XCTestCase {
 
     private func makeController() -> IslandController {
         let screens = [ownerMac]
-        let c = IslandController(helperLocation: nil, screens: { screens })
+        let c = IslandController(helperLocation: nil, screens: { screens }, monitors: .inert)
         c.ordersPanelsFront = false
         addTeardownBlock { @MainActor in
             var off = IslandSettings()

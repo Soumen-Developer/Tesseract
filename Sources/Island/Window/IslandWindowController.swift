@@ -28,6 +28,9 @@ struct IslandLayout: Equatable {
     static let compactSide: CGFloat = 40
     /// A pop-up is a little wider than compact.
     static let popupSide: CGFloat = 60
+    /// On a notch, a pop-up also drops this far below it for its line (the notch hides anything drawn
+    /// level with it, and the side slots are too narrow for a line of text).
+    static let popupDrop: CGFloat = 26
     static let expandedWidth: CGFloat = 360
     /// How far the open island drops below the notch.
     static let expandedDrop: CGFloat = 120
@@ -59,7 +62,8 @@ struct IslandLayout: Equatable {
         case .none: return .zero
         case .notch: return base
         case .compact: return CGSize(width: base.width + 2 * Self.compactSide, height: base.height)
-        case .popup: return CGSize(width: min(expanded.width, base.width + 2 * Self.popupSide), height: base.height)
+        case .popup: return CGSize(width: min(expanded.width, base.width + 2 * Self.popupSide),
+                                   height: isPill ? base.height : base.height + Self.popupDrop)
         case .expanded: return expanded
         }
     }

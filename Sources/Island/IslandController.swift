@@ -9,7 +9,8 @@ private let islandLog = Logger(subsystem: "io.github.soumen-developer.tesseract"
 /// The notch island at runtime: one panel per placement, the state machine, Now Playing, hover and
 /// full-screen handling. `AppState` hands it `settings.island` (`apply`) and forwards screen changes
 /// and wake. Event-driven only: the timers it keeps are one-shots (hover delays, the paused grace,
-/// the shown pop-up), and with the island off it holds no panels, observers, timers or helper.
+/// the shown pop-up, the Wi-Fi settle deadline), and with the island off it holds no panels,
+/// observers, timers, monitors or helper. Each alert monitor exists only while its switch is on.
 @MainActor
 public final class IslandController: ObservableObject {
     /// How long the mouse must be away before the open island closes.
@@ -19,6 +20,11 @@ public final class IslandController: ObservableObject {
         didSet { modelChanged() }
     }
     public let nowPlaying: NowPlayingService
+    /// Whether Tesseract may use Bluetooth, read when Bluetooth alerts are switched on and on wake
+    /// (never otherwise: reading it means loading CoreBluetooth). `.unknown` while they're off.
+    @Published public private(set) var bluetoothAccess: BluetoothMonitor.Access = .unknown
+    /// Whether this Mac has an internal battery (the battery switch is hidden without one).
+    public static var hasBattery: Bool { PowerSourceMonitor.hasBattery }
 
     public private(set) var placements: [IslandPlacement] = []
     public var panelCount: Int { windows.count }
@@ -51,9 +57,23 @@ public final class IslandController: ObservableObject {
     private var popupTimer: Timer?
     private var popupTimerAlert: IslandAlert?
 
+    private let monitors: IslandMonitors
+    private var powerMonitor: IslandAlertMonitor?
+    private var wifiMonitor: IslandAlertMonitor?
+    private var bluetoothMonitor: IslandBluetoothMonitoring?
+    private var batteryDetector = BatteryAlertDetector()
+    private var wifiFilter = WiFiAlertFilter()
+    private var bluetoothGate = BluetoothAlertGate()
+    private var wifiSettleTimer: Timer?
+    private var wifiSettleTimerDeadline: Date?
+    /// A Wi-Fi settle timer that fires this much after its deadline was held up by sleep.
+    static let lateSettleTolerance: TimeInterval = 2
+
     public init(helperLocation: HelperLocation? = HelperLocation.find(),
-                screens: @escaping @MainActor () -> [IslandScreen] = IslandController.systemScreens) {
+                screens: @escaping @MainActor () -> [IslandScreen] = IslandController.systemScreens,
+                monitors: IslandMonitors = .system) {
         self.screens = screens
+        self.monitors = monitors
         nowPlaying = NowPlayingService(helperLocation: helperLocation)
         fullScreen = FullScreenDetector(screens: screens)
         fullScreen.onChange = { [weak self] ids in self?.fullScreenChanged(ids) }
@@ -77,6 +97,7 @@ public final class IslandController: ObservableObject {
         hoverTimer?.invalidate()
         graceTimer?.invalidate()
         popupTimer?.invalidate()
+        wifiSettleTimer?.invalidate()
         let panels = windows.map(\.panel)
         if !panels.isEmpty {
             DispatchQueue.main.async { for panel in panels { panel.orderOut(nil); panel.close() } }
@@ -137,6 +158,7 @@ public final class IslandController: ObservableObject {
             setTrackState(hasTrack: false, isPlaying: false)
         }
         updateExpandable()
+        syncMonitors(s)
         fullScreen.start()   // no-op while already observing
         if old?.enabled != true || old?.screen != s.screen {
             rebuild()
@@ -151,15 +173,29 @@ public final class IslandController: ObservableObject {
     }
 
     /// Back from sleep: screens may have changed, and a paused grace may have run out meanwhile.
+    /// Devices and Wi-Fi reconnecting now are quiet (the Bluetooth gate restarts its quiet period; Wi-Fi
+    /// changes in the next 5 s only update its baseline).
     public func systemDidWake() {
         guard settings?.enabled == true else { return }
-        model.pausedGraceEnded(now: Date())
+        let now = Date()
+        if wifiMonitor != nil {
+            wifiFilter.suppress(until: now.addingTimeInterval(5))
+            syncWiFiSettleTimer()
+        }
+        if let bluetoothMonitor {
+            bluetoothGate.started(at: now)
+            setBluetoothAccess(bluetoothMonitor.currentAccess)
+        }
+        model.pausedGraceEnded(now: now)
         rebuild()
         fullScreen.refresh()
     }
 
     private func tearDown() {
         cancelHoverTimer()
+        stopPowerMonitor()
+        stopWiFiMonitor()
+        stopBluetoothMonitor()
         infoSubscription = nil
         sourceSubscription = nil
         hiddenSubscription = nil
@@ -354,6 +390,144 @@ public final class IslandController: ObservableObject {
         RunLoop.main.add(timer, forMode: .common)
         return timer
     }
+
+    // MARK: - Alerts
+
+    /// Each monitor runs only while its switch is on (the island being on is checked by the caller).
+    /// Switching a kind off stops its monitor and drops its pop-ups, shown or waiting.
+    private func syncMonitors(_ s: IslandSettings) {
+        if s.batteryAlerts, powerMonitor == nil {
+            batteryDetector = BatteryAlertDetector()
+            let monitor = monitors.power { [weak self] reading in self?.batteryReading(reading) }
+            powerMonitor = monitor
+            monitor.start()
+            islandLog.info("battery alerts on")
+        } else if !s.batteryAlerts, powerMonitor != nil {
+            stopPowerMonitor()
+            model.dropAlerts(of: .battery)
+        }
+
+        if s.wifiAlerts, wifiMonitor == nil {
+            wifiFilter = WiFiAlertFilter()
+            let monitor = monitors.wifi { [weak self] connected in self?.wifiChanged(connected) }
+            wifiMonitor = monitor
+            monitor.start()
+            islandLog.info("wifi alerts on")
+        } else if !s.wifiAlerts, wifiMonitor != nil {
+            stopWiFiMonitor()
+            model.dropAlerts(of: .wifi)
+        }
+
+        // Nothing Bluetooth is made or read before this point: the monitor's start is the first
+        // IOBluetooth call, which is what asks for access on macOS 14+.
+        if s.bluetoothAlerts, bluetoothMonitor == nil {
+            bluetoothGate = BluetoothAlertGate()
+            bluetoothGate.started(at: Date())
+            let monitor = monitors.bluetooth { [weak self] connected, name, major, minor in
+                self?.bluetoothEvent(connected: connected, name: name, major: major, minor: minor)
+            }
+            bluetoothMonitor = monitor
+            monitor.start()
+            setBluetoothAccess(monitor.currentAccess)
+            islandLog.info("bluetooth alerts on")
+        } else if !s.bluetoothAlerts, bluetoothMonitor != nil {
+            stopBluetoothMonitor()
+            model.dropAlerts(of: .bluetooth)
+        }
+    }
+
+    private func stopPowerMonitor() {
+        guard let monitor = powerMonitor else { return }
+        monitor.stop()
+        powerMonitor = nil
+        if viewState.batteryPercent != nil { viewState.batteryPercent = nil }
+        islandLog.info("battery alerts off")
+    }
+
+    private func stopWiFiMonitor() {
+        guard let monitor = wifiMonitor else { return }
+        monitor.stop()
+        wifiMonitor = nil
+        wifiSettleTimer?.invalidate(); wifiSettleTimer = nil; wifiSettleTimerDeadline = nil
+        islandLog.info("wifi alerts off")
+    }
+
+    private func stopBluetoothMonitor() {
+        guard let monitor = bluetoothMonitor else { return }
+        monitor.stop()
+        bluetoothMonitor = nil
+        setBluetoothAccess(.unknown)   // not known while off: it's read again when switched on
+        islandLog.info("bluetooth alerts off")
+    }
+
+    private func setBluetoothAccess(_ access: BluetoothMonitor.Access) {
+        guard access != bluetoothAccess else { return }
+        bluetoothAccess = access
+        islandLog.info("bluetooth access \(String(describing: access), privacy: .public)")
+    }
+
+    private func batteryReading(_ reading: BatteryReading) {
+        guard powerMonitor != nil else { return }
+        if viewState.batteryPercent != reading.percent { viewState.batteryPercent = reading.percent }
+        guard let alert = batteryDetector.observe(reading) else { return }
+        islandLog.info("battery alert \(String(describing: alert), privacy: .public)")
+        model.enqueue(alert)
+    }
+
+    private func wifiChanged(_ connected: Bool) {
+        guard wifiMonitor != nil else { return }
+        islandLog.info("wifi \(connected ? "connected" : "disconnected", privacy: .public)")
+        wifiFilter.observe(connected: connected, at: Date())
+        syncWiFiSettleTimer()
+    }
+
+    /// One one-shot timer, at the filter's settle deadline.
+    private func syncWiFiSettleTimer() {
+        let deadline = wifiFilter.settleDeadline
+        guard deadline != wifiSettleTimerDeadline else { return }
+        wifiSettleTimer?.invalidate(); wifiSettleTimer = nil
+        wifiSettleTimerDeadline = deadline
+        guard let deadline else { return }
+        wifiSettleTimer = oneShot(at: deadline) { [weak self] in
+            self?.wifiSettleTimerFired(now: Date())
+        }
+    }
+
+    /// The settle deadline passed. A timer held up well past it was asleep meanwhile (the run loop's
+    /// timers don't run during sleep): the change still becomes the baseline, without a pop-up.
+    func wifiSettleTimerFired(now: Date) {
+        let deadline = wifiSettleTimerDeadline
+        wifiSettleTimer?.invalidate(); wifiSettleTimer = nil; wifiSettleTimerDeadline = nil
+        guard wifiMonitor != nil, let deadline else { return }
+        let alert = wifiFilter.settle(now: max(now, deadline))
+        syncWiFiSettleTimer()
+        guard let alert else { return }
+        if now.timeIntervalSince(deadline) > Self.lateSettleTolerance {
+            islandLog.info("wifi change settled across sleep: no pop-up")
+            return
+        }
+        model.enqueue(alert)
+    }
+
+    private func bluetoothEvent(connected: Bool, name: String, major: UInt32, minor: UInt32) {
+        guard bluetoothMonitor != nil else { return }
+        let kind = BluetoothAlertGate.kind(major: major, minor: minor)
+        // The name stays out of the log.
+        let what = "\(connected ? "connected" : "disconnected") kind=\(String(describing: kind))"
+        guard bluetoothGate.allows(at: Date()) else {
+            islandLog.info("bluetooth \(what, privacy: .public) (quiet period)")
+            return
+        }
+        islandLog.info("bluetooth \(what, privacy: .public)")
+        model.enqueue(connected ? .bluetoothConnected(name: name, kind: kind)
+                                : .bluetoothDisconnected(name: name, kind: kind))
+    }
+
+    /// Test hook: the Wi-Fi settle timer's deadline, nil while none is scheduled.
+    var wifiSettleDeadlineForTesting: Date? { wifiSettleTimerDeadline }
+
+    /// Test hook: move the Bluetooth quiet period's start.
+    func bluetoothGateStartedForTesting(at date: Date) { bluetoothGate.started(at: date) }
 
     // MARK: - Hover and clicks
 

@@ -24,7 +24,7 @@ final class IslandControllerTests: XCTestCase {
 
     /// No helper (the fallback source, no process) and panels never ordered front.
     private func makeController(_ screens: @escaping () -> [IslandScreen]) -> IslandController {
-        let c = IslandController(helperLocation: nil, screens: screens)
+        let c = IslandController(helperLocation: nil, screens: screens, monitors: .inert)
         c.ordersPanelsFront = false
         addTeardownBlock { @MainActor in
             var off = IslandSettings()

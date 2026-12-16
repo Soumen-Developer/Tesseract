@@ -38,6 +38,9 @@ final class IslandViewState: ObservableObject {
     @Published var presentation: IslandPresentation = .hidden
     /// Compact Now Playing; nil with no track.
     @Published var compactTrack: CompactTrack?
+    /// The battery's percent from the last reading (battery alerts on), for the low-battery pop-up;
+    /// nil without a reading. Published only when the percent changes.
+    @Published var batteryPercent: Int?
     /// The open island's player, observed separately.
     let player = PlayerViewState()
 
@@ -88,7 +91,11 @@ struct IslandRootView: View {
             }
         case .expanded:
             NowPlayingExpandedView(player: state.player, actions: state, layout: layout)
-        case .none, .notch, .popup:
+        case .popup:
+            if case let .popup(alert) = state.presentation {
+                AlertView(alert: alert, batteryPercent: state.batteryPercent, layout: layout)
+            }
+        case .none, .notch:
             EmptyView()
         }
     }
