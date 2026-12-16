@@ -113,7 +113,7 @@ final class IslandWindowController {
         layout = IslandLayout(placement: placement)
         let start = layout.frame(for: .notch)
         panel = IslandPanel(contentRect: start)
-        host = IslandHostingView(rootView: IslandRootView(content: content, actions: actions, layout: layout))
+        host = IslandHostingView(rootView: IslandRootView(content: content, state: actions, layout: layout))
         host.frame = CGRect(origin: .zero, size: start.size)
         host.autoresizingMask = [.width, .height]
         host.onHover = { [weak actions] inside in actions?.onHover(inside) }

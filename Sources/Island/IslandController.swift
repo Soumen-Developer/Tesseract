@@ -31,12 +31,15 @@ public final class IslandController: ObservableObject {
     var panelFramesForTesting: [CGRect?] { windows.map(\.shownFrame) }
 
     private let screens: @MainActor () -> [IslandScreen]
-    private let viewState = IslandViewState()
+    /// What the panels draw; internal so tests can read it.
+    let viewState = IslandViewState()
+    private let artworkCache = ArtworkCache()
     private let fullScreen: FullScreenDetector
     private var settings: IslandSettings?
     private var windows: [IslandWindowController] = []
     private var infoSubscription: AnyCancellable?
     private var sourceSubscription: AnyCancellable?
+    private var hiddenSubscription: AnyCancellable?
     private var fullScreenIDs: Set<String> = []
     /// The last (hasTrack, isPlaying) given to the model, for the log.
     private var lastTrackState: (hasTrack: Bool, isPlaying: Bool)?
@@ -57,6 +60,17 @@ public final class IslandController: ObservableObject {
         viewState.onHover = { [weak self] inside in self?.hoverChanged(inside) }
         viewState.onClick = { [weak self] in self?.islandClicked() }
         viewState.onCollapse = { [weak self] in self?.collapseNow() }
+        viewState.onCommand = { [weak self] command in
+            guard let self else { return }
+            islandLog.info("control \(String(describing: command), privacy: .public)")
+            Task { await self.nowPlaying.perform(command) }
+        }
+        viewState.onSeek = { [weak self] seconds in
+            guard let self else { return }
+            islandLog.info("seek")
+            Task { await self.nowPlaying.seek(toSeconds: seconds) }
+        }
+        viewState.onOpenPlayer = { [weak self] in self?.openPlayer() }
     }
 
     deinit {
@@ -101,6 +115,11 @@ public final class IslandController: ObservableObject {
                     .removeDuplicates()
                     .sink { [weak self] info in self?.nowPlayingChanged(info) }
             }
+            if hiddenSubscription == nil {
+                hiddenSubscription = nowPlaying.$hiddenCommands
+                    .combineLatest(nowPlaying.$seekHidden)
+                    .sink { [weak self] commands, seek in self?.showHidden(commands, seekHidden: seek) }
+            }
             if sourceSubscription == nil {
                 sourceSubscription = nowPlaying.$source
                     .removeDuplicates()
@@ -110,8 +129,11 @@ public final class IslandController: ObservableObject {
         } else {
             infoSubscription = nil
             sourceSubscription = nil
+            hiddenSubscription = nil
             if nowPlaying.source != .off { islandLog.info("now playing source: off") }
             nowPlaying.stop()
+            showTrack(nil)
+            showHidden([], seekHidden: false)
             setTrackState(hasTrack: false, isPlaying: false)
         }
         updateExpandable()
@@ -140,7 +162,10 @@ public final class IslandController: ObservableObject {
         cancelHoverTimer()
         infoSubscription = nil
         sourceSubscription = nil
+        hiddenSubscription = nil
         nowPlaying.stop()
+        showTrack(nil)
+        showHidden([], seekHidden: false)
         fullScreen.stop()
         fullScreenIDs = []
         lastTrackState = nil
@@ -209,7 +234,42 @@ public final class IslandController: ObservableObject {
 
     /// `$info` publishes before the property changes, so this works from the value it's given.
     private func nowPlayingChanged(_ info: NowPlayingInfo?) {
+        showTrack(info)
         setTrackState(hasTrack: info != nil, isPlaying: info?.isPlaying ?? false)
+    }
+
+    /// Hands the track to the views: the art goes through the cache (decoded once per track, scaled
+    /// down) and the raw bytes stay out of the view state. Unchanged values aren't republished.
+    private func showTrack(_ info: NowPlayingInfo?) {
+        let key = info.map { "\($0.bundleID ?? "")\u{1F}\($0.title)\u{1F}\($0.album ?? "")" } ?? ""
+        let art = artworkCache.image(for: info?.artworkData, trackKey: key)
+        if viewState.artwork !== art { viewState.artwork = art }
+        var shown = info
+        shown?.artworkData = nil
+        shown?.artworkMIME = nil
+        if viewState.track != shown { viewState.track = shown }
+    }
+
+    private func showHidden(_ commands: Set<NowPlayingCommand>, seekHidden: Bool) {
+        if viewState.hiddenCommands != commands { viewState.hiddenCommands = commands }
+        if viewState.seekHidden != seekHidden { viewState.seekHidden = seekHidden }
+    }
+
+    /// The artwork was clicked: bring the player to the front, the way a Dock click does. Nothing
+    /// happens without a bundle ID or when the player isn't running.
+    func openPlayer() {
+        guard let id = viewState.track?.bundleID,
+              let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { return }
+        islandLog.info("open player \(id, privacy: .public)")
+        if let url = app.bundleURL {
+            // Tesseract is never the active app here, so on macOS 14+ a plain activate() can be
+            // refused (cooperative activation); opening the running app always brings it forward.
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
+        } else {
+            app.activate(options: [])
+        }
     }
 
     private func setTrackState(hasTrack: Bool, isPlaying: Bool) {

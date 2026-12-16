@@ -1,63 +1,73 @@
-import OSLog
+import AppKit
 import SwiftUI
 import TesseractCore
 
-private let viewLog = Logger(subsystem: "io.github.soumen-developer.tesseract", category: "island")
-
-/// What every island panel shares, owned by `IslandController`: the presentation (for the content
-/// that comes later) and the actions. The actions call back into the controller weakly, so the
-/// panels never keep it alive.
+/// What every island panel shares, owned by `IslandController`: the presentation, what Now Playing
+/// shows, and the actions. The views see the music service only through this: the controller copies
+/// the track, its art and the hidden controls in, and the actions call back into the controller
+/// weakly, so the panels never keep it alive.
 @MainActor
 final class IslandViewState: ObservableObject {
     @Published var presentation: IslandPresentation = .hidden
+    /// The current track, without its raw artwork bytes (those become `artwork`).
+    @Published var track: NowPlayingInfo?
+    /// The track's artwork, scaled down by `ArtworkCache`; nil shows a placeholder.
+    @Published var artwork: NSImage?
+    /// Controls that failed for the current player.
+    @Published var hiddenCommands: Set<NowPlayingCommand> = []
+    /// Seeking failed for the current player.
+    @Published var seekHidden = false
 
     var onHover: (Bool) -> Void = { _ in }
     var onClick: () -> Void = {}
     var onCollapse: () -> Void = {}
+    var onCommand: (NowPlayingCommand) -> Void = { _ in }
+    /// Seek to this many seconds.
+    var onSeek: (Double) -> Void = { _ in }
+    /// Bring the player app to the front.
+    var onOpenPlayer: () -> Void = {}
 }
 
 /// The island on one screen. It fills its panel, which is sized to the current shape, so the black
-/// shape is the whole window. In this stage it draws only the shape; the content comes later.
-/// The window's frame animation is the only motion (on a state change); the shape has no SwiftUI
-/// animation of its own, so it always fills the window and never lags behind it.
+/// shape is the whole window. The window's frame animation is the only motion on a state change;
+/// the shape has no SwiftUI animation of its own, so it always fills the window. The content is
+/// laid out at its shape's full size, pinned to the top centre and clipped by the shape, so a
+/// growing window reveals it instead of squeezing it.
 struct IslandRootView: View {
     @ObservedObject var content: IslandPanelContent
-    let actions: IslandViewState
+    @ObservedObject var state: IslandViewState
     let layout: IslandLayout
 
     var body: some View {
-        let state = content.shape
-        let radii = layout.radii(for: state)
+        let shapeState = content.shape
+        let radii = layout.radii(for: shapeState)
         let shape = IslandShape(topRadius: radii.top, bottomRadius: radii.bottom)
-        ZStack(alignment: .bottom) {
-            shape.fill(Color.black)
-            if layout.isPill {
-                shape.stroke(Color.white.opacity(0.18), lineWidth: 1)
+        shape.fill(Color.black)
+            .overlay(alignment: .top) { inner(shapeState) }
+            .overlay {
+                if layout.isPill {
+                    shape.stroke(Color.white.opacity(0.18), lineWidth: 1)
+                }
             }
-            if state == .expanded {
-                placeholderButton
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(shape)
-        .onTapGesture { actions.onClick() }
+            .clipShape(shape)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(shape)
+            // The notch, compact and pop-up shapes; in the open island only its notch strip, as the
+            // content below the notch takes its own clicks.
+            .onTapGesture { state.onClick() }
     }
 
-    /// A stand-in hit area for the first-click check (gate G2): it closes the island at once.
-    /// Replaced by the real controls in the next task.
-    private var placeholderButton: some View {
-        Button {
-            viewLog.info("island placeholder clicked")
-            actions.onCollapse()
-        } label: {
-            Image(systemName: "chevron.up")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.white.opacity(0.7))
-                .frame(width: 44, height: 28)
-                .contentShape(Rectangle())
+    @ViewBuilder private func inner(_ shapeState: IslandShapeState) -> some View {
+        switch shapeState {
+        case .compact:
+            if state.presentation == .compact(.nowPlaying), let info = state.track {
+                NowPlayingCompactView(info: info, artwork: state.artwork, layout: layout)
+            }
+        case .expanded:
+            NowPlayingExpandedView(state: state, layout: layout)
+        case .none, .notch, .popup:
+            EmptyView()
         }
-        .buttonStyle(.plain)
-        .padding(.bottom, 10)
     }
 }
 
