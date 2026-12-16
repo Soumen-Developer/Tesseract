@@ -180,6 +180,50 @@ final class IslandWindowTests: XCTestCase {
         XCTAssertEqual(c.model.presentation, .expanded)
     }
 
+    func testTrackAloneMakesTheIslandExpandable() {
+        // With the timer off, only the track makes the island openable; `$info` publishes before the
+        // property changes, so reading `nowPlaying.info` there would be one update late.
+        let screens = [ownerMac]
+        let c = makeController { screens }
+        var s = IslandSettings()
+        s.timer = false
+        c.apply(s)
+        playTrack(c)
+        c.islandClicked()
+        XCTAssertEqual(c.model.presentation, .expanded)
+    }
+
+    func testPendingHoverOpenIsDroppedWhenTheShapeChanges() {
+        let screens = [ownerMac]
+        let c = makeController { screens }
+        var s = IslandSettings()
+        s.hoverDelay = 0.2
+        c.apply(s)
+        playTrack(c)
+        XCTAssertEqual(c.model.presentation, .compact(.nowPlaying))
+        c.hoverChanged(true)
+        c.nowPlaying.stop()   // the track goes away: compact -> hidden while the hover delay runs
+        XCTAssertEqual(c.model.presentation, .hidden)
+        wait(0.4)
+        XCTAssertEqual(c.model.presentation, .hidden, "the hover was over a shape that is gone")
+    }
+
+    func testShrinkReplacesTheHoverArea() {
+        let wc = IslandWindowController(placement: .notch(screenID: "1", rect: ownerNotch),
+                                        actions: IslandViewState(), orderFront: false)
+        wc.show(.expanded, animated: false)
+        let before = wc.host.hoverArea
+        wc.show(.compact, animated: true)   // not on screen: resized at once
+        XCTAssertNotNil(wc.host.hoverArea)
+        XCTAssertFalse(wc.host.hoverArea === before, "a fresh area after shrinking")
+        XCTAssertTrue(wc.host.trackingAreas.contains { $0 === wc.host.hoverArea })
+        XCTAssertFalse(wc.host.trackingAreas.contains { $0 === before })
+        let grown = wc.host.hoverArea
+        wc.show(.expanded, animated: false)
+        XCTAssertTrue(wc.host.hoverArea === grown, "growing keeps the area (the cursor may be inside)")
+        wc.close()
+    }
+
     func testRebuildCancelsPendingHover() {
         var screens = [ownerMac]
         let c = makeController { screens }

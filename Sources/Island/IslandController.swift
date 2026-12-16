@@ -235,6 +235,9 @@ public final class IslandController: ObservableObject {
             let old = Self.describe(viewState.presentation), new = Self.describe(model.presentation)
             islandLog.info("presentation \(old, privacy: .public) -> \(new, privacy: .public)")
             viewState.presentation = model.presentation
+            // A pending hover-open was armed over the old shape; it may be gone or moved from under
+            // the cursor (compact -> hidden, or a pill ordered out), so drop it.
+            if hoverTimer != nil, hoverTimerExpands { cancelHoverTimer() }
             updateWindows(animated: true)
         }
         syncGraceTimer()

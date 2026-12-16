@@ -135,22 +135,27 @@ final class IslandWindowController {
         }
         let target = layout.frame(for: shape)
         let oldSize = layout.size(for: old)
+        // After a shrink the hover area is replaced once the window has its new size: the animation is
+        // asynchronous, and a reset against the old, larger rect could still think the cursor is inside.
+        let shrinks = target.width < oldSize.width || target.height < oldSize.height
         content.shape = shape
         if ordersFront, animated, isShown, panel.isVisible {
+            let host = self.host
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Self.resizeDuration
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().setFrame(target, display: true)
+            } completionHandler: { [weak host] in
+                guard shrinks else { return }
+                MainActor.assumeIsolated { host?.resetHoverArea() }
             }
         } else {
             panel.setFrame(target, display: ordersFront)
+            if shrinks { host.resetHoverArea() }
         }
         if !isShown {
             isShown = true
             if ordersFront { panel.orderFrontRegardless() }
-        }
-        if target.width < oldSize.width || target.height < oldSize.height {
-            host.resetHoverArea()
         }
         islandWindowLog.info("""
             panel \(self.layout.screenID, privacy: .public) \(String(describing: old), privacy: .public) -> \
