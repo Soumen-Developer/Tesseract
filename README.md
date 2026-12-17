@@ -613,7 +613,7 @@ the settings back, run `defaults import io.github.soumen-developer.tesseract <th
 |---|---|---|
 | **v0.1** ✓ | Live wallpapers | **Done.** Video wallpapers, per-screen choice, smart pausing, matching lock screen, one-command install. |
 | **v0.2** ✓ | Lid effects | **Done.** The desktop reacts as the lid closes, with 20 effects in both wallpaper-only (no permissions) and whole-desktop mode, drawn smoothly once per display refresh. Also picture wallpapers with picture options and a slideshow. |
-| **v0.3** | Notch island | **This release.** The island in the notch (a floating pill on screens without one): Now Playing from any app with controls, battery, Bluetooth and Wi-Fi pop-ups, and a preset timer. |
+| **v0.3** ✓ | Notch island | **Done.** The island in the notch (a floating pill on screens without one): Now Playing from any app with controls, battery, Bluetooth and Wi-Fi pop-ups, and a preset timer. |
 | Later | More island | Lyrics, a beat-synced glow and AirPods battery; then volume and brightness HUDs, a calendar peek, a file shelf with AirDrop, and more. |
 
 Lid effects need a MacBook with the lid-angle sensor; see

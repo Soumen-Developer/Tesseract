@@ -7,6 +7,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
+The third release: **the notch island**, with Now Playing from any app, pop-ups and a timer.
+
 ### Added
 
 - **The notch island.** A black island grows from the notch to show what's playing, short alerts
@@ -48,6 +52,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Now Playing uses the Spotify and Music fallback. Nothing new is asked at launch.
 - `scripts/build.sh` builds version 0.3.0 by default, with the music helper and an entitlements
   file for Automation.
+
+### Measured
+
+On a MacBook Air M3 (macOS 27.2, external display attached):
+- Island on with nothing playing: 0.1 % CPU at 24–27 MB, flat over 88 minutes; the music helper
+  0.0 % at 6–17 MB.
+- Checked by hand: controls in Spotify, a browser and Music; power, Bluetooth and Wi-Fi pop-ups;
+  the timer; full-screen hiding; turning the island off and on.
 
 ## [0.2.0] - 2026-12-15
 
@@ -226,6 +238,7 @@ On a MacBook Air M3 (macOS 27.2, two screens): about 1.7 % CPU while playing (pe
 40–53 MB, and 0.0 % CPU at 20 MB when paused. Tested only on macOS 27.2; macOS 13 is the minimum
 the app is built for.
 
-[Unreleased]: https://github.com/Soumen-Developer/Tesseract/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Soumen-Developer/Tesseract/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Soumen-Developer/Tesseract/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Soumen-Developer/Tesseract/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Soumen-Developer/Tesseract/releases/tag/v0.1.0
