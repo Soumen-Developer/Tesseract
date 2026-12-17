@@ -189,6 +189,9 @@ Reference numbers (v0.2, same Mac, external display attached): paused 0.0 % at 2
 with lid effects on and the lid still about 0.1 % (0.0–0.2 %, 8 samples of `top -l 9 -s 2`) at
 22 MB; playing about 2.7 % with lid effects off and 2.9 % with them on, 22 MB.
 
+Island (v0.3, same Mac): island on, nothing playing, 0.1 % CPU at 24–27 MB footprint, flat over
+88 minutes; the music helper (`pgrep -f mediaremote-adapter`) 0.0 % at 6–17 MB resident.
+
 ### Lid smoothness
 
 `scripts/lid-perf.sh --demo <effect> [--desktop]` plays the 10 s demo sweep with `--lid-perf`
