@@ -123,4 +123,22 @@ final class IslandMotionTests: XCTestCase {
         XCTAssertEqual(plan.finalFrame, frame(compact))
         XCTAssertFalse(plan.shrinksAtSettle, "growing without overshoot room keeps the hover area")
     }
+
+    /// Interrupting one expand with another doesn't pile margin on margin: the room surrounds only
+    /// the target.
+    func testRepeatedInterruptionsDoNotGrowTheMargin() {
+        let m = IslandMotion.expand.overshootMargin
+        let withTimer = CGSize(width: 360, height: 186)
+        var panel = frame(notch)
+        var from = frame(notch)
+        for size in [compact, popup, expanded, withTimer] {
+            let plan = IslandTransitionPlan.plan(panel: panel, from: from, to: frame(size), reduceMotion: false)
+            XCTAssertEqual(plan.motion, .expand)
+            panel = plan.transitionFrame
+            from = frame(size)
+        }
+        XCTAssertEqual(panel, CGRect(x: frame(withTimer).minX - m, y: frame(withTimer).minY - m,
+                                     width: withTimer.width + 2 * m, height: withTimer.height + m))
+        XCTAssertEqual(panel.maxY, anchor.y, "the top stays at the screen edge")
+    }
 }

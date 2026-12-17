@@ -201,6 +201,7 @@ final class IslandWindowController {
         self.shape = shape
         settleTimer?.invalidate()
         settleTimer = nil
+        host.transitionTarget = nil
         if transitions {
             transition(from: old, to: shape, presentation: presentation)
         } else {
@@ -225,6 +226,7 @@ final class IslandWindowController {
         panel.setFrame(target, display: ordersFront)
         if let before, target.width < before.width || target.height < before.height { host.resetHoverArea() }
         orderFrontIfNeeded()
+        reconcileHover()
         log(old, shape, target)
     }
 
@@ -247,6 +249,9 @@ final class IslandWindowController {
             content.motion = motion
         }
         if !isShown { host.layoutSubtreeIfNeeded() }
+        // Until the settle, only the shape it heads for counts as the island for hover.
+        host.transitionTarget = shape == .none ? .null : layout.frame(for: drawn)
+        if ordersFront { panel.disableScreenUpdatesUntilFlush() }   // the frame and content together
         panel.setFrame(plan.transitionFrame, display: ordersFront)
         orderFrontIfNeeded()
         withAnimation(motion.shapeAnimation) {
@@ -268,17 +273,17 @@ final class IslandWindowController {
     private func settle(_ shape: IslandShapeState, _ plan: IslandTransitionPlan) {
         settleTimer = nil
         guard shape == self.shape else { return }
+        host.transitionTarget = nil
         guard shape != .none else {
             orderOut(from: shape)
             return
         }
+        if ordersFront { panel.disableScreenUpdatesUntilFlush() }   // the frame and content together
         panel.setFrame(plan.finalFrame, display: ordersFront)
         // A fresh hover area for the smaller panel: no exit is sent when a window shrinks out from
         // under the cursor, so the old area could still think it is inside and swallow the next enter.
-        if plan.shrinksAtSettle {
-            host.resetHoverArea()
-            if ordersFront { host.reconcileHover(inside: panel.frame.contains(NSEvent.mouseLocation)) }
-        }
+        if plan.shrinksAtSettle { host.resetHoverArea() }
+        reconcileHover()
         // Hidden draws nothing, but only once the shrink into the notch has finished.
         if shape == .notch { withoutAnimation { content.clear = true } }
         islandWindowLog.info("panel \(self.layout.screenID, privacy: .public) settled frame=\(Self.describe(plan.finalFrame), privacy: .public)")
@@ -298,11 +303,16 @@ final class IslandWindowController {
         if ordersFront { panel.orderFrontRegardless() }
     }
 
+    /// Tell the controller where the cursor really is, now the panel has its final frame.
+    private func reconcileHover() {
+        guard ordersFront || animatesOffscreenForTesting else { return }
+        host.reconcileHover(inside: panel.frame.contains(host.mouseLocation()))
+    }
+
     private func orderOut(from old: IslandShapeState) {
-        if ordersFront {
-            panel.orderOut(nil)
-            host.reconcileHover(inside: false)   // no exit is sent for a window ordered out
-        }
+        if ordersFront { panel.orderOut(nil) }
+        // No exit is sent for a window ordered out.
+        if ordersFront || animatesOffscreenForTesting { host.reconcileHover(inside: false) }
         isShown = false
         islandWindowLog.info("panel \(self.layout.screenID, privacy: .public) \(String(describing: old), privacy: .public) -> none: ordered out")
     }

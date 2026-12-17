@@ -38,6 +38,12 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     private(set) var hoverArea: NSTrackingArea?
     /// What the last hover report said.
     private(set) var reportedInside = false
+    /// The cursor in screen coordinates (tests stand in for it).
+    var mouseLocation: () -> CGPoint = { NSEvent.mouseLocation }
+    /// While a transition is in flight, the frame of the shape it heads for (screen coordinates):
+    /// the panel then also covers the old shape and the overshoot room, which aren't the island, so an
+    /// enter outside this frame is ignored. The settle reports where the cursor really is.
+    var transitionTarget: CGRect?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -59,9 +65,9 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         updateTrackingAreas()
     }
 
-    /// After the panel shrank at a transition's settle, or was ordered out: report where the cursor
+    /// After a transition's settle, a resize without one, or ordering out: report where the cursor
     /// really is if that differs from the last report (it may have been left in the space the panel
-    /// gave up, where no exit is sent).
+    /// gave up, where no exit is sent, or moved onto the shape after an ignored enter).
     func reconcileHover(inside: Bool) {
         guard inside != reportedInside else { return }
         reportedInside = inside
@@ -70,12 +76,15 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 
     override func mouseEntered(with event: NSEvent) {
         guard isHoverEvent(event) else { super.mouseEntered(with: event); return }
+        if let transitionTarget, !transitionTarget.contains(mouseLocation()) { return }
         reportedInside = true
         onHover(true)
     }
 
+    /// An exit after an enter that was ignored (or already undone) has nothing to undo.
     override func mouseExited(with event: NSEvent) {
         guard isHoverEvent(event) else { super.mouseExited(with: event); return }
+        guard reportedInside else { return }
         reportedInside = false
         onHover(false)
     }

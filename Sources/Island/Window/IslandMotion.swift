@@ -70,7 +70,7 @@ struct IslandMotion: Equatable {
 /// The panel's frames for one transition. The window server doesn't pass clicks through the panel's
 /// clear pixels (gate G2), so outside a transition the panel is exactly the drawn shape. During one
 /// it covers everything the shape crosses: the union of where it is and where it goes (plus room
-/// for the overshoot), and the shape moves inside it. At the settle it takes the target's frame,
+/// around the target for the overshoot), and the shape moves inside it. At the settle it takes the target's frame,
 /// which the shape already fills.
 struct IslandTransitionPlan: Equatable {
     /// The panel's frame from the start of the transition to its settle.
@@ -91,11 +91,11 @@ struct IslandTransitionPlan: Equatable {
     ///   - to: the target shape's frame (top-centred on the same anchor as `from`).
     static func plan(panel: CGRect?, from: CGRect, to: CGRect, reduceMotion: Bool) -> IslandTransitionPlan {
         let motion = IslandMotion.between(from: from.size, to: to.size, reduceMotion: reduceMotion)
-        let union = (panel ?? from).union(to)
         let m = motion.overshootMargin
-        // Beside and below only: the top is the screen edge.
-        let transition = CGRect(x: union.minX - m, y: union.minY - m,
-                                width: union.width + 2 * m, height: union.height + m)
+        // The room surrounds only the target (so interruptions don't pile it up), beside and below
+        // only: the top is the screen edge.
+        let room = CGRect(x: to.minX - m, y: to.minY - m, width: to.width + 2 * m, height: to.height + m)
+        let transition = (panel ?? from).union(room)
         return IslandTransitionPlan(transitionFrame: transition, finalFrame: to, motion: motion)
     }
 }

@@ -283,9 +283,10 @@ final class IslandControllerTests: XCTestCase {
          kCGWindowBounds as String: r.dictionaryRepresentation as NSDictionary]
     }
 
-    /// A window filling the space under the notch matches only while that screen shows no menu bar
-    /// (the menu bar is a point taller than the notch, within the match's tolerance, and with an
-    /// auto-hiding menu bar a zoomed window may start right under the notch).
+    /// A window filling the space under the notch matches only while that screen shows no menu bar:
+    /// the menu bar is a point taller than the notch, within the match's tolerance. (With the menu
+    /// bar set to hide "Always" its window is never listed, so a zoomed window there still matches:
+    /// a known limit.)
     func testBelowTheNotchNeedsTheMenuBarGone() {
         let screens = [ownerMac, external(isMain: false)]
         let regular: (pid_t) -> Bool = { $0 == 100 }
@@ -308,5 +309,25 @@ final class IslandControllerTests: XCTestCase {
         XCTAssertEqual(FullScreenDetector.fullScreenIDs(windows: [builtInBar, full], screens: screens,
                                                         isRegularApp: regular),
                        ["built-in"], "the full-frame rule is unchanged")
+    }
+
+    /// Only a visible, menu-bar-sized Window Server window at the top counts as the menu bar.
+    func testOnlyAVisibleMenuBarSizedWindowCountsAsTheMenuBar() {
+        let screens = [ownerMac]
+        let regular: (pid_t) -> Bool = { $0 == 100 }
+        let zoomed: [String: Any] = [
+            kCGWindowLayer as String: 0, kCGWindowAlpha as String: 1.0, kCGWindowOwnerPID as String: Int32(100),
+            kCGWindowBounds as String: CGRect(x: 0, y: 32, width: 1470, height: 924).dictionaryRepresentation as NSDictionary]
+        var clearBar = menuBar(CGRect(x: 0, y: 0, width: 1470, height: 33))
+        clearBar[kCGWindowAlpha as String] = 0.0
+        let tall = menuBar(CGRect(x: 0, y: 0, width: 1470, height: 956))
+        let thin = menuBar(CGRect(x: 0, y: 0, width: 1470, height: 4))
+        for (bar, why) in [(clearBar, "a clear window"), (tall, "a screen-sized window"), (thin, "a 4 pt strip")] {
+            XCTAssertEqual(FullScreenDetector.fullScreenIDs(windows: [bar, zoomed], screens: screens, isRegularApp: regular),
+                           ["built-in"], "\(why) isn't the menu bar")
+        }
+        XCTAssertEqual(FullScreenDetector.fullScreenIDs(windows: [menuBar(CGRect(x: 0, y: 0, width: 1470, height: 24)), zoomed],
+                                                        screens: screens, isRegularApp: regular),
+                       [], "a 24 pt menu bar (no notch height) still counts")
     }
 }

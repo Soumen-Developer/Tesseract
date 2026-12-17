@@ -317,7 +317,9 @@ On a screen without a notch (an older Mac, an external display, a MacBook closed
 the island is a floating pill just below the menu bar, shown only while it has something to show.
 Over a full-screen app the compact island hides; pop-ups still show. Tesseract tells a screen
 is showing a full-screen app by its window filling the screen (on a notched screen, the screen
-below the notch), checked when you switch spaces or apps and when screens change. While hidden
+below the notch while no menu bar shows there), checked when you switch spaces or apps and when
+screens change. With the menu bar set to hide automatically **Always**, a window zoomed to fill
+the screen below the notch looks the same, so the compact island hides over it too. While hidden
 over the notch the island draws nothing, so it doesn't show in screenshots, recordings or
 screen sharing.
 

@@ -9,14 +9,17 @@ import TesseractCore
 /// - the whole screen, or
 /// - on a notched screen, the whole screen below the notch (the frame minus the top `safeTop`): that's
 ///   where macOS puts a full-screen app there, as the notch hides anything level with it. Only while
-///   that screen shows no menu bar (the Window Server's layer-24 window at its top, in the same
-///   snapshot): an ordinary zoomed or tiled window can have those bounds too, as the menu bar is
-///   only a point taller than the notch and with an auto-hiding menu bar it can start right under it.
+///   that screen shows no menu bar (the Window Server's visible, menu-bar-high layer-24 window at
+///   its top, in the same snapshot): an ordinary zoomed or tiled window under a showing menu bar is
+///   within a point of those bounds, as the menu bar is only a point taller than the notch.
 /// Window bounds need no Screen Recording permission. Observes only between `start()` and `stop()`;
 /// no polling.
 ///
 /// Limits, by design (the spec's fallback is to keep the island visible):
-/// - A window zoomed to fill the space under a showing menu bar isn't matched (see above).
+/// - A window zoomed to fill the space under a showing menu bar isn't matched (see above). With the
+///   menu bar set to hide "Always", its window isn't listed at all, so there a window zoomed or tiled
+///   to fill the screen below the notch is taken for a full-screen app and the compact island hides
+///   over it (pop-ups and the open island still show).
 /// - Background and accessory apps are ignored: some keep a clear overlay window covering every
 ///   screen at layer 0 (seen at gate G2: an automation agent), which would otherwise hide the island
 ///   everywhere.
@@ -98,8 +101,11 @@ final class FullScreenDetector {
         let menuBars = windows.compactMap { w -> CGRect? in
             guard (w[kCGWindowLayer as String] as? Int) == Self.menuBarLayer,
                   (w[kCGWindowOwnerName as String] as? String) == "Window Server",
-                  let dict = w[kCGWindowBounds as String] as? NSDictionary else { return nil }
-            return CGRect(dictionaryRepresentation: dict as CFDictionary)
+                  ((w[kCGWindowAlpha as String] as? Double) ?? 0) > 0,
+                  let dict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  Self.menuBarHeights.contains(bounds.height) else { return nil }
+            return bounds
         }
         // Per screen, the full-screen bounds in CG coordinates: the frame, and on a notched screen
         // showing no menu bar also the frame below the notch.
@@ -129,6 +135,9 @@ final class FullScreenDetector {
 
     /// `kCGMainMenuWindowLevel`: the Window Server's menu-bar window.
     nonisolated static let menuBarLayer = 24
+    /// A menu bar's height (24 pt without a notch, about 33 with one); anything else at that layer
+    /// isn't one.
+    nonisolated static let menuBarHeights: ClosedRange<CGFloat> = 20...60
 
     private nonisolated static func same(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) < 1 && abs(a.minY - b.minY) < 1

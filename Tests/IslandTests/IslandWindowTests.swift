@@ -249,13 +249,107 @@ final class IslandWindowTests: XCTestCase {
     // MARK: - Spring transitions (ruling R9)
 
     /// A window controller whose transitions run without ordering the panel front.
-    private func animatedWindow(_ placement: IslandPlacement? = nil, reduceMotion: Bool = false) -> IslandWindowController {
+    /// The cursor is far from the island unless a test moves it (`mouse`).
+    private func animatedWindow(_ placement: IslandPlacement? = nil, reduceMotion: Bool = false,
+                                actions: IslandViewState? = nil) -> IslandWindowController {
         let wc = IslandWindowController(placement: placement ?? .notch(screenID: "1", rect: ownerNotch),
-                                        actions: IslandViewState(), orderFront: false)
+                                        actions: actions ?? IslandViewState(), orderFront: false)
         wc.animatesOffscreenForTesting = true
         wc.reduceMotion = { reduceMotion }
+        wc.host.mouseLocation = { CGPoint(x: 100, y: 100) }
         addTeardownBlock { @MainActor in wc.close() }
         return wc
+    }
+
+    private let enterEvent = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0,
+                                                    userData: nil)!
+    private let exitEvent = NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [], timestamp: 0,
+                                                   windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0,
+                                                   userData: nil)!
+
+    /// A window whose hover reports are recorded; `mouse` moves the cursor (screen coordinates).
+    private func hoverWindow() -> (IslandWindowController, () -> [Bool], (CGPoint) -> Void) {
+        var events: [Bool] = []
+        var mouse = CGPoint(x: 100, y: 100)
+        let actions = IslandViewState()
+        actions.onHover = { events.append($0) }
+        let wc = animatedWindow(actions: actions)
+        wc.host.mouseLocation = { mouse }
+        return (wc, { events }, { mouse = $0 })
+    }
+
+    /// A pop-up arrives while the cursor rests in the menu bar beside the compact island: the panel
+    /// briefly covers that spot (the union and the overshoot room), but the cursor isn't over the
+    /// pop-up, so the enter is ignored and nothing arms the hover-open.
+    func testPopupArrivingBesideTheCursorDoesNotCountAsHover() {
+        let (wc, events, move) = hoverWindow()
+        wc.show(.compact, animated: false)
+        wc.show(.popup, presentation: .popup(.wifiConnected), animated: true)
+        let popup = wc.layout.frame(for: .popup)
+        let beside = CGPoint(x: popup.maxX + 6, y: popup.maxY - 10)
+        XCTAssertTrue(wc.shownFrame!.contains(beside), "inside the panel during the transition")
+        move(beside)
+        wc.host.mouseEntered(with: enterEvent)
+        XCTAssertEqual(events(), [], "beside the pop-up: not a hover")
+        wait(IslandMotion.expand.settle + 0.15)
+        XCTAssertEqual(events(), [], "still nothing after the settle")
+        wc.host.mouseExited(with: exitEvent)
+        XCTAssertEqual(events(), [], "no exit for an enter that wasn't reported")
+    }
+
+    func testEnterOverTheTargetDuringATransitionCounts() {
+        let (wc, events, move) = hoverWindow()
+        wc.show(.compact, animated: false)
+        wc.show(.popup, presentation: .popup(.wifiConnected), animated: true)
+        let popup = wc.layout.frame(for: .popup)
+        move(CGPoint(x: popup.midX, y: popup.minY + 4))
+        wc.host.mouseEntered(with: enterEvent)
+        XCTAssertEqual(events(), [true])
+    }
+
+    /// The cursor just left the open island and comes back into its old frame while it collapses:
+    /// that space is no longer the island, so it doesn't re-open it.
+    func testReEnteringTheOldFrameDuringACollapseIsNotAHover() {
+        let (wc, events, move) = hoverWindow()
+        wc.show(.expanded, animated: false)
+        let expanded = wc.layout.frame(for: .expanded)
+        move(CGPoint(x: expanded.midX, y: expanded.minY + 20))
+        wc.host.mouseEntered(with: enterEvent)
+        move(CGPoint(x: expanded.midX, y: expanded.minY - 20))
+        wc.host.mouseExited(with: exitEvent)
+        XCTAssertEqual(events(), [true, false])
+        wc.show(.compact, animated: true)
+        move(CGPoint(x: expanded.midX, y: expanded.minY + 20))   // in the old frame, below compact
+        wc.host.mouseEntered(with: enterEvent)
+        XCTAssertEqual(events(), [true, false], "ignored mid-collapse")
+        wait(IslandMotion.collapse.settle + 0.15)
+        XCTAssertEqual(events(), [true, false], "the settle agrees: outside")
+    }
+
+    /// An ignored enter in the transition's extra space, then the cursor moves onto the shape without
+    /// leaving the panel (no new event): the settle reports it.
+    func testEverySettleReconcilesHoverWithTheCursor() {
+        let (wc, events, move) = hoverWindow()
+        wc.show(.notch, animated: false)
+        wc.show(.expanded, animated: true)
+        let expanded = wc.layout.frame(for: .expanded)
+        move(CGPoint(x: expanded.minX - 4, y: expanded.midY))   // the overshoot room
+        wc.host.mouseEntered(with: enterEvent)
+        XCTAssertEqual(events(), [])
+        move(CGPoint(x: expanded.midX, y: expanded.midY))
+        wait(IslandMotion.expand.settle + 0.15)
+        XCTAssertEqual(events(), [true], "reported at the settle")
+    }
+
+    func testAJumpReconcilesHoverToo() {
+        let (wc, events, move) = hoverWindow()
+        wc.show(.expanded, animated: false)
+        let expanded = wc.layout.frame(for: .expanded)
+        move(CGPoint(x: expanded.midX, y: expanded.minY + 20))
+        wc.host.mouseEntered(with: enterEvent)
+        wc.show(.compact, animated: false)
+        XCTAssertEqual(events(), [true, false], "the panel shrank out from under the cursor")
     }
 
     func testTransitionHoldsTheUnionThenSettlesOnTheShape() {
