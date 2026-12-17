@@ -294,7 +294,7 @@ public final class IslandController: ObservableObject {
             let shape = IslandShapeState.drawn(model.presentation, isPill: window.layout.isPill,
                                                fullScreen: fullScreenIDs.contains(window.layout.screenID),
                                                timerRow: timerRow)
-            window.show(shape, animated: animated)
+            window.show(shape, presentation: model.presentation, animated: animated)
         }
         syncMinuteTimer()
     }

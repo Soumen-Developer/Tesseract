@@ -33,6 +33,8 @@ final class IslandPanel: NSPanel {
 final class IslandHostingView<Content: View>: NSHostingView<Content> {
     var onHover: (Bool) -> Void = { _ in }
     private(set) var hoverArea: NSTrackingArea?
+    /// What the last hover report said.
+    private(set) var reportedInside = false
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -54,13 +56,24 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
         updateTrackingAreas()
     }
 
+    /// After the panel shrank at a transition's settle, or was ordered out: report where the cursor
+    /// really is if that differs from the last report (it may have been left in the space the panel
+    /// gave up, where no exit is sent).
+    func reconcileHover(inside: Bool) {
+        guard inside != reportedInside else { return }
+        reportedInside = inside
+        onHover(inside)
+    }
+
     override func mouseEntered(with event: NSEvent) {
         guard isHoverEvent(event) else { super.mouseEntered(with: event); return }
+        reportedInside = true
         onHover(true)
     }
 
     override func mouseExited(with event: NSEvent) {
         guard isHoverEvent(event) else { super.mouseExited(with: event); return }
+        reportedInside = false
         onHover(false)
     }
 

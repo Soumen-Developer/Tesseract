@@ -78,58 +78,93 @@ final class IslandViewState: ObservableObject {
     var onCancelTimer: () -> Void = {}
 }
 
-/// The island on one screen. It fills its panel, which is sized to the current shape, so the black
-/// shape is the whole window. The window's frame animation is the only motion on a state change;
-/// the shape has no SwiftUI animation of its own, so it always fills the window. The content is
-/// laid out at its shape's full size, pinned to the top centre and clipped by the shape, so a
-/// growing window reveals it instead of squeezing it.
+/// The island on one screen: a black shape hanging from the top centre of its panel. Outside a
+/// transition the panel is exactly the shape; during one the panel covers both shapes and the shape
+/// springs inside it (`IslandWindowController`), its size and corners animated together. The content
+/// is laid out at its shape's full size, pinned to the top centre and clipped by the shape, so the
+/// growing shape reveals it instead of squeezing it; new content fades in from a blur and a slightly
+/// smaller scale a beat after the shape starts moving, and old content fades out quickly. Nothing
+/// animates outside a transition.
 struct IslandRootView: View {
     @ObservedObject var content: IslandPanelContent
     @ObservedObject var state: IslandViewState
     let layout: IslandLayout
 
     var body: some View {
-        let shapeState = content.shape
-        let radii = layout.radii(for: shapeState)
-        let shape = IslandShape(topRadius: radii.top, bottomRadius: radii.bottom)
-        // Hidden (the notch shape) draws nothing once the panel has shrunk to it (`content.clear`): the
+        let shape = IslandShape(topRadius: content.topRadius, bottomRadius: content.bottomRadius)
+        // Hidden (the notch shape) draws nothing once its shrink has settled (`content.clear`): the
         // real notch is already black, and a black block would show in screenshots, recordings, screen
         // sharing and mirroring. Hover still works (the hosting view's tracking area doesn't depend on
         // drawing) and so do clicks (the window server delivers them over the panel's clear pixels,
         // gate G2; `contentShape` below covers SwiftUI).
         shape.fill(content.clear ? Color.clear : Color.black)
-            .overlay(alignment: .top) { inner(shapeState) }
+            .overlay(alignment: .top) {
+                ZStack(alignment: .top) {
+                    inner(content.shape)
+                        .id(content.contentKey)
+                        .transition(Self.contentTransition(content.motion))
+                }
+            }
             .overlay {
                 if layout.isPill {
                     shape.stroke(Color.white.opacity(0.18), lineWidth: 1)
                 }
             }
+            .frame(width: content.size.width, height: content.size.height)
             .clipShape(shape)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(shape)
             // The notch, compact and pop-up shapes; in the open island only its notch strip, as the
             // content below the notch takes its own clicks.
             .onTapGesture { state.onClick() }
+            .opacity(content.opacity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /// In: from transparent, blurred and a little small, after the shape has started; out: a quick
+    /// fade with a slight blur. Reduce Motion: fades only.
+    static func contentTransition(_ motion: IslandMotion) -> AnyTransition {
+        let shown = IslandContentEffect(opacity: 1, blur: 0, scale: 1)
+        return .asymmetric(
+            insertion: .modifier(active: IslandContentEffect(opacity: 0, blur: motion.contentBlur, scale: motion.contentScale),
+                                 identity: shown)
+                .animation(motion.contentInAnimation),
+            removal: .modifier(active: IslandContentEffect(opacity: 0, blur: motion.contentBlur / 2, scale: 1),
+                               identity: shown)
+                .animation(motion.contentOut.animation))
     }
 
     @ViewBuilder private func inner(_ shapeState: IslandShapeState) -> some View {
         switch shapeState {
         case .compact:
-            if state.presentation == .compact(.nowPlaying), let track = state.compactTrack {
+            if content.presentation == .compact(.nowPlaying), let track = state.compactTrack {
                 NowPlayingCompactView(track: track, layout: layout)
-            } else if state.presentation == .compact(.timer) {
+            } else if content.presentation == .compact(.timer) {
                 TimerCompactView(timer: state.timerState, layout: layout)
             }
         case .expanded, .expandedWithTimer:
             NowPlayingExpandedView(player: state.player, timer: state.timerState, actions: state,
                                    layout: layout, shape: shapeState)
         case .popup:
-            if case let .popup(alert) = state.presentation {
+            if case let .popup(alert) = content.presentation {
                 AlertView(alert: alert, batteryPercent: state.batteryPercent, layout: layout)
             }
         case .none, .notch:
             EmptyView()
         }
+    }
+}
+
+/// The content's state in its fade: at rest it is fully opaque, sharp and full size.
+struct IslandContentEffect: ViewModifier {
+    let opacity: Double
+    let blur: CGFloat
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .blur(radius: blur)
+            .scaleEffect(scale, anchor: .top)
+            .opacity(opacity)
     }
 }
 

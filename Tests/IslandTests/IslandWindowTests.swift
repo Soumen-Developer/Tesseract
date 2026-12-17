@@ -246,6 +246,125 @@ final class IslandWindowTests: XCTestCase {
         wc.close()
     }
 
+    // MARK: - Spring transitions (ruling R9)
+
+    /// A window controller whose transitions run without ordering the panel front.
+    private func animatedWindow(_ placement: IslandPlacement? = nil, reduceMotion: Bool = false) -> IslandWindowController {
+        let wc = IslandWindowController(placement: placement ?? .notch(screenID: "1", rect: ownerNotch),
+                                        actions: IslandViewState(), orderFront: false)
+        wc.animatesOffscreenForTesting = true
+        wc.reduceMotion = { reduceMotion }
+        addTeardownBlock { @MainActor in wc.close() }
+        return wc
+    }
+
+    func testTransitionHoldsTheUnionThenSettlesOnTheShape() {
+        let wc = animatedWindow()
+        wc.show(.compact, animated: false)
+        wc.show(.expanded, animated: true)
+        let plan = IslandTransitionPlan.plan(panel: wc.layout.frame(for: .compact), from: wc.layout.frame(for: .compact),
+                                             to: wc.layout.frame(for: .expanded), reduceMotion: false)
+        assertFrame(wc.shownFrame, plan.transitionFrame, "during: the union plus the overshoot room, no window animation")
+        XCTAssertEqual(wc.content.size, wc.layout.size(for: .expanded), "the shape heads for the target")
+        wait(IslandMotion.expand.settle + 0.15)
+        assertFrame(wc.shownFrame, wc.layout.frame(for: .expanded), "after the settle: exactly the shape")
+    }
+
+    func testTheShapeIsDrawnTopCentredDuringATransitionAndFillsThePanelAfter() {
+        let wc = animatedWindow()
+        wc.show(.compact, animated: false)
+        wc.show(.expanded, animated: true)
+        let size = wc.host.bounds.size
+        let m = IslandMotion.expand.overshootMargin
+        let during = alphas(of: wc.host, at: [CGPoint(x: size.width / 2, y: 2),     // the notch strip
+                                              CGPoint(x: 1, y: size.height - 1),    // the overshoot room
+                                              CGPoint(x: size.width - 1, y: size.height - 1),
+                                              CGPoint(x: m / 2, y: 2)])
+        XCTAssertEqual(during, [1, 0, 0, 0], "black from the top centre, clear around it")
+        wait(IslandMotion.expand.settle + 0.15)
+        let settled = wc.host.bounds.size
+        XCTAssertEqual(settled, wc.layout.size(for: .expanded))
+        XCTAssertEqual(alphas(of: wc.host, at: [CGPoint(x: 1, y: 1), CGPoint(x: settled.width - 1, y: 1),
+                                                CGPoint(x: settled.width / 2, y: settled.height - 1)]),
+                       [1, 1, 1], "the shape fills the settled panel")
+    }
+
+    func testCollapseKeepsTheLargerPanelUntilTheSettleAndThenReplacesTheHoverArea() {
+        let wc = animatedWindow()
+        wc.show(.expanded, animated: false)
+        let area = wc.host.hoverArea
+        wc.show(.compact, animated: true)
+        assertFrame(wc.shownFrame, wc.layout.frame(for: .expanded), "the open island's frame while it shrinks")
+        XCTAssertTrue(wc.host.hoverArea === area, "the hover area is kept until the settle")
+        wait(IslandMotion.collapse.settle + 0.15)
+        assertFrame(wc.shownFrame, wc.layout.frame(for: .compact), "settled")
+        XCTAssertFalse(wc.host.hoverArea === area, "a fresh area for the smaller panel")
+    }
+
+    func testInterruptedTransitionGrowsFromTheCurrentPanel() {
+        let wc = animatedWindow()
+        wc.show(.notch, animated: false)
+        wc.show(.expanded, animated: true)
+        let during = wc.shownFrame!
+        wait(0.2)
+        wc.show(.popup, animated: true)
+        XCTAssertTrue(wc.shownFrame!.insetBy(dx: -0.5, dy: -0.5).contains(during), "no jump: the panel never shrinks mid-flight")
+        wait(IslandMotion.expand.settle + 0.15)
+        assertFrame(wc.shownFrame, wc.layout.frame(for: .popup), "settled on the last target")
+    }
+
+    /// The hidden notch turns clear only when a shrink into it has really finished: a shrink that is
+    /// re-targeted before its settle (and its old settle time passing) mustn't clear the shape.
+    func testHiddenTurnsClearOnlyAfterItsOwnSettle() {
+        let wc = animatedWindow()
+        wc.show(.expanded, animated: false)
+        wc.show(.notch, animated: true)
+        XCTAssertFalse(wc.content.clear, "black while it shrinks into the notch")
+        wait(0.3)
+        wc.show(.compact, animated: true)
+        wait(0.4)   // past the first shrink's settle
+        XCTAssertFalse(wc.content.clear, "re-targeted: still black")
+        wc.show(.notch, animated: true)
+        wait(0.3)
+        XCTAssertFalse(wc.content.clear)
+        wait(IslandMotion.collapse.settle)
+        XCTAssertTrue(wc.content.clear, "clear once the last shrink settled")
+        assertFrame(wc.shownFrame, ownerNotch, "and exactly the notch")
+    }
+
+    func testHiddenPillOrdersOutAfterItsCollapse() {
+        let wc = animatedWindow(.pill(screenID: "3", topCenter: CGPoint(x: -960, y: 1039)))
+        wc.show(.compact, animated: false)
+        wc.show(.none, animated: true)
+        XCTAssertNotNil(wc.shownFrame, "still on screen while it shrinks and fades")
+        XCTAssertEqual(wc.content.opacity, 0)
+        wait(IslandMotion.collapse.settle + 0.15)
+        XCTAssertNil(wc.shownFrame, "ordered out once the collapse finished")
+        wc.show(.compact, animated: true)
+        XCTAssertNotNil(wc.shownFrame, "back, growing from the pill")
+        XCTAssertEqual(wc.content.opacity, 1)
+    }
+
+    func testReduceMotionSettlesQuicklyWithoutOvershootRoom() {
+        let wc = animatedWindow(reduceMotion: true)
+        wc.show(.notch, animated: false)
+        let area = wc.host.hoverArea
+        wc.show(.expanded, animated: true)
+        assertFrame(wc.shownFrame, wc.layout.frame(for: .expanded), "the target itself: no room for a bounce")
+        wait(IslandMotion.reduced.settle + 0.15)
+        assertFrame(wc.shownFrame, wc.layout.frame(for: .expanded), "settled")
+        XCTAssertTrue(wc.host.hoverArea === area, "growing keeps the hover area (the cursor at the notch stays inside)")
+    }
+
+    func testContentSwapInTheSameShapeKeepsTheFrame() {
+        let wc = animatedWindow()
+        let battery = IslandPresentation.popup(.fullyCharged)
+        wc.show(.popup, presentation: battery, animated: false)
+        wc.show(.popup, presentation: .popup(.wifiConnected), animated: true)
+        XCTAssertEqual(wc.content.presentation, .popup(.wifiConnected))
+        assertFrame(wc.shownFrame, wc.layout.frame(for: .popup), "same shape: the panel doesn't move")
+    }
+
     func testRebuildCancelsPendingHover() {
         var screens = [ownerMac]
         let c = makeController { screens }

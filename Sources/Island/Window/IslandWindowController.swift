@@ -94,31 +94,65 @@ struct IslandLayout: Equatable {
     }
 }
 
-/// What one panel draws; the panel's frame always matches it.
+/// What one panel draws. Outside a transition the panel's frame is exactly this shape; during one
+/// the panel is larger (`IslandTransitionPlan`) and the shape springs inside it, top-centred.
 @MainActor
 final class IslandPanelContent: ObservableObject {
+    /// The shape the content is laid out for.
     @Published var shape: IslandShapeState = .none
-    /// The shape is filled clear instead of black: Hidden (`notch`), once the panel has shrunk to it.
+    /// What the content shows; set with the shape, so it changes inside the transition's animation
+    /// (the controller's own `IslandViewState.presentation` changes without one).
+    @Published var presentation: IslandPresentation = .hidden
+    /// The drawn shape's size and lower and upper corner radii, animated by the transition.
+    @Published var size: CGSize = .zero
+    @Published var topRadius: CGFloat = 0
+    @Published var bottomRadius: CGFloat = 0
+    /// 0 while nothing is shown (a pill fades as it shrinks before it is ordered out).
+    @Published var opacity: Double = 0
+    /// The shape is filled clear instead of black: Hidden (`notch`), once a shrink into it settled.
     @Published var clear = false
+    /// The motion of the transition in flight (the content's fade, blur and scale follow it).
+    @Published var motion: IslandMotion = .expand
+
+    /// Identifies what the content shows: a new value fades the old content out and the new in. The
+    /// open island with or without its timer row is the same content (the row comes and goes inside it).
+    var contentKey: String { Self.contentKey(shape, presentation) }
+
+    static func contentKey(_ shape: IslandShapeState, _ presentation: IslandPresentation) -> String {
+        switch shape {
+        case .none, .notch: return "none"
+        case .compact: return presentation == .compact(.timer) ? "compact.timer" : "compact.nowPlaying"
+        case .expanded, .expandedWithTimer: return "expanded"
+        case .popup:
+            if case let .popup(alert) = presentation { return "popup.\(alert)" }
+            return "popup"
+        }
+    }
 }
 
-/// One island panel for one placement. The panel is sized to the shape it shows (so it never blocks
-/// clicks on the menu bar beyond the drawn island) and ordered out when nothing is drawn. It changes
-/// only when the controller calls `show`; nothing here runs on its own.
+/// One island panel for one placement. Outside a transition the panel is sized to the shape it
+/// shows (so it never blocks clicks on the menu bar beyond the drawn island) and ordered out when
+/// nothing is drawn. A state change springs the drawn shape inside a panel that covers both shapes,
+/// then gives the panel the new shape's exact frame (ruling R9; there is no window-frame animation).
+/// It changes only when the controller calls `show`; the one-shot settle runs only during a transition.
 @MainActor
 final class IslandWindowController {
-    /// The frame animation on a state change.
-    static let resizeDuration: TimeInterval = 0.25
-
     let placement: IslandPlacement
     let layout: IslandLayout
     let panel: IslandPanel
     let host: IslandHostingView<IslandRootView>
-    private let content = IslandPanelContent()
+    let content = IslandPanelContent()
     private let ordersFront: Bool
     private(set) var shape: IslandShapeState = .none
-    /// Whether the panel is meant to be on screen (tests never order it front).
+    /// Whether the panel is meant to be on screen (tests never order it front). A collapse to
+    /// nothing keeps it on screen until its settle.
     private(set) var isShown = false
+    /// The transition's settle: one-shot, replaced by the next transition.
+    private var settleTimer: Timer?
+    /// Read at each transition.
+    var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// Test hook: run transitions although the panel is never ordered front.
+    var animatesOffscreenForTesting = false
 
     init(placement: IslandPlacement, actions: IslandViewState, orderFront: Bool) {
         self.placement = placement
@@ -132,60 +166,166 @@ final class IslandWindowController {
         host.onHover = { [weak actions] inside in actions?.onHover(inside) }
         panel.contentView = host
         host.updateTrackingAreas()
+        setShape(.notch, visible: false)
     }
 
-    /// Shows `shape`: resizes the panel to it (animated when already on screen), or orders the panel
-    /// out for `.none`. The same shape again does nothing.
-    func show(_ shape: IslandShapeState, animated: Bool) {
-        guard shape != self.shape else { return }
+    /// Shows `shape` with `presentation`'s content: springs to it when the panel is on screen and
+    /// `animated`, else sets it at once; `.none` orders the panel out (after its collapse when
+    /// animated). The same shape and content again does nothing; the same shape with new content
+    /// swaps the content in place. Without `presentation` the content stays (the open island's is
+    /// always `.expanded`).
+    func show(_ shape: IslandShapeState, presentation: IslandPresentation? = nil, animated: Bool) {
+        var presentation = presentation ?? content.presentation
+        if presentation == content.presentation, shape == .expanded || shape == .expandedWithTimer {
+            presentation = .expanded
+        }
+        guard shape != self.shape || IslandPanelContent.contentKey(shape, presentation) != content.contentKey
+        else {
+            if presentation != content.presentation { content.presentation = presentation }
+            return
+        }
+        let transitions = animated && (ordersFront || animatesOffscreenForTesting) && (isShown || shape != .none)
+        guard shape != self.shape else {
+            // A content swap in the same shape (one pop-up after another, Now Playing to the timer):
+            // the shape and the panel stay; a pending settle stays valid.
+            let motion = IslandMotion.between(from: content.size, to: content.size, reduceMotion: reduceMotion())
+            if transitions {
+                content.motion = motion
+                withAnimation(motion.contentInAnimation) { content.presentation = presentation }
+            } else {
+                withoutAnimation { content.presentation = presentation }
+            }
+            return
+        }
         let old = self.shape
         self.shape = shape
+        settleTimer?.invalidate()
+        settleTimer = nil
+        if transitions {
+            transition(from: old, to: shape, presentation: presentation)
+        } else {
+            jump(from: old, to: shape, presentation: presentation)
+        }
+    }
+
+    /// No animation: the panel takes the shape's frame at once.
+    private func jump(from old: IslandShapeState, to shape: IslandShapeState, presentation: IslandPresentation) {
+        withoutAnimation {
+            content.shape = shape
+            content.presentation = presentation
+            setShape(shape == .none ? .notch : shape, visible: shape != .none)
+            content.clear = shape == .notch
+        }
         guard shape != .none else {
-            if ordersFront { panel.orderOut(nil) }
-            isShown = false
-            islandWindowLog.info("panel \(self.layout.screenID, privacy: .public) \(String(describing: old), privacy: .public) -> none: ordered out")
+            orderOut(from: old)
             return
         }
         let target = layout.frame(for: shape)
-        let oldSize = layout.size(for: old)
-        // After a shrink the hover area is replaced once the window has its new size: the animation is
-        // asynchronous, and a reset against the old, larger rect could still think the cursor is inside.
-        let shrinks = target.width < oldSize.width || target.height < oldSize.height
-        content.shape = shape
-        // Hidden draws nothing; it turns clear only after shrinking, so the island still visibly
-        // shrinks into the notch. Any other shape is black from the start.
-        if shape != .notch, content.clear { content.clear = false }
-        if ordersFront, animated, isShown, panel.isVisible {
-            let host = self.host
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = Self.resizeDuration
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                panel.animator().setFrame(target, display: true)
-            } completionHandler: { [weak self, weak host] in
-                MainActor.assumeIsolated {
-                    if shrinks { host?.resetHoverArea() }
-                    if let self, self.shape == .notch, !self.content.clear { self.content.clear = true }
-                }
+        let before = isShown ? panel.frame : nil
+        panel.setFrame(target, display: ordersFront)
+        if let before, target.width < before.width || target.height < before.height { host.resetHoverArea() }
+        orderFrontIfNeeded()
+        log(old, shape, target)
+    }
+
+    /// Ruling R9: the panel covers both shapes at once (no window animation), the shape springs inside
+    /// it, and at the settle the panel takes the target's exact frame (which the shape already fills).
+    private func transition(from old: IslandShapeState, to shape: IslandShapeState, presentation: IslandPresentation) {
+        let drawn: IslandShapeState = shape == .none ? .notch : shape
+        let from = layout.frame(for: old == .none ? .notch : old)
+        let plan = IslandTransitionPlan.plan(panel: isShown ? panel.frame : nil, from: from,
+                                             to: layout.frame(for: drawn), reduceMotion: reduceMotion())
+        let motion = plan.motion
+        withoutAnimation {
+            if !isShown {
+                // From nothing: start as the notch (or the pill's stand-in), invisible, and commit
+                // that so the spring starts there and not from a stale frame.
+                setShape(.notch, visible: false)
+                content.shape = .none
             }
-        } else {
-            panel.setFrame(target, display: ordersFront)
-            if shrinks { host.resetHoverArea() }
-            if shape == .notch { content.clear = true }
+            content.clear = false   // black from the start, so the shape visibly moves
+            content.motion = motion
         }
-        if !isShown {
-            isShown = true
-            if ordersFront { panel.orderFrontRegardless() }
+        if !isShown { host.layoutSubtreeIfNeeded() }
+        panel.setFrame(plan.transitionFrame, display: ordersFront)
+        orderFrontIfNeeded()
+        withAnimation(motion.shapeAnimation) {
+            setShape(drawn, visible: shape != .none)
         }
+        withAnimation(motion.contentInAnimation) {
+            content.shape = shape
+            content.presentation = presentation
+        }
+        let timer = Timer(timeInterval: motion.settle, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.settle(shape, plan) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        settleTimer = timer
+        log(old, shape, plan.transitionFrame)
+    }
+
+    /// The transition to `shape` is done (a newer one would have replaced this timer).
+    private func settle(_ shape: IslandShapeState, _ plan: IslandTransitionPlan) {
+        settleTimer = nil
+        guard shape == self.shape else { return }
+        guard shape != .none else {
+            orderOut(from: shape)
+            return
+        }
+        panel.setFrame(plan.finalFrame, display: ordersFront)
+        // A fresh hover area for the smaller panel: no exit is sent when a window shrinks out from
+        // under the cursor, so the old area could still think it is inside and swallow the next enter.
+        if plan.shrinksAtSettle {
+            host.resetHoverArea()
+            if ordersFront { host.reconcileHover(inside: panel.frame.contains(NSEvent.mouseLocation)) }
+        }
+        // Hidden draws nothing, but only once the shrink into the notch has finished.
+        if shape == .notch { withoutAnimation { content.clear = true } }
+        islandWindowLog.info("panel \(self.layout.screenID, privacy: .public) settled frame=\(Self.describe(plan.finalFrame), privacy: .public)")
+    }
+
+    private func setShape(_ shape: IslandShapeState, visible: Bool) {
+        content.size = layout.size(for: shape)
+        let radii = layout.radii(for: shape)
+        content.topRadius = radii.top
+        content.bottomRadius = radii.bottom
+        content.opacity = visible ? 1 : 0
+    }
+
+    private func orderFrontIfNeeded() {
+        guard !isShown else { return }
+        isShown = true
+        if ordersFront { panel.orderFrontRegardless() }
+    }
+
+    private func orderOut(from old: IslandShapeState) {
+        if ordersFront {
+            panel.orderOut(nil)
+            host.reconcileHover(inside: false)   // no exit is sent for a window ordered out
+        }
+        isShown = false
+        islandWindowLog.info("panel \(self.layout.screenID, privacy: .public) \(String(describing: old), privacy: .public) -> none: ordered out")
+    }
+
+    private func log(_ old: IslandShapeState, _ shape: IslandShapeState, _ frame: CGRect) {
         islandWindowLog.info("""
             panel \(self.layout.screenID, privacy: .public) \(String(describing: old), privacy: .public) -> \
-            \(String(describing: shape), privacy: .public) frame=\(Self.describe(target), privacy: .public)
+            \(String(describing: shape), privacy: .public) frame=\(Self.describe(frame), privacy: .public)
             """)
+    }
+
+    private func withoutAnimation(_ body: () -> Void) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction, body)
     }
 
     /// The panel's frame while shown, else nil.
     var shownFrame: CGRect? { isShown ? panel.frame : nil }
 
     func close() {
+        settleTimer?.invalidate()
+        settleTimer = nil
         panel.orderOut(nil)
         panel.close()
         isShown = false

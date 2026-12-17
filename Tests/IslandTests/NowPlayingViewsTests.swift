@@ -188,7 +188,7 @@ final class NowPlayingViewsTests: XCTestCase {
                                           artwork: ArtworkCache().image(for: png(.white), trackKey: "k"))
         let wc = IslandWindowController(placement: .notch(screenID: "1", rect: ownerNotch),
                                         actions: state, orderFront: false)
-        wc.show(.compact, animated: false)
+        wc.show(.compact, presentation: state.presentation, animated: false)
         let h = wc.host.bounds.height, w = wc.host.bounds.width
         XCTAssertGreaterThan(brightness(color(of: wc.host, at: CGPoint(x: 20, y: h / 2))), 0.9, "art in the left slot")
         XCTAssertEqual(brightness(color(of: wc.host, at: CGPoint(x: 3, y: h / 2))), 0, "black around the art")

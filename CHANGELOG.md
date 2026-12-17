@@ -12,7 +12,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The notch island.** A black island grows from the notch to show what's playing, short alerts
   and a timer. On a screen without a notch it's a floating pill just below the menu bar, shown
   only while it has something to show. It's on by default and stays out of sight until then.
-  Hover over it (or click, if you prefer) to open it.
+  Hover over it (or click, if you prefer) to open it. It springs open and closed like the
+  iPhone's Dynamic Island, its content fading in just behind it (with Reduce Motion, a short
+  fade instead).
 - **Now Playing from any app**: the song or video playing in Spotify, Music, a browser or a
   podcast app, with artwork, play/pause, next, previous and a seek bar. If the music helper can't
   run on your Mac, Tesseract falls back to Spotify and Music only, and the Island page says so.

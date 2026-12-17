@@ -274,7 +274,7 @@ final class IslandTimerControllerTests: XCTestCase {
         state.presentation = .compact(.timer)
         let wc = IslandWindowController(placement: .notch(screenID: "1", rect: ownerNotch),
                                         actions: state, orderFront: false)
-        wc.show(.compact, animated: false)
+        wc.show(.compact, presentation: state.presentation, animated: false)
         let h = wc.host.bounds.height, w = wc.host.bounds.width
         XCTAssertGreaterThan(region(of: wc.host, CGRect(x: 6, y: 8, width: 30, height: h - 16)), 0.5,
                              "the minutes left of the notch")
