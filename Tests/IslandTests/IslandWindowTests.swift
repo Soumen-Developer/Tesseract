@@ -342,6 +342,33 @@ final class IslandWindowTests: XCTestCase {
         XCTAssertEqual(events(), [true], "reported at the settle")
     }
 
+    /// The usual way to hover the notch: the cursor pinned to the screen's top row, where
+    /// `NSEvent.mouseLocation.y` is the screen's (and the island's) `maxY`. That is over the island:
+    /// for an enter during a transition, and for the settle's and a jump's check.
+    func testTheScreensTopEdgeCountsAsOverTheIsland() {
+        let (wc, events, move) = hoverWindow()
+        wc.show(.compact, animated: false)
+        let compact = wc.layout.frame(for: .compact)
+        move(CGPoint(x: compact.midX, y: compact.maxY))
+        wc.host.mouseEntered(with: enterEvent)
+        XCTAssertEqual(events(), [true])
+        wc.show(.expanded, animated: false)   // a jump: still over it
+        XCTAssertEqual(events(), [true], "no hover-out at the top edge after a jump")
+        wc.show(.compact, animated: true)
+        wait(IslandMotion.collapse.settle + 0.15)
+        XCTAssertEqual(events(), [true], "no hover-out at the top edge after a settle")
+    }
+
+    func testAnEnterAtTheTopEdgeDuringATransitionCounts() {
+        let (wc, events, move) = hoverWindow()
+        wc.show(.notch, animated: false)
+        wc.show(.compact, animated: true)
+        let compact = wc.layout.frame(for: .compact)
+        move(CGPoint(x: compact.midX, y: compact.maxY))
+        wc.host.mouseEntered(with: enterEvent)
+        XCTAssertEqual(events(), [true])
+    }
+
     func testAJumpReconcilesHoverToo() {
         let (wc, events, move) = hoverWindow()
         wc.show(.expanded, animated: false)

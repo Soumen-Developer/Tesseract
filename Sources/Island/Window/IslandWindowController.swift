@@ -306,7 +306,7 @@ final class IslandWindowController {
     /// Tell the controller where the cursor really is, now the panel has its final frame.
     private func reconcileHover() {
         guard ordersFront || animatesOffscreenForTesting else { return }
-        host.reconcileHover(inside: panel.frame.contains(host.mouseLocation()))
+        host.reconcileHover(inside: panel.frame.includesCursor(host.mouseLocation()))
     }
 
     private func orderOut(from old: IslandShapeState) {

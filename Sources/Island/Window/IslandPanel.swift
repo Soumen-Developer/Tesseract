@@ -76,7 +76,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 
     override func mouseEntered(with event: NSEvent) {
         guard isHoverEvent(event) else { super.mouseEntered(with: event); return }
-        if let transitionTarget, !transitionTarget.contains(mouseLocation()) { return }
+        if let transitionTarget, !transitionTarget.includesCursor(mouseLocation()) { return }
         reportedInside = true
         onHover(true)
     }
@@ -92,5 +92,14 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     /// Ours, not one of SwiftUI's own tracking areas (a synthesized event has none).
     private func isHoverEvent(_ event: NSEvent) -> Bool {
         event.trackingArea == nil || event.trackingArea === hoverArea
+    }
+}
+
+extension CGRect {
+    /// Whether the cursor at `point` (screen coordinates) is over this island frame, edges included.
+    /// `contains` leaves out `maxY`, but a cursor pinned to the screen's top row (the usual way to
+    /// hover the notch) is at exactly the screen's, and so the island's, `maxY`.
+    func includesCursor(_ point: CGPoint) -> Bool {
+        !isNull && (minX...maxX).contains(point.x) && (minY...maxY).contains(point.y)
     }
 }
