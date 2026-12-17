@@ -17,6 +17,9 @@ final class IslandPanel: NSPanel {
         isReleasedWhenClosed = false
         isMovable = false
         animationBehavior = .none
+        // The hidden notch shape draws nothing at all; it must still take hover and clicks, so don't
+        // leave that to AppKit's default for transparent windows.
+        ignoresMouseEvents = false
     }
 
     override var canBecomeKey: Bool { false }

@@ -275,4 +275,38 @@ final class IslandControllerTests: XCTestCase {
         // No notch, no below-the-notch rule: a window under a 32 pt strip of the external screen isn't matched.
         XCTAssertEqual(ids(CGRect(x: -1920, y: 956 - 1045 + 32, width: 1920, height: 1048)), [])
     }
+
+    /// The Window Server's menu bar on a screen, as `CGWindowListCopyWindowInfo` lists it.
+    private func menuBar(_ r: CGRect) -> [String: Any] {
+        [kCGWindowLayer as String: 24, kCGWindowAlpha as String: 1.0, kCGWindowOwnerPID as String: Int32(300),
+         kCGWindowOwnerName as String: "Window Server",
+         kCGWindowBounds as String: r.dictionaryRepresentation as NSDictionary]
+    }
+
+    /// A window filling the space under the notch matches only while that screen shows no menu bar
+    /// (the menu bar is a point taller than the notch, within the match's tolerance, and with an
+    /// auto-hiding menu bar a zoomed window may start right under the notch).
+    func testBelowTheNotchNeedsTheMenuBarGone() {
+        let screens = [ownerMac, external(isMain: false)]
+        let regular: (pid_t) -> Bool = { $0 == 100 }
+        let zoomed: [String: Any] = [
+            kCGWindowLayer as String: 0, kCGWindowAlpha as String: 1.0, kCGWindowOwnerPID as String: Int32(100),
+            kCGWindowBounds as String: CGRect(x: 0, y: 32, width: 1470, height: 924).dictionaryRepresentation as NSDictionary]
+        let builtInBar = menuBar(CGRect(x: 0, y: 0, width: 1470, height: 33))
+        let externalBar = menuBar(CGRect(x: -1920, y: 956 - 1045, width: 1920, height: 25))
+        XCTAssertEqual(FullScreenDetector.fullScreenIDs(windows: [builtInBar, zoomed], screens: screens,
+                                                        isRegularApp: regular), [],
+                       "the menu bar is showing: a zoomed window, not a full-screen app")
+        XCTAssertEqual(FullScreenDetector.fullScreenIDs(windows: [zoomed], screens: screens, isRegularApp: regular),
+                       ["built-in"], "no menu bar: full screen")
+        XCTAssertEqual(FullScreenDetector.fullScreenIDs(windows: [externalBar, zoomed], screens: screens,
+                                                        isRegularApp: regular),
+                       ["built-in"], "another screen's menu bar doesn't count")
+        let full: [String: Any] = [
+            kCGWindowLayer as String: 0, kCGWindowAlpha as String: 1.0, kCGWindowOwnerPID as String: Int32(100),
+            kCGWindowBounds as String: CGRect(x: 0, y: 0, width: 1470, height: 956).dictionaryRepresentation as NSDictionary]
+        XCTAssertEqual(FullScreenDetector.fullScreenIDs(windows: [builtInBar, full], screens: screens,
+                                                        isRegularApp: regular),
+                       ["built-in"], "the full-frame rule is unchanged")
+    }
 }

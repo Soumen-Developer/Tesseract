@@ -24,7 +24,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nothing, so it doesn't show in screenshots, recordings or screen sharing.
 - **Pop-ups** for plugging in and unplugging, a full battery and low battery (20 % and 10 %),
   Bluetooth devices connecting and disconnecting (off by default), and Wi-Fi connecting or
-  dropping. Devices and Wi-Fi reconnecting after sleep don't set off a burst of pop-ups.
+  dropping. Devices and Wi-Fi reconnecting in the first 5 s after waking stay quiet, so waking
+  doesn't set off a burst of pop-ups; a later reconnect still shows its pop-up.
 - **A timer** with 1, 5, 10 and 25 minute presets, started from the open island or the new
   **Timer** menu, with a countdown ring beside the notch. A timer that ends while the Mac sleeps
   pops up when it wakes.

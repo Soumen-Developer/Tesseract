@@ -307,7 +307,8 @@ and asks for nothing until you switch on a feature that needs it.
 - **Pop-ups.** A short message from the notch when you plug in or unplug, when the battery is
   full or down to 20 % and 10 %, when Wi-Fi connects or drops, and (if you switch them on) when
   Bluetooth headphones, keyboards and other devices connect or disconnect. They close by
-  themselves. Devices and Wi-Fi coming back after sleep stay quiet.
+  themselves. Devices and Wi-Fi that reconnect within about 5 seconds of waking stay quiet;
+  one that takes longer (Wi-Fi often does) gets its usual pop-up, such as "Wi-Fi connected".
 - **Timer.** 1, 5, 10 or 25 minutes, started from the open island or from **Timer** in the
   menu-bar menu. A ring beside the notch counts down, and the island pops up when it ends, even
   if the Mac slept through it.

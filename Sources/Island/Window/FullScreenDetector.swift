@@ -8,18 +8,21 @@ import TesseractCore
 /// other than Tesseract that covers either
 /// - the whole screen, or
 /// - on a notched screen, the whole screen below the notch (the frame minus the top `safeTop`): that's
-///   where macOS puts a full-screen app there, as the notch hides anything level with it.
+///   where macOS puts a full-screen app there, as the notch hides anything level with it. Only while
+///   that screen shows no menu bar (the Window Server's layer-24 window at its top, in the same
+///   snapshot): an ordinary zoomed or tiled window can have those bounds too, as the menu bar is
+///   only a point taller than the notch and with an auto-hiding menu bar it can start right under it.
 /// Window bounds need no Screen Recording permission. Observes only between `start()` and `stop()`;
 /// no polling.
 ///
 /// Limits, by design (the spec's fallback is to keep the island visible):
-/// - A window zoomed to fill the space under the menu bar isn't matched: the menu bar is a point
-///   taller than the notch (33 pt against 32 on a 13-inch MacBook Air), so such a window starts lower.
+/// - A window zoomed to fill the space under a showing menu bar isn't matched (see above).
 /// - Background and accessory apps are ignored: some keep a clear overlay window covering every
 ///   screen at layer 0 (seen at gate G2: an automation agent), which would otherwise hide the island
 ///   everywhere.
-/// - The Window Server's menu-bar window going missing is not used as a sign: with "Automatically
-///   hide and show the menu bar" set to Always it is missing on every screen, all the time.
+/// - The Window Server's menu-bar window going missing is not a sign on its own: with "Automatically
+///   hide and show the menu bar" set to Always it is missing on every screen, all the time. Its
+///   presence only rules out the below-the-notch match.
 @MainActor
 final class FullScreenDetector {
     private(set) var fullScreenIDs: Set<String> = []
@@ -89,12 +92,23 @@ final class FullScreenDetector {
         guard let primary = screens.first(where: { $0.frame.origin == .zero }) ?? screens.first(where: \.isMain)
         else { return [] }
         let primaryHeight = primary.frame.maxY
+        func cgFrame(_ s: IslandScreen) -> CGRect {
+            CGRect(x: s.frame.minX, y: primaryHeight - s.frame.maxY, width: s.frame.width, height: s.frame.height)
+        }
+        let menuBars = windows.compactMap { w -> CGRect? in
+            guard (w[kCGWindowLayer as String] as? Int) == Self.menuBarLayer,
+                  (w[kCGWindowOwnerName as String] as? String) == "Window Server",
+                  let dict = w[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: dict as CFDictionary)
+        }
         // Per screen, the full-screen bounds in CG coordinates: the frame, and on a notched screen
-        // also the frame below the notch.
+        // showing no menu bar also the frame below the notch.
         let cgFrames: [(String, CGRect)] = screens.flatMap { s -> [(String, CGRect)] in
-            let frame = CGRect(x: s.frame.minX, y: primaryHeight - s.frame.maxY,
-                               width: s.frame.width, height: s.frame.height)
-            guard s.safeTop > 0 else { return [(s.id, frame)] }
+            let frame = cgFrame(s)
+            let showsMenuBar = menuBars.contains { bar in
+                abs(bar.minY - frame.minY) < 1 && bar.midX >= frame.minX && bar.midX < frame.maxX
+            }
+            guard s.safeTop > 0, !showsMenuBar else { return [(s.id, frame)] }
             let belowNotch = CGRect(x: frame.minX, y: frame.minY + s.safeTop,
                                     width: frame.width, height: frame.height - s.safeTop)
             return [(s.id, frame), (s.id, belowNotch)]
@@ -112,6 +126,9 @@ final class FullScreenDetector {
         }
         return result
     }
+
+    /// `kCGMainMenuWindowLevel`: the Window Server's menu-bar window.
+    nonisolated static let menuBarLayer = 24
 
     private nonisolated static func same(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) < 1 && abs(a.minY - b.minY) < 1
